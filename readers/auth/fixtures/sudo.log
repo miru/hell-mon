@@ -1,0 +1,8 @@
+2026-12-02T09:01:00+09:00 authpriv.notice sudo:     miru : TTY=pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/systemctl status rsyslog
+2026-12-02T09:01:00+09:00 authpriv.info sudo: pam_unix(sudo:session): session opened for user root(uid=0) by miru(uid=1000)
+2026-12-02T09:01:01+09:00 authpriv.info sudo: pam_unix(sudo:session): session closed for user root
+2026-12-02T09:02:00+09:00 authpriv.notice sudo:     miru : TTY=pts/0 ; PWD=/tmp ; USER=root ; COMMAND=/usr/bin/sh -c echo a ; echo COMMAND=b
+2026-12-02T09:03:00+09:00 authpriv.alert sudo:   claude : command not allowed ; TTY=pts/1 ; PWD=/home/claude ; USER=root ; COMMAND=/usr/bin/su -
+2026-12-02T09:04:00+09:00 authpriv.alert sudo:     miru : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/id
+2026-12-02T09:05:00+09:00 authpriv.notice sudo:     root : PWD=/root ; USER=www-data ; COMMAND=/usr/bin/nginx -t
+2026-12-02T09:06:00+09:00 authpriv.notice sudo: something unexpected

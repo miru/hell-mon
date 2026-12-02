@@ -1,0 +1,10 @@
+# hell-mon の設定の例。config.toml にコピーして使う。
+
+# SQLite のファイル。無ければ作る。先頭の ~/ はホームに置き換える
+database = "~/Library/Application Support/hell-mon/hell-mon.db"
+
+# helium のログ。Mac の rsyslog が <root>/YYYY/MM/DD/<プログラム名>.log に書いている
+[[pipeline]]
+name = "helium"                     # イベントの source に入る名前。あとから変えない
+host = "helium"                     # ログを出したホスト名
+root = "/Volumes/Data/helium-logs"

@@ -1,0 +1,165 @@
+[
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 162,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/wp-login.php",
+          "status": 404,
+          "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.10",
+        "ts": "2026-12-02T01:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 5120,
+          "http_version": "HTTP/2.0",
+          "method": "GET",
+          "path": "/novels/?page=2",
+          "referer": "https://example.com/novels/",
+          "status": 200,
+          "user_agent": "Mozilla/5.0 (Macintosh)"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "2001:db8::10",
+        "ts": "2026-12-02T01:00:01Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 0,
+          "http_version": "HTTP/1.1",
+          "method": "POST",
+          "path": "/api/upload",
+          "remote_user": "miru",
+          "status": 401,
+          "user_agent": "curl/8.5.0"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "notice",
+        "src_ip": "192.0.2.11",
+        "ts": "2026-12-02T01:00:03Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "request": "\\x16\\x03\\x01\\x00\\xEE\\x01\\x00\\x00",
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.12",
+        "ts": "2026-12-02T01:00:04Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 0,
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.13",
+        "ts": "2026-12-02T01:00:05Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 157,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/app",
+          "status": 502,
+          "user_agent": "Mozilla/5.0 \\x22quoted\\x22"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "warn",
+        "src_ip": "192.0.2.14",
+        "ts": "2026-12-02T01:00:06Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 153,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/admin",
+          "status": 403,
+          "user_agent": "zgrab/0.x"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "notice",
+        "src_ip": "192.0.2.15",
+        "ts": "2026-12-02T01:00:07Z"
+      }
+    ]
+  },
+  {
+    "error": "nginx_access: 接続元が IP アドレスでない"
+  },
+  {
+    "error": "nginx_access: 時刻が読めない"
+  },
+  {
+    "error": "nginx_access: combined 形式でない"
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 0,
+          "http_version": "HTTP/1.0",
+          "method": "HEAD",
+          "path": "/",
+          "status": 301
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.17",
+        "ts": "2026-12-02T06:00:00Z"
+      }
+    ]
+  }
+]

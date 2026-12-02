@@ -1,0 +1,258 @@
+[
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "ens3",
+          "rule": "ufw",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.20",
+        "dst_port": 3389,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.5",
+        "src_port": 51234,
+        "ts": "2026-12-01T18:14:15Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban",
+        "attrs": {
+          "direction": "in",
+          "in_if": "ens3",
+          "rule": "portscan_ban",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.20",
+        "dst_port": 8080,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "notice",
+        "src_ip": "203.0.113.5",
+        "src_port": 51240,
+        "ts": "2026-12-01T18:14:16Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban",
+        "attrs": {
+          "direction": "in",
+          "in_if": "ens3",
+          "rule": "portscan_net",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.20",
+        "dst_port": 23,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "notice",
+        "src_ip": "203.0.113.77",
+        "src_port": 40001,
+        "ts": "2026-12-01T18:14:17Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "ens3",
+          "rule": "geoblock",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.20",
+        "dst_port": 443,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "198.51.100.7",
+        "src_port": 40000,
+        "ts": "2026-12-01T18:20:01Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "ens3",
+          "rule": "scanblock"
+        },
+        "dst_ip": "198.51.100.20",
+        "dst_port": 5060,
+        "kind": "firewall",
+        "proto": "udp",
+        "severity": "info",
+        "src_ip": "192.0.2.44",
+        "src_port": 5060,
+        "ts": "2026-12-01T18:21:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "out",
+          "mark": "0x80000",
+          "out_if": "ens3",
+          "rule": "scanblock"
+        },
+        "dst_ip": "192.0.2.44",
+        "dst_port": 41641,
+        "kind": "firewall",
+        "proto": "udp",
+        "severity": "warn",
+        "src_ip": "198.51.100.20",
+        "src_port": 41641,
+        "ts": "2026-12-01T18:22:10Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "out",
+          "out_if": "ens3",
+          "rule": "geoblock",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.7",
+        "dst_port": 443,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "warn",
+        "src_ip": "198.51.100.20",
+        "src_port": 55555,
+        "ts": "2026-12-01T18:22:30Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "icmp_type": 8,
+          "in_if": "ens3",
+          "rule": "ufw"
+        },
+        "dst_ip": "198.51.100.20",
+        "kind": "firewall",
+        "proto": "icmp",
+        "severity": "info",
+        "src_ip": "203.0.113.9",
+        "ts": "2026-12-01T18:23:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "icmp_type": 3,
+          "in_if": "ens3",
+          "rule": "ufw"
+        },
+        "dst_ip": "198.51.100.20",
+        "kind": "firewall",
+        "proto": "icmp",
+        "severity": "info",
+        "src_ip": "203.0.113.10",
+        "ts": "2026-12-01T18:23:05Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "ens3",
+          "rule": "ufw",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "2001:db8::20",
+        "dst_port": 22,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "2001:db8::1",
+        "src_port": 44321,
+        "ts": "2026-12-01T18:24:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "ens3",
+          "rule": "ufw"
+        },
+        "dst_ip": "224.0.0.1",
+        "kind": "firewall",
+        "proto": "2",
+        "severity": "info",
+        "src_ip": "192.0.2.1",
+        "ts": "2026-12-01T18:24:30Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "ens3",
+          "rule": "ufw",
+          "tcp_flags": "ACK RST"
+        },
+        "dst_ip": "198.51.100.20",
+        "dst_port": 1433,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.200",
+        "src_port": 6000,
+        "ts": "2026-12-01T18:25:00Z"
+      }
+    ]
+  },
+  {
+    "unmatched": true
+  },
+  {
+    "error": "firewall: SRC が IP アドレスでない"
+  },
+  {
+    "error": "firewall: DPT がポート番号でない"
+  },
+  {
+    "error": "firewall: PROTO がない"
+  }
+]

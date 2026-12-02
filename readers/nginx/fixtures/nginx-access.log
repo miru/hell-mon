@@ -1,0 +1,11 @@
+2026-12-02T10:00:00+09:00 local5.info nginx-access: 192.0.2.10 - - [02/Dec/2026:10:00:00 +0900] "GET /wp-login.php HTTP/1.1" 404 162 "-" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+2026-12-02T10:00:02+09:00 local5.info nginx-access: 2001:db8::10 - - [02/Dec/2026:10:00:01 +0900] "GET /novels/?page=2 HTTP/2.0" 200 5120 "https://example.com/novels/" "Mozilla/5.0 (Macintosh)"
+2026-12-02T10:00:03+09:00 local5.info nginx-access: 192.0.2.11 - miru [02/Dec/2026:10:00:03 +0900] "POST /api/upload HTTP/1.1" 401 0 "-" "curl/8.5.0"
+2026-12-02T10:00:04+09:00 local5.info nginx-access: 192.0.2.12 - - [02/Dec/2026:10:00:04 +0900] "\x16\x03\x01\x00\xEE\x01\x00\x00" 400 150 "-" "-"
+2026-12-02T10:00:05+09:00 local5.info nginx-access: 192.0.2.13 - - [02/Dec/2026:10:00:05 +0900] "" 400 0 "-" "-"
+2026-12-02T10:00:06+09:00 local5.info nginx-access: 192.0.2.14 - - [02/Dec/2026:10:00:06 +0900] "GET /app HTTP/1.1" 502 157 "-" "Mozilla/5.0 \x22quoted\x22"
+2026-12-02T10:00:07+09:00 local5.info nginx-access: 192.0.2.15 - - [02/Dec/2026:10:00:07 +0900] "GET /admin HTTP/1.1" 403 153 "-" "zgrab/0.x"
+2026-12-02T10:00:08+09:00 local5.info nginx-access: not-an-ip - - [02/Dec/2026:10:00:08 +0900] "GET / HTTP/1.1" 200 10 "-" "-"
+2026-12-02T10:00:09+09:00 local5.info nginx-access: 192.0.2.16 - - [yesterday] "GET / HTTP/1.1" 200 10 "-" "-"
+2026-12-02T10:00:10+09:00 local5.info nginx-access: completely different line
+2026-12-02T15:00:00+09:00 local5.info nginx-access: 192.0.2.17 - - [02/Dec/2026:06:00:00 +0000] "HEAD / HTTP/1.0" 301 0 "-" "-"
