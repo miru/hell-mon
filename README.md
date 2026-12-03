@@ -2,9 +2,15 @@
 
 nftables などのログを集計して、Web の画面で見るためのアプリ。ログの読み込みはリーダー（パーサー）に分けてあり、新しい形式はリーダーを足すだけで対応できる。
 
-今あるのは **取り込み**、**画面（ダッシュボード）**、**REST API**、**MCP サーバー**: Mac に届いた helium のログを読み、正規化して SQLite に保存し、ブラウザで要約から 1 件の生の行まで掘り下げて見られる。同じ集計を、トークンで認証する REST API からスクリプトでも、MCP サーバーから AI（Claude など）でも取れる。
+今あるのは **取り込み**、**画面（ダッシュボード）**、**攻撃元の地図**、**REST API**、**MCP サーバー**: Mac に届いた helium のログを読み、正規化して SQLite に保存し、ブラウザで要約から 1 件の生の行まで掘り下げて見られる。送信元の国と都市を GeoIP で引いて、世界地図にも出す。同じ集計を、トークンで認証する REST API からスクリプトでも、MCP サーバーから AI（Claude など）でも取れる（国別の集計も含む）。
 
 ![概観の画面](docs/screenshots/overview.png)
+
+## 全体像
+
+![helium の rsyslog が Mac の外付け SSD に書いたログを hell-mon ingest が読み取り専用で開き、リーダーで正規化して SQLite に保存する。hell-mon serve はそれを読んで画面、REST API、MCP (/mcp) に答え、hell-mon mcp は同じ Mac の AI と標準入出力でつながる。国と都市は GeoIP のデータベースから集計のときに引く](docs/images/overview.svg)
+
+図の元は [docs/images/overview.svg](docs/images/overview.svg)（手書きの SVG。ダークモードの色も中に書いてある）。構成が変わったら合わせて直す。
 
 ## 構成
 
@@ -16,11 +22,16 @@ nftables などのログを集計して、Web の画面で見るためのアプ�
 | `readers/nginx` | nginx のアクセスログ（combined 形式） |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
+| `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
+| `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
+| `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログで撮ってある |
 
 ログは helium-audit の rsyslog が Mac の `/Volumes/Data/helium-logs/YYYY/MM/DD/<プログラム名>.log` に書いている。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。hell-mon はこのフォルダを読むだけで、書き換えない。
 
 ## 使い方
+
+ビルドには Rust 1.88 以上と、画面のために Node.js（CI は 22）が要る。
 
 ```
 cp config.example.toml config.toml   # database と root を環境に合わせる
@@ -59,6 +70,11 @@ cargo build --release        # web/dist をバイナリに埋め込む
 | 送信元 | `/ip/<アドレス>` | 1 つの送信元の横顔。初めて見た時刻、種類ごとの件数、触ったポート、SSH で試したユーザー名、nginx で要求したパス |
 | イベント | `/events` | 条件に当てはまるイベントを 1 件ずつ。行を押すと項目と生の行を開く。「前後 5 分のすべてのログを見る」で、同じ時刻のほかのログと並べられる |
 
+![イベントの一覧。行を押すと項目と生の行が開く](docs/screenshots/events.png)
+
+![1 つの送信元のページ](docs/screenshots/ip.png)
+
+- イベントの一覧は 1 回に 500 件読み、下の「さらに古いイベントを読む」で続きを足す。送信元のページのイベントは 50 件ずつ
 - 期間と絞り込みは URL に入るので、URL を残せば同じ表示に戻れる。ブラウザの「戻る」も効く
 - 件数のグラフを横になぞると、その範囲に期間を絞る
 - 右上の「ライブ」を押すと一時停止し、新着で表示が動かなくなる。もう一度押すと再開する
@@ -76,10 +92,10 @@ cargo build --release        # web/dist をバイナリに埋め込む
 - 場所か国を押すと、種類ごとの件数、件数の多い送信元、狙われたポートが下に出る。送信元を押すと、その送信元のページへ進む
 - 上の凡例を押すと、その種類を出したり消したりできる。拡大は右上のボタンか、Ctrl（⌘）を押しながらホイール。拡大したら、つかんで動かせる
 
-地図には GeoIP のデータベース（MaxMind DB 形式の `.mmdb`）が要る。無くてもほかの画面はそのまま動き、地図のページには入れ方の案内が出る。
+地図と、国・都市を使う集計（下の「国と都市」）には GeoIP のデータベース（MaxMind DB 形式の `.mmdb`）が要る。無くてもほかの画面はそのまま動き、地図のページには入れ方の案内が出る。
 
 ```
-tools/fetch-geoip.sh        # DB-IP の City Lite を ~/Library/Application Support/hell-mon/geoip/ に置く
+tools/fetch-geoip.sh        # DB-IP の City Lite を ~/Library/Application Support/hell-mon/geoip/ に置く（リポジトリのフォルダで実行する）
 ```
 
 ```toml
@@ -291,7 +307,7 @@ curl -s http://127.0.0.1:8317/mcp \
 
 ## 秘密のマスク
 
-パスワード、トークン、API キーらしい部分は、行を読んだ直後に `***` に置き換える（`crates/core/src/redact.rs`）。リーダーも SQLite も置き換えたあとの行しか見ないので、`events` の `raw` と `attrs`、`parse_errors`、画面と API、これから作る MCP の出力のどこにも元の値は出ない。API は返す直前にももう一度マスクにかける（マスクを入れる前に作ったデータベースを読んでも漏らさないため）。
+パスワード、トークン、API キーらしい部分は、行を読んだ直後に `***` に置き換える（`crates/core/src/redact.rs`）。リーダーも SQLite も置き換えたあとの行しか見ないので、`events` の `raw` と `attrs`、`parse_errors`、画面と API、MCP の出力のどこにも元の値は出ない。API は返す直前にももう一度マスクにかける（マスクを入れる前に作ったデータベースを読んでも漏らさないため）。
 
 | 隠すもの | 例 |
 |---|---|
