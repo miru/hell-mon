@@ -7,6 +7,16 @@
 //! 2026-12-02T03:14:15+09:00 kern.warning kernel: [UFW BLOCK] IN=ens3 ...
 //! 2026-12-02T09:00:00+09:00 auth.info sshd-session[1234]: Accepted publickey for ...
 //! ```
+//!
+//! helium の rsyslog は、同じ行が続くと 2 回目からをまとめて 1 行にする。このときタグに
+//! `:` が付かず、本文は角かっこで包まれる (かっこの直後の空白は元の本文しだいで有無が変わる):
+//!
+//! ```text
+//! 2026-12-02T18:43:50.589736+09:00 kern.warning kernel message repeated 2 times: [ [UFW BLOCK] IN=ens3 ...]
+//! 2026-12-02T14:39:14.852184+09:00 local5.info nginx-access message repeated 2 times: [192.0.2.10 - - [...] ...]
+//! ```
+//!
+//! この包みは外枠で外し、まとめられた回数を [`Envelope::repeat`] に入れる。
 
 use thiserror::Error;
 use time::format_description::well_known::Rfc3339;
@@ -22,9 +32,14 @@ pub struct Envelope<'a> {
     /// タグのプログラム名 (`sshd-session[1234]:` なら `sshd-session`)
     pub program: &'a str,
     pub pid: Option<u32>,
-    /// タグの後ろの本文 (先頭の空白は除く)
+    /// タグの後ろの本文 (先頭の空白は除く)。`message repeated N times: [ … ]` の包みは外してある
     pub msg: &'a str,
+    /// この行が表す回数。ふつうは 1。`message repeated N times` の行は N ([`MAX_REPEAT`] まで)
+    pub repeat: u32,
 }
+
+/// [`Envelope::repeat`] の上限。壊れた行や細工された行で、1 行から大量のイベントを作らないため
+pub const MAX_REPEAT: u32 = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum EnvelopeError {
@@ -63,6 +78,7 @@ impl<'a> Envelope<'a> {
             return Err(EnvelopeError::MissingTag);
         }
         let msg = after.strip_prefix(':').unwrap_or(after).trim_start();
+        let (msg, repeat) = unwrap_repeated(msg).unwrap_or((msg, 1));
 
         Ok(Envelope {
             ts,
@@ -71,8 +87,22 @@ impl<'a> Envelope<'a> {
             program,
             pid,
             msg,
+            repeat,
         })
     }
+}
+
+/// `message repeated N times: [ 本文]` から本文と N を取り出す。この形でなければ `None`
+fn unwrap_repeated(msg: &str) -> Option<(&str, u32)> {
+    let rest = msg.strip_prefix("message repeated ")?;
+    let (count, rest) = rest.split_once(" times: [")?;
+    if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let inner = rest.strip_suffix(']')?.trim_start();
+    // 桁あふれするほど大きい数も上限に丸める
+    let count = count.parse().unwrap_or(MAX_REPEAT).clamp(1, MAX_REPEAT);
+    Some((inner, count))
 }
 
 fn is_word(s: &str) -> bool {
@@ -92,7 +122,7 @@ mod tests {
         .unwrap();
         assert_eq!(e.ts, datetime!(2026-12-02 03:14:15 +9));
         assert_eq!((e.facility, e.severity), ("kern", "warning"));
-        assert_eq!((e.program, e.pid), ("kernel", None));
+        assert_eq!((e.program, e.pid, e.repeat), ("kernel", None, 1));
         assert_eq!(e.msg, "[UFW BLOCK] IN=ens3 OUT=");
     }
 
@@ -114,6 +144,43 @@ mod tests {
         .unwrap();
         assert_eq!(e.program, "sudo");
         assert_eq!(e.msg, "miru : TTY=pts/0 ; USER=root");
+    }
+
+    #[test]
+    fn unwraps_repeated_messages() {
+        let e = Envelope::parse(
+            "2026-12-02T18:43:50.589736+09:00 kern.warning kernel message repeated 2 times: [ [UFW BLOCK] IN=ens3 URGP=0]",
+        )
+        .unwrap();
+        assert_eq!((e.program, e.pid, e.repeat), ("kernel", None, 2));
+        assert_eq!(e.msg, "[UFW BLOCK] IN=ens3 URGP=0");
+
+        // かっこの直後に空白が無い形と、pid 付きのタグ
+        let e = Envelope::parse(
+            "2026-12-03T01:14:46Z daemon.info tailscaled[1107] message repeated 5 times: [x [y] z]",
+        )
+        .unwrap();
+        assert_eq!((e.program, e.pid, e.repeat), ("tailscaled", Some(1107), 5));
+        assert_eq!(e.msg, "x [y] z");
+
+        let e = Envelope::parse(
+            "2026-12-03T01:14:46Z kern.info kernel message repeated 99999999999999999999 times: [x]",
+        )
+        .unwrap();
+        assert_eq!((e.msg, e.repeat), ("x", MAX_REPEAT));
+    }
+
+    #[test]
+    fn keeps_lines_that_only_look_repeated() {
+        for msg in [
+            "message repeated 2 times: [ no closing bracket",
+            "message repeated many times: [x]",
+            "message repeated  times: [x]",
+        ] {
+            let line = format!("2026-12-02T09:01:00Z kern.info kernel: {msg}");
+            let e = Envelope::parse(&line).unwrap();
+            assert_eq!((e.msg, e.repeat), (msg, 1));
+        }
     }
 
     #[test]

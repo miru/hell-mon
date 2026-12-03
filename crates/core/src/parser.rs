@@ -122,6 +122,12 @@ impl ParserSet {
         match self.iter().find(|p| p.matches(rec)) {
             None => Outcome::Unmatched,
             Some(p) => match p.parse(rec) {
+                // rsyslog がまとめた行は、まとめられた回数だけ同じイベントにする
+                Ok(events) if rec.env.repeat > 1 => Outcome::Events(
+                    (0..rec.env.repeat)
+                        .flat_map(|_| events.iter().cloned())
+                        .collect(),
+                ),
                 Ok(events) => Outcome::Events(events),
                 Err(error) => Outcome::Error {
                     parser: p.id(),

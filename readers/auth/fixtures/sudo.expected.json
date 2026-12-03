@@ -93,5 +93,113 @@
   },
   {
     "error": "sudo: 「ユーザー : 」で始まっていない"
+  },
+  {
+    "events": [
+      {
+        "action": "sudo",
+        "attrs": {
+          "command": "/usr/bin/systemctl daemon-reload",
+          "pwd": "/home/miru",
+          "run_as": "root",
+          "tty": "/dev/pts/0",
+          "user": "miru"
+        },
+        "kind": "sudo",
+        "severity": "info",
+        "ts": "2026-12-03T00:59:26.182498Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "sudo",
+        "attrs": {
+          "command": "/usr/bin/zsh",
+          "pwd": "/home/miru",
+          "run_as": "root",
+          "tty": "/dev/pts/0",
+          "user": "miru"
+        },
+        "kind": "sudo",
+        "severity": "info",
+        "ts": "2026-12-02T02:08:12.033999Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "sudo",
+        "attrs": {
+          "command": "sudoedit /etc/helium-backup/env",
+          "pwd": "/home/miru",
+          "run_as": "root",
+          "tty": "/dev/pts/0",
+          "user": "miru"
+        },
+        "kind": "sudo",
+        "severity": "info",
+        "ts": "2026-12-01T16:01:25.601124Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "sudo",
+        "attrs": {
+          "command": "/usr/bin/apt upgrade -y",
+          "pwd": "/home/miru",
+          "run_as": "root",
+          "tty": "/dev/pts/0",
+          "user": "miru"
+        },
+        "kind": "sudo",
+        "severity": "info",
+        "ts": "2026-12-01T18:00:07.615944Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "sudo",
+        "attrs": {
+          "command": "/usr/bin/systemctl mask znc.service",
+          "pwd": "/usr/lib/systemd/system",
+          "run_as": "root",
+          "tty": "/dev/pts/2",
+          "user": "root"
+        },
+        "kind": "sudo",
+        "severity": "info",
+        "ts": "2026-12-02T02:13:30.241002Z"
+      }
+    ]
+  },
+  {
+    "events": []
+  },
+  {
+    "events": []
+  },
+  {
+    "events": [
+      {
+        "action": "sudo",
+        "attrs": {
+          "command": "/usr/bin/find /home/claude/helium-ssh -type f -name *.sh -exec chmod 0755 {} +",
+          "pwd": "/home/miru",
+          "run_as": "root",
+          "tty": "/dev/pts/0",
+          "user": "miru"
+        },
+        "kind": "sudo",
+        "severity": "info",
+        "ts": "2026-12-01T16:24:09.622041Z"
+      }
+    ]
   }
 ]
