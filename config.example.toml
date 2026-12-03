@@ -29,3 +29,12 @@ root = "/Volumes/Data/helium-logs"
 #                            # 既定は Claude Code が既定で受け取れる長さ (25,000 トークン) に収まる値。
 #                            # これより大きくするなら、クライアント側の上限 (Claude Code は環境変数
 #                            # MAX_MCP_OUTPUT_TOKENS) も上げる
+
+# 送信元アドレスの評判を VirusTotal で引く。api_key を書かなければ引かない (VirusTotal へのリンクだけ出る)
+# [virustotal]
+# api_key = "…"              # 環境変数 HELL_MON_VIRUSTOTAL_API_KEY があればそちらを使う。キーを書いたら
+#                            # chmod 600 でほかの人が読めないようにする。画面にもログにも出さない
+# cache_days = 7             # 引いた結果を覚えておく日数。過ぎたら引き直す
+# requests_per_minute = 4    # 1 分に問い合わせる回数の上限。無料のキーは 4
+# requests_per_day = 500     # 24 時間に問い合わせる回数の上限。無料のキーは 500
+# auto_top = 50              # この 24 時間で件数の多い送信元を、いくつまで自動で引くか。0 なら自動では引かない

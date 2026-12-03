@@ -84,6 +84,10 @@ pub async fn state_with_geo(auth: Auth, geo: Geo) -> (tempfile::TempDir, AppStat
         allowed_hosts: Arc::new(vec!["mac.example".into()]),
         auth: Arc::new(auth),
         geo,
+        reputation: Arc::new(hell_mon::reputation::Reputation::new(
+            store.pool().clone(),
+            hell_mon::reputation::Settings::default(),
+        )),
         mcp_max_output_chars: hell_mon::mcp::DEFAULT_MAX_OUTPUT_CHARS,
     };
     (dir, state)

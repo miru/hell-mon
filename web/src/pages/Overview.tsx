@@ -13,6 +13,8 @@ import { fieldLabel, filterValue, fmtSpan, kindLabel, kindVar } from "../labels"
 import { href, navigate, scope as scopeOf } from "../nav";
 import { countryLabel, placeKey, usePlaces } from "../geo";
 import { useGeoMap } from "./MapPage";
+import { RepMark } from "../components/Rep";
+import { useReputations } from "../reputation";
 
 /** 種類を絞ったときに並べる項目。多すぎると読めないので、役に立つものから 4 つまで */
 const SKIP = new Set(["bytes", "request", "http_version", "referer", "key_fingerprint", "pwd", "tty", "mark", "icmp_type", "out_if", "in_if"]);
@@ -25,6 +27,7 @@ function Top({ scope, field, title, color }: { scope: Scope; field: string; titl
   const q = useApi<AggregateResult>("/aggregate", { ...scope.range, ...scope.filters, group_by: field, limit: 9 });
   const rows = (q.data?.rows ?? []).filter((r) => r.keys[0] !== null).slice(0, 8);
   const places = usePlaces(field === "src_ip" ? rows.map((r) => String(r.keys[0])) : []);
+  const reputation = useReputations(field === "src_ip" ? rows.map((r) => String(r.keys[0])) : []);
   return (
     <Panel title={title}>
       <State loading={q.isPending} error={q.error} empty={rows.length === 0} emptyText="当てはまるものはありません" height={120}>
@@ -32,6 +35,7 @@ function Top({ scope, field, title, color }: { scope: Scope; field: string; titl
           field={field}
           rows={rows}
           color={color}
+          mark={field === "src_ip" ? (value) => <RepMark rep={reputation(String(value))} nested /> : undefined}
           note={field === "src_ip" ? (value) => countryLabel(places.get(String(value))) : undefined}
           to={(value) =>
             field === "src_ip"

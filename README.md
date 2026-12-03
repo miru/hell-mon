@@ -20,7 +20,7 @@ nftables などのログを集計して、Web の画面で見るためのアプ�
 | `readers/firewall` | カーネルログの遮断（`[UFW BLOCK]`、`[nft scanblock\|geoblock in\|out]`、`[nft portscan ban\|net]`） |
 | `readers/auth` | SSH のログイン（`sshd-session`）と sudo |
 | `readers/nginx` | nginx のアクセスログ（combined 形式） |
-| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
+| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
@@ -116,6 +116,37 @@ database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"
 python3 tools/gen-demo-logs.py /tmp/demo-logs --days 7     # 例示用のアドレスだけで作る
 # config.toml の root を /tmp/demo-logs に、database を別のファイルにして ingest と serve
 ```
+
+### 送信元の評判（VirusTotal）
+
+送信元アドレスの横に、[VirusTotal](https://www.virustotal.com/) の評判を赤・黄・緑のアイコンで出す。出る場所は「多い送信元」「新しいイベント」とイベントの一覧と詳細、「遮断の流れ」、「いま届いているログ」、地図の送信元、送信元のページ。アイコンを押すと VirusTotal のそのアドレスのページが別のタブで開く。
+
+![評判のアイコン。左から、緑の盾にチェック (問題なし)、黄色い三角に ! (注意)、赤い八角形に × (危険)、点線の盾 (未確認)](docs/images/reputation-icons.png)
+
+| アイコン | 意味 | 決め方 |
+| --- | --- | --- |
+| 赤い八角形に × | 危険 | 悪性と判定したエンジンが 3 つ以上 |
+| 黄色い三角に ! | 注意 | 悪性か疑わしいと判定したエンジンが 1 つ以上 |
+| 緑の盾にチェック | 問題なし | どのエンジンも悪性とも疑わしいとも判定していない |
+| 点線の盾 | 未確認 | まだ引いていない（VirusTotal に記録が無いときも同じ形） |
+
+使うには VirusTotal の API キーが要る（[VirusTotal](https://www.virustotal.com/) に登録すると、アカウントの「API key」で無料のキーが手に入る）。キーは `config.toml` か環境変数に置く。リポジトリには入れない。
+
+```toml
+[virustotal]
+api_key = "…"          # 環境変数 HELL_MON_VIRUSTOTAL_API_KEY があればそちらを使う
+# cache_days = 7           # 引いた結果を覚えておく日数
+# requests_per_minute = 4  # 無料のキーの上限
+# requests_per_day = 500   # 無料のキーの上限
+# auto_top = 50            # この 24 時間で件数の多い送信元を、いくつまで自動で引くか (0 で止める)
+```
+
+- 設定ファイルにキーを書いたら、ほかの人が読めないようにする（`chmod 600 config.toml`）。キーは画面にも API にもログにも出さない
+- キーが無くても動く。そのときはアイコンは出ず、送信元のページとイベントの詳細に VirusTotal へのリンクだけが出る
+- 無料のキーは 1 分に 4 回、1 日に 500 回までなので、すべての送信元は引かない。引くのは、送信元のページを開いたとき（MCP の `lookup_ip` も同じ）と、`serve` が動いている間にこの 24 時間で件数の多い送信元を 20 秒に 1 つずつ。一覧は覚えている結果だけを出す。結果は SQLite に覚え、`cache_days` が過ぎたら引き直す
+- VirusTotal に送るのはアドレスだけで、ログの中身は送らない。内側のアドレス（192.168.x.x、10.x.x.x、Tailscale の 100.64.x.x など）と予約済みのアドレスは送らず、アイコンも出さない
+- 無料の API は個人の非商用の利用に限られている（[VirusTotal の決まり](https://docs.virustotal.com/reference/public-vs-premium-api)）
+- REST API は `GET /api/v1/reputation?ips=…`（覚えているものだけ）と `GET /api/v1/entities/ip/{ip}/reputation`（無ければ引く）。どちらも `level`（`red` / `yellow` / `green` / null）と `link` を返す
 
 ### 外から開くとき
 
@@ -247,6 +278,7 @@ AI（Claude など）が、画面や REST API と同じ集計を自分で問い�
 - 期間は `range`（`24h`、`7d` など）か、`from` と `to`（RFC 3339 か UNIX 時刻の秒）。`to` を省くと今まで。既定は `24h`
 - 引数の型のゆれは受ける。秒数や UNIX 時刻、`limit` は数でも文字列でもよく、`group_by` は並びでも `"kind,action"` のような 1 つの文字列でもよい（AI はどちらの形でも渡してくる）
 - `filter` は REST API と同じ式（上の「絞り込みの式」）。同じ条件なら、画面、REST API、MCP は同じ数字を返す
+- 送信元の評判が付く。`lookup_ip` の `reputation` に、画面と同じ赤・黄・緑の 3 段（`level`: `red` / `yellow` / `green`）と VirusTotal のページへの `link` が入る（覚えていなければそのときに VirusTotal へ問い合わせる）。`get_summary` の上位の送信元には `reputation`、`search_events` のイベントには `src_reputation` が、覚えているものにだけ付く。設定は上の「送信元の評判」と同じで、`hell-mon mcp` も同じ設定を読む
 - 国別に聞ける（「どこの国から来ている?」「中国からは何を狙われている?」）。`geo_summary` のほか、どのツールでも `filter` に `country:CN` や `city:Amsterdam` を書け、`aggregate` の `group_by` に `country` と `city` を使える。`get_summary` には上位の国、`search_events` のイベントには `src_country` と `src_city` が付く。設定ファイルの `[geoip] database` が要り（上の「地図」）、`hell-mon mcp` も同じ設定を読む。無いときは `geo_summary` が「データベースが無い」と答える
 - リソース: `hellmon://sources`（`list_sources` と同じ中身）と `hellmon://filter-syntax`（式の書き方）
 - プロンプト: `daily_report`（期間の日報を書かせる。引数は `range`）と `investigate_ip`（1 つの送信元を調べさせる。引数は `ip`）

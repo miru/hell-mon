@@ -356,6 +356,8 @@ async fn data_needs_a_token_once_one_exists() {
         "/api/v1/aggregate",
         "/api/v1/geo/map",
         "/api/v1/geo/lookup",
+        "/api/v1/reputation",
+        "/api/v1/entities/ip/{ip}/reputation",
         "/api/v1/events",
         "/api/v1/events/1",
         "/api/v1/entities/ip/203.0.113.5",
@@ -465,7 +467,7 @@ async fn openapi_describes_every_route() {
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 10);
+    assert_eq!(paths.len(), 12);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"

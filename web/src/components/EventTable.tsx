@@ -1,10 +1,12 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { apiUrl, get, type EventPage, type LogEvent, type Query } from "../api";
 import { actionLabel, fieldLabel, fmtDateTime, kindLabel, kindVar, valueLabel } from "../labels";
 import { countryCode, countryLabel, placeName, flag, usePlaces, type Place } from "../geo";
 import { href } from "../nav";
 import { A, Dot, State } from "./ui";
+import { RepMark } from "./Rep";
+import { reputationLabel, useReputations } from "../reputation";
 
 /** 1 行で読める要約。種類ごとにいちばん知りたい項目を出す */
 function gist(e: LogEvent): string {
@@ -30,13 +32,25 @@ function where(place: Place | null | undefined): string {
 
 function Detail({ event, range }: { event: LogEvent; range: Record<string, string | undefined> }) {
   const places = usePlaces([event.src_ip, event.dst_ip]);
+  const srcRep = useReputations([event.src_ip])(event.src_ip);
   const t = Math.floor(Date.parse(event.ts) / 1000);
-  const fields: [string, string][] = [
+  const fields: [string, ReactNode][] = [
     ["時刻", `${fmtDateTime(event.ts)}（${event.ts}）`],
     ["ホスト", event.host ?? ""],
     ["重さ", event.severity],
     ["送信元", event.src_ip ? `${event.src_ip}${event.src_port !== null ? ` ポート ${event.src_port}` : ""}` : ""],
     ["送信元の国 (推定)", event.src_ip ? where(places.get(event.src_ip)) : ""],
+    [
+      "送信元の評判 (VirusTotal)",
+      srcRep && srcRep.status !== "disabled" ? (
+        <>
+          <RepMark rep={srcRep} />
+          {reputationLabel(srcRep)}
+        </>
+      ) : (
+        ""
+      ),
+    ],
     ["宛先", event.dst_ip ? `${event.dst_ip}${event.dst_port !== null ? ` ポート ${event.dst_port}` : ""}` : ""],
     ["宛先の国 (推定)", event.dst_ip ? where(places.get(event.dst_ip)) : ""],
     ["プロトコル", event.proto ?? ""],
@@ -63,6 +77,11 @@ function Detail({ event, range }: { event: LogEvent; range: Record<string, strin
           前後 5 分のすべてのログを見る
         </A>
         {event.src_ip && <A to={href(`/ip/${encodeURIComponent(event.src_ip)}`, range)}>この送信元を見る</A>}
+        {srcRep && (
+          <a href={srcRep.link} target="_blank" rel="noopener noreferrer">
+            送信元を VirusTotal で見る ↗
+          </a>
+        )}
         <a href={apiUrl(`/events/${event.id}`)} target="_blank" rel="noreferrer">
           API で開く
         </a>
@@ -99,6 +118,8 @@ export function EventTable({ query, openId, pageSize = 50, more = true, range, c
   });
   const events = q.data?.pages.flatMap((p) => p.events) ?? [];
   const places = usePlaces(country === "none" ? [] : events.map((e) => e.src_ip));
+  // 送信元が 1 つに決まっているページでは、行ごとの評判の印も出さない
+  const reputation = useReputations(country === "none" ? [] : events.map((e) => e.src_ip));
 
   // 指定されたイベントが読み込まれたら、見える位置まで送る
   const found = openId !== undefined && events.some((e) => e.id === openId);
@@ -138,7 +159,10 @@ export function EventTable({ query, openId, pageSize = 50, more = true, range, c
                     <Dot color={kindVar(e.kind)} />
                     {kindLabel(e.kind)} <span className="muted">{actionLabel(e.action)}</span>
                   </td>
-                  <td className="nowrap">{e.src_ip ?? ""}</td>
+                  <td className="nowrap">
+                    {country !== "none" && <RepMark rep={reputation(e.src_ip)} />}
+                    {e.src_ip ?? ""}
+                  </td>
                   {country !== "none" && (
                     <td className="nowrap" title={country === "short" && e.src_ip ? countryLabel(places.get(e.src_ip)) : undefined}>
                       {e.src_ip ? (country === "short" ? countryCode : countryLabel)(places.get(e.src_ip)) : ""}

@@ -22,6 +22,17 @@
   --seq-lo: #e4eefb;
   --seq-hi: #0f4a96;
   --lamp: #0aac23;
+  /* 評判の赤・黄・緑。-hi から -lo へのグラデーションでアイコンを塗る */
+  --rep-red-hi: #ff6b6b;
+  --rep-red-lo: #dc2440;
+  --rep-red-ink: #c01d36;
+  --rep-yellow-hi: #ffd04d;
+  --rep-yellow-lo: #f5a300;
+  --rep-yellow-ink: #8a5a00;
+  --rep-green-hi: #2fd08a;
+  --rep-green-lo: #0b9a62;
+  --rep-green-ink: #08784c;
+  --rep-glow: 0;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -46,6 +57,16 @@
     --series-8: #eb6263;
     --seq-lo: #212b45;
     --seq-hi: #9dc8f7;
+    --rep-red-hi: #ff8080;
+    --rep-red-lo: #f04058;
+    --rep-red-ink: #ff8f95;
+    --rep-yellow-hi: #ffdc6b;
+    --rep-yellow-lo: #f7b21a;
+    --rep-yellow-ink: #ffd166;
+    --rep-green-hi: #45e0a0;
+    --rep-green-lo: #12b274;
+    --rep-green-ink: #5fe3ad;
+    --rep-glow: 1;
   }
 }
 
@@ -92,6 +113,112 @@ button {
 
 .muted {
   color: var(--muted);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 評判 (VirusTotal) のアイコン */
+.rep-icon {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+.rep-icon-red {
+  filter: drop-shadow(0 0 calc(var(--rep-glow) * 3px) color-mix(in srgb, var(--rep-red-lo) 70%, transparent));
+}
+.rep-icon-yellow {
+  filter: drop-shadow(0 0 calc(var(--rep-glow) * 3px) color-mix(in srgb, var(--rep-yellow-lo) 55%, transparent));
+}
+.rep-icon-green {
+  filter: drop-shadow(0 0 calc(var(--rep-glow) * 3px) color-mix(in srgb, var(--rep-green-lo) 55%, transparent));
+}
+.rep-glyph {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.rep-glyph-dark {
+  stroke: #4a2f00;
+}
+.rep-dot-dark {
+  fill: #4a2f00;
+}
+.rep-shine {
+  fill: #fff;
+  opacity: 0.35;
+}
+.rep-none {
+  fill: none;
+  stroke: var(--axis);
+  stroke-width: 1.6;
+  stroke-dasharray: 2.6 2.4;
+  stroke-linecap: round;
+}
+.rep-mark {
+  display: inline-flex;
+  margin-right: 6px;
+  vertical-align: -0.2em;
+  border-radius: 5px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+.rep-mark:hover {
+  transform: scale(1.18);
+}
+.rep-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 11px 1px 7px;
+  border-radius: 999px;
+  font-size: 1.05rem;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 12%, transparent);
+}
+.rep-chip:empty {
+  display: none;
+}
+.rep-chip .rep-icon {
+  vertical-align: 0;
+}
+.rep-chip-red {
+  color: var(--rep-red-ink);
+  background: color-mix(in srgb, var(--rep-red-lo) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rep-red-lo) 30%, transparent);
+}
+.rep-chip-yellow {
+  color: var(--rep-yellow-ink);
+  background: color-mix(in srgb, var(--rep-yellow-lo) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rep-yellow-lo) 36%, transparent);
+}
+.rep-chip-green {
+  color: var(--rep-green-ink);
+  background: color-mix(in srgb, var(--rep-green-lo) 13%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rep-green-lo) 30%, transparent);
+}
+.rep-fact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.rep-fact a {
+  font-size: 0.93rem;
+  font-weight: 400;
+}
+.lane-tip .rep-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .nowrap {
   white-space: nowrap;
