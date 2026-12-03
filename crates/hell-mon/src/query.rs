@@ -704,23 +704,71 @@ fn dim_value(row: &SqliteRow, index: usize, dim: &Dim) -> Result<Value> {
     })
 }
 
+/// 事前集計の表。細かい順
+const ROLLUPS: [(&str, i64); 3] = [("rollup_1m", 60), ("rollup_1h", 3600), ("rollup_1d", 86400)];
+
+fn rollup_level(table: Table) -> usize {
+    match table {
+        Table::Rollup { width, .. } => ROLLUPS.iter().position(|&(_, w)| w == width).unwrap_or(0),
+        Table::Events => 0,
+    }
+}
+
+/// 期間 `[from, to)` を、読む表と区間の範囲 `(表, 始まり, 終わり)` に分ける。
+///
+/// `level` の表は、期間にまるごと入る区間だけを受け持つ。その前後に残る半端は 1 段細かい表に回す。
+/// いちばん細かい 1 分の表は分けられないので、始まりを 1 分の境目に切り下げる
+/// (`range=24h` のような指定は 1 分の境目にそろえてあるので、ずれない)。
+fn rollup_pieces(level: usize, from: i64, to: i64, out: &mut Vec<(&'static str, i64, i64)>) {
+    if from >= to {
+        return;
+    }
+    let (name, width) = ROLLUPS[level];
+    if level == 0 {
+        out.push((name, from.div_euclid(width) * width, to));
+        return;
+    }
+    let first = (from + width - 1).div_euclid(width) * width;
+    let last = to.div_euclid(width) * width;
+    if first >= last {
+        rollup_pieces(level - 1, from, to, out);
+        return;
+    }
+    rollup_pieces(level - 1, from, first, out);
+    out.push((name, first, last));
+    rollup_pieces(level - 1, last, to, out);
+}
+
 fn push_from_where(qb: &mut QueryBuilder<'_, Sqlite>, table: Table, range: TimeRange, f: &Filter) {
     match table {
-        Table::Rollup { name, width } => {
-            // 表の名前は定数。期間の始まりは区間の境目に切り下げる
-            qb.push(format!(" FROM {name} WHERE bucket >= "))
-                .push_bind(range.from.div_euclid(width) * width)
+        Table::Rollup { .. } => {
+            // 粗い表は、期間にまるごと入る区間だけを読む。端の半端は細かい表から足すので、
+            // 1 時間や 1 日の表を読むときも、期間の外の件数を数えない。表の名前は定数
+            let mut pieces = Vec::new();
+            rollup_pieces(rollup_level(table), range.from, range.to, &mut pieces);
+            qb.push(" FROM (");
+            for (i, (name, from, to)) in pieces.into_iter().enumerate() {
+                if i > 0 {
+                    qb.push(" UNION ALL ");
+                }
+                qb.push(format!(
+                    "SELECT bucket, kind, action, src_ip, dst_port, proto, count FROM {name} WHERE bucket >= "
+                ))
+                .push_bind(from)
                 .push(" AND bucket < ")
-                .push_bind(range.to);
+                .push_bind(to);
+                f.push_and(qb, true);
+            }
+            qb.push(") WHERE 1 = 1");
         }
         Table::Events => {
             qb.push(" FROM events WHERE ts >= ")
                 .push_bind(range.from.saturating_mul(1000))
                 .push(" AND ts < ")
                 .push_bind(range.to.saturating_mul(1000));
+            f.push_and(qb, false);
         }
     }
-    f.push_and(qb, matches!(table, Table::Rollup { .. }));
 }
 
 fn event_row(row: &SqliteRow) -> Result<EventRow> {
@@ -776,6 +824,47 @@ mod tests {
         assert_eq!(auto_bucket(7 * 86400), 3600);
         assert_eq!(auto_bucket(30 * 86400), 6 * 3600);
         assert_eq!(auto_bucket(365 * 86400), 86400);
+    }
+
+    #[test]
+    fn splits_a_range_into_whole_buckets_and_finer_edges() {
+        const H: i64 = 3600;
+        const D: i64 = 86400;
+        let pieces = |level, from, to| {
+            let mut out = Vec::new();
+            rollup_pieces(level, from, to, &mut out);
+            out
+        };
+        // 境目にそろっていれば、粗い表だけ
+        assert_eq!(pieces(1, 10 * H, 80 * H), [("rollup_1h", 10 * H, 80 * H)]);
+        // 半端な始まりと終わりは 1 分の表から。同じ 1 時間を 2 つの表から数えない
+        assert_eq!(
+            pieces(1, 10 * H + 1830, 80 * H + 600),
+            [
+                ("rollup_1m", 10 * H + 1800, 11 * H),
+                ("rollup_1h", 11 * H, 80 * H),
+                ("rollup_1m", 80 * H, 80 * H + 600),
+            ]
+        );
+        // 1 日の表は、端を 1 時間、さらに 1 分の表へ回す
+        assert_eq!(
+            pieces(2, D + 5 * H + 120, 100 * D + 2 * H),
+            [
+                ("rollup_1m", D + 5 * H + 120, D + 6 * H),
+                ("rollup_1h", D + 6 * H, 2 * D),
+                ("rollup_1d", 2 * D, 100 * D),
+                ("rollup_1h", 100 * D, 100 * D + 2 * H),
+            ]
+        );
+        // 隣り合う期間は、切れ目なく、重なりなくつながる
+        let (a, b) = (
+            pieces(1, 0, 60 * H + 1800),
+            pieces(1, 60 * H + 1800, 120 * H + 1800),
+        );
+        assert_eq!(a.last().unwrap().2, b.first().unwrap().1);
+        // まるごと入る区間が無ければ、細かい表だけ
+        assert_eq!(pieces(1, 600, 1200), [("rollup_1m", 600, 1200)]);
+        assert!(pieces(1, 600, 600).is_empty());
     }
 
     #[test]
