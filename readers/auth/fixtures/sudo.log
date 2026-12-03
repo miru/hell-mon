@@ -6,3 +6,11 @@
 2026-12-02T09:04:00+09:00 authpriv.alert sudo:     miru : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/id
 2026-12-02T09:05:00+09:00 authpriv.notice sudo:     root : PWD=/root ; USER=www-data ; COMMAND=/usr/bin/nginx -t
 2026-12-02T09:06:00+09:00 authpriv.notice sudo: something unexpected
+2026-12-03T09:59:26.182498+09:00 auth.info sudo miru : TTY=/dev/pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/systemctl daemon-reload
+2026-12-02T11:08:12.033999+09:00 auth.info sudo miru : TTY=/dev/pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/zsh 
+2026-12-02T01:01:25.601124+09:00 auth.info sudo miru : TTY=/dev/pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=sudoedit /etc/helium-backup/env
+2026-12-02T03:00:07.615944+09:00 auth.info sudo miru : TTY=/dev/pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/apt upgrade -y
+2026-12-02T11:13:30.241002+09:00 auth.info sudo root : TTY=/dev/pts/2 ; PWD=/usr/lib/systemd/system ; USER=root ; COMMAND=/usr/bin/systemctl mask znc.service
+2026-12-02T00:43:07.607481+09:00 authpriv.info sudo pam_unix(sudo:session): session opened for user root(uid=0) by miru(uid=1000)
+2026-12-02T00:43:09.168945+09:00 authpriv.info sudo pam_unix(sudo:session): session closed for user root
+2026-12-02T01:24:09.622041+09:00 auth.info sudo miru : TTY=/dev/pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/find /home/claude/helium-ssh -type f -name *.sh -exec chmod 0755 {} +

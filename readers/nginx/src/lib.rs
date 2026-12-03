@@ -156,8 +156,10 @@ impl Parser for NginxAccessParser {
     }
 }
 
+/// nginx が要求行として受け付けるメソッド名は大文字と `_` だけ。`PROPFIND` や
+/// `SSTP_DUPLEX_POST` のように長いものも来る
 fn is_method(s: &str) -> bool {
-    (3..=7).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase())
+    (1..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
 }
 
 fn clip(s: &str) -> String {
