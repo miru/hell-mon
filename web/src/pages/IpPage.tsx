@@ -92,7 +92,7 @@ export function IpPage({ ip }: { ip: string }) {
       </div>
 
       <Panel title="この送信元のイベント" action={<A to={href("/events", { ...scope.range, src_ip: ip })}>絞り込んで見る</A>}>
-        <EventTable query={{ ...scope.range, src_ip: ip }} pageSize={20} range={scope.range} />
+        <EventTable query={{ ...scope.range, src_ip: ip }} pageSize={50} range={scope.range} />
       </Panel>
     </main>
   );
