@@ -10,3 +10,13 @@
 2026-12-02T09:07:00+09:00 auth.info sshd-session[1320]: Failed publickey for miru from fd7a:115c:a1e0::1234 port 51000 ssh2: ED25519 SHA256:BBBBexamplefingerprintBBBBBBBBBBBBBBBBBBBBBBB
 2026-12-02T09:08:00+09:00 auth.info sshd[900]: Server listening on 100.64.0.10 port 22.
 2026-12-02T09:09:00+09:00 auth.info sshd-session[1330]: Invalid user test from 203.0.113.9 port 70000
+2026-12-02T00:34:23.840193+09:00 auth.info sshd-session[373204] Received disconnect from 100.64.0.16 port 51932:11: 
+2026-12-02T00:34:23.841152+09:00 auth.info sshd-session[373204] Disconnected from user claude 100.64.0.16 port 51932
+2026-12-02T00:34:23.841405+09:00 authpriv.info sshd-session[372901] pam_unix(sshd:session): session closed for user claude
+2026-12-02T01:23:47.826425+09:00 auth.info sshd-session[423623] Accepted publickey for miru from 100.64.0.16 port 52012 ssh2: ED25519 SHA256:AAAAexamplefingerprintAAAAAAAAAAAAAAAAAAAAAAA
+2026-12-02T01:23:47.828179+09:00 authpriv.info sshd-session[423623] pam_unix(sshd:session): session opened for user miru(uid=1000) by miru(uid=0)
+2026-12-02T01:23:56.282644+09:00 auth.info sshd-session[423642] Received disconnect from 100.64.0.16 port 52012:11: disconnected by user
+2026-12-02T01:27:38.375332+09:00 auth.info sshd-session[424162] syslogin_perform_logout: logout() returned an error
+2026-12-02T01:27:44.995320+09:00 auth.info sshd-session[424391] Accepted publickey for claude from 100.64.0.16 port 52018 ssh2: ED25519 SHA256:AAAAexamplefingerprintAAAAAAAAAAAAAAAAAAAAAAA
+2026-12-02T01:27:44.997970+09:00 authpriv.info sshd-session[424391] pam_unix(sshd:session): session opened for user claude(uid=1001) by claude(uid=0)
+2026-12-03T01:35:58.592189+09:00 auth.info sshd-session[639064] Connection closed by authenticating user miru 100.64.0.16 port 55689 [preauth]

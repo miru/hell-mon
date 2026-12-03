@@ -149,5 +149,67 @@
   },
   {
     "error": "sshd: 接続元のポート番号が範囲外"
+  },
+  {
+    "events": []
+  },
+  {
+    "events": []
+  },
+  {
+    "events": []
+  },
+  {
+    "events": [
+      {
+        "action": "login_ok",
+        "attrs": {
+          "key_fingerprint": "SHA256:AAAAexamplefingerprintAAAAAAAAAAAAAAAAAAAAAAA",
+          "key_type": "ED25519",
+          "method": "publickey",
+          "tailnet": true,
+          "user": "miru"
+        },
+        "kind": "sshd",
+        "severity": "info",
+        "src_ip": "100.64.0.16",
+        "src_port": 52012,
+        "ts": "2026-12-01T16:23:47.826425Z"
+      }
+    ]
+  },
+  {
+    "events": []
+  },
+  {
+    "events": []
+  },
+  {
+    "events": []
+  },
+  {
+    "events": [
+      {
+        "action": "login_ok",
+        "attrs": {
+          "key_fingerprint": "SHA256:AAAAexamplefingerprintAAAAAAAAAAAAAAAAAAAAAAA",
+          "key_type": "ED25519",
+          "method": "publickey",
+          "tailnet": true,
+          "user": "claude"
+        },
+        "kind": "sshd",
+        "severity": "info",
+        "src_ip": "100.64.0.16",
+        "src_port": 52018,
+        "ts": "2026-12-01T16:27:44.99532Z"
+      }
+    ]
+  },
+  {
+    "events": []
+  },
+  {
+    "events": []
   }
 ]

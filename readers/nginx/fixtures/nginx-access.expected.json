@@ -161,5 +161,665 @@
         "ts": "2026-12-02T06:00:00Z"
       }
     ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 176,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/",
+          "status": 200,
+          "user_agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.6312.86 Safari/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.18",
+        "ts": "2026-12-01T15:38:53Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 181,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/api/",
+          "status": 404,
+          "user_agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.6312.86 Safari/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.19",
+        "ts": "2026-12-01T15:38:54Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 162,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/",
+          "status": 301,
+          "user_agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.6312.86 Safari/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.20",
+        "ts": "2026-12-01T15:48:54Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 176,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/",
+          "referer": "http://192.0.2.3/",
+          "status": 200,
+          "user_agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.6312.86 Safari/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.21",
+        "ts": "2026-12-01T15:48:55Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 181,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/api/",
+          "referer": "http://192.0.2.3/api/",
+          "status": 404,
+          "user_agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.6312.86 Safari/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.22",
+        "ts": "2026-12-01T15:48:57Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 248,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/",
+          "status": 400,
+          "user_agent": "Mozilla/5.0 (compatible; GenomeCrawlerd/1.0; +https://www.nokia.com/genomecrawler)"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.23",
+        "ts": "2026-12-01T16:00:26Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 176,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/",
+          "referer": "http://helium.example.com",
+          "status": 200,
+          "user_agent": "Mozilla/5.0 (compatible; CMS-Checker/1.0; +https://example.com)"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.24",
+        "ts": "2026-12-01T16:24:03Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 162,
+          "http_version": "HTTP/1.1",
+          "method": "POST",
+          "path": "/",
+          "status": 301,
+          "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.25",
+        "ts": "2026-12-01T18:05:46Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "http_version": "HTTP/1.1",
+          "method": "POST",
+          "path": "/",
+          "status": 405,
+          "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.25",
+        "ts": "2026-12-01T18:05:46Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 118,
+          "http_version": "HTTP/1.1",
+          "method": "POST",
+          "path": "/_next",
+          "status": 404,
+          "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.25",
+        "ts": "2026-12-01T18:05:47Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "request": "\\x05\\x01\\x00",
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.26",
+        "ts": "2026-12-01T21:00:22Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "request": "\\x04\\x01\\x00P\\x00\\x00\\x00\\x01\\x00httpbin.org\\x00",
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.26",
+        "ts": "2026-12-01T21:00:22Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "http_version": "HTTP/1.1",
+          "method": "CONNECT",
+          "path": "ip.cypher.rest:443",
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.26",
+        "ts": "2026-12-01T21:00:22Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 162,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/",
+          "status": 301,
+          "user_agent": "ipbase-scanner (+https://ipbase.com/scanner)"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "2001:db8::b",
+        "ts": "2026-12-01T21:53:42Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "request": "MGLNDD_192.0.2.3_80",
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.27",
+        "ts": "2026-12-01T22:16:57Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "request": "SSH-2.0-Go",
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.28",
+        "ts": "2026-12-02T00:31:24Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 162,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/favicon.ico",
+          "referer": "http://helium.example.com/",
+          "status": 301,
+          "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.29",
+        "ts": "2026-12-02T01:07:50Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 181,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/favicon.ico",
+          "referer": "https://helium.example.com/",
+          "status": 404,
+          "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.29",
+        "ts": "2026-12-02T01:07:58Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "request": "\\x16\\x03\\x01\\x01",
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.31",
+        "ts": "2026-12-02T01:56:58Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 162,
+          "http_version": "HTTP/1.1",
+          "method": "OPTIONS",
+          "path": "/",
+          "status": 301,
+          "user_agent": "Mozilla/5.0 (compatible)"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.32",
+        "ts": "2026-12-02T02:16:56Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 162,
+          "http_version": "HTTP/1.1",
+          "method": "FBGY",
+          "path": "/",
+          "status": 301,
+          "user_agent": "Mozilla/5.0 (compatible)"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.32",
+        "ts": "2026-12-02T02:16:57Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 0,
+          "http_version": "HTTP/1.1",
+          "method": "HEAD",
+          "path": "/",
+          "status": 301,
+          "user_agent": "Mozilla/5.0 (compatible)"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.32",
+        "ts": "2026-12-02T02:16:58Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "http_version": "HTTP/1.1",
+          "method": "OPTIONS",
+          "path": "/",
+          "status": 405,
+          "user_agent": "Mozilla/5.0 (compatible)"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.33",
+        "ts": "2026-12-02T04:53:29Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "http_version": "HTTP/1.1",
+          "method": "XZHF",
+          "path": "/",
+          "status": 405,
+          "user_agent": "Mozilla/5.0 (compatible)"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.33",
+        "ts": "2026-12-02T04:53:30Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 0,
+          "http_version": "HTTP/1.1",
+          "method": "HEAD",
+          "path": "/",
+          "status": 200,
+          "user_agent": "Mozilla/5.0 (compatible)"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.33",
+        "ts": "2026-12-02T04:53:32Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 162,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/favicon.ico",
+          "referer": "http://192.0.2.3/",
+          "status": 301,
+          "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.34",
+        "ts": "2026-12-02T04:54:13Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 552,
+          "http_version": "HTTP/1.1",
+          "method": "POST",
+          "path": "/",
+          "status": 405,
+          "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.35",
+        "ts": "2026-12-02T05:39:14Z"
+      },
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 552,
+          "http_version": "HTTP/1.1",
+          "method": "POST",
+          "path": "/",
+          "status": 405,
+          "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.35",
+        "ts": "2026-12-02T05:39:14Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 176,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/",
+          "status": 200,
+          "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:65.0) Gecko/20100101 Firefox/65.0"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "2001:db8::c",
+        "ts": "2026-12-02T08:33:40Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 118,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/favicon.ico",
+          "status": 404,
+          "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:65.0) Gecko/20100101 Firefox/65.0"
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "2001:db8::c",
+        "ts": "2026-12-02T08:33:41Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "http_version": "HTTP/2.0",
+          "method": "PRI",
+          "path": "*",
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.37",
+        "ts": "2026-12-02T10:30:11Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 0,
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.38",
+        "ts": "2026-12-02T11:10:24Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "http_version": "HTTP/1.1",
+          "method": "SSTP_DUPLEX_POST",
+          "path": "/sra_{BA195980-CD49-458b-9E23-C84EE0ADCD75}/",
+          "status": 400
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.39",
+        "ts": "2026-12-02T13:25:14Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 150,
+          "http_version": "HTTP/1.1",
+          "method": "PROPFIND",
+          "path": "/",
+          "referer": "http://192.0.2.3:443/",
+          "status": 405
+        },
+        "kind": "nginx_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.40",
+        "ts": "2026-12-03T00:11:08Z"
+      }
+    ]
   }
 ]

@@ -214,7 +214,8 @@ impl Parser for SudoParser {
 
         let mut ev = LogEvent::from_record(rec, SUDO_KIND);
         ev.attr("user", clip(user.trim()))
-            .attr("command", clip(command));
+            // 引数の無いコマンドは `COMMAND=/usr/bin/zsh ` のように空白で終わる
+            .attr("command", clip(command.trim_end()));
         let mut reasons = Vec::new();
         for part in head.split(" ; ").map(str::trim).filter(|p| !p.is_empty()) {
             let part = part.trim_end_matches(';').trim_end();
