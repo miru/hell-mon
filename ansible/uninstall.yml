@@ -5,7 +5,7 @@
 #
 # install.yml で hellmon_launchd_scope=system や hellmon_bin_dir を変えたなら、ここでも同じものを渡す。
 - name: hell-mon を外す
-  hosts: all
+  hosts: hellmon
   vars:
     hellmon_system: "{{ hellmon_launchd_scope == 'system' }}"
     hellmon_domain: "{{ 'system' if hellmon_system else 'gui/' ~ ansible_facts.user_uid }}"

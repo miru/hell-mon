@@ -1,0 +1,26 @@
+# このサーバーのログを hell-mon のある Mac ({{ logsource_target }}:{{ logsource_port }}) にリアルタイムで送る。
+# hell-mon の ansible/sources.yml (roles/log_source) が置く。手で書き換えても、次の実行で元に戻る。
+{% if logsource_files %}
+
+# ファイルにしか出ないログは、ファイルを読んで送る (rsyslog のユーザーが読めること)
+module(load="imfile")
+{% for f in logsource_files %}
+input(type="imfile" File="{{ f.path }}" Tag="{{ f.tag }}:" Facility="{{ f.facility | default('local5') }}" Severity="{{ f.severity | default('info') }}")
+{% endfor %}
+{% endif %}
+
+# すべてを送る。送り先が止まっているあいだはディスクのキュー (/var/spool/rsyslog/{{ logsource_queue_name }}*) にためて、
+# 戻ったら順に送る (再起動をまたいでも残る)。{{ logsource_queue_max_disk }} を超えたら新しいものを捨てる
+# (timeoutEnqueue=0: このサーバーの記録を止めない)。
+*.* action(type="omfwd" name="{{ logsource_queue_name }}"
+       target="{{ logsource_target }}" port="{{ logsource_port }}" protocol="tcp"
+       template="RSYSLOG_SyslogProtocol23Format" TCP_Framing="octet-counted"
+       queue.type="LinkedList" queue.filename="{{ logsource_queue_name }}"
+       queue.size="200000" queue.maxDiskSpace="{{ logsource_queue_max_disk }}" queue.saveOnShutdown="on"
+       queue.timeoutEnqueue="0"
+       action.resumeRetryCount="-1" action.resumeInterval="30")
+{% if logsource_auditd %}
+
+# auditd のレコード (audisp-syslog が local6 で出す) は送るだけにして、このサーバーの /var/log/syslog には書かない
+local6.* stop
+{% endif %}

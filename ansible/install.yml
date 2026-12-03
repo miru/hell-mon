@@ -5,9 +5,9 @@
 #
 # やること: 画面とバイナリのビルド、バイナリの配置、設定ファイルの用意 (あれば書き換えない)、
 # GeoIP のデータベースの取得、launchd への登録 (ingest --follow、serve、月 1 回の GeoIP の更新)。
-# 読むログのフォルダには何も書かない。設定できる項目は group_vars/all.yml にある。
+# 読むログのフォルダには何も書かない。設定できる項目は group_vars/hellmon.yml にある。
 - name: hell-mon を入れる
-  hosts: all
+  hosts: hellmon
   vars:
     hellmon_os: "{{ ansible_facts.system }}"
     hellmon_system: "{{ hellmon_launchd_scope == 'system' }}"

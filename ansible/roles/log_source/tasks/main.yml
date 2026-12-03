@@ -1,0 +1,14 @@
+- name: 設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - logsource_state in ['present', 'absent']
+      - logsource_state == 'absent' or logsource_target | length > 0
+      - logsource_files | rejectattr('path', 'defined') | list | length == 0
+      - logsource_files | rejectattr('tag', 'defined') | list | length == 0
+    fail_msg: >-
+      logsource_state は present か absent。logsource_target (送り先のアドレス) を group_vars/sources.yml に書くこと。
+      logsource_files には path と tag が要る
+    quiet: true
+
+- name: 入れるか外すか
+  ansible.builtin.include_tasks: "{{ logsource_state }}.yml"

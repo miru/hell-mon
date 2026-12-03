@@ -22,7 +22,7 @@ nftables などのログを集計して、Web の画面で見るためのアプ�
 | `readers/nginx` | nginx のアクセスログ（combined 形式） |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
-| `ansible` | インストールの playbook（ビルド、配置、設定、GeoIP、launchd への登録）。下の「インストール」 |
+| `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd への登録）と、ログを送ってくるサーバーの側（rsyslog の転送）。下の「インストール」と「ログを送るサーバー」 |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
@@ -56,12 +56,45 @@ ansible-playbook install.yml
 | ログインしていなくても動かす（LaunchDaemon） | `ansible-playbook install.yml -e hellmon_launchd_scope=system -K` |
 | 外す（設定とデータは残す） | `ansible-playbook uninstall.yml` |
 
-- 設定できる項目は `ansible/group_vars/all.yml` にまとめてある。いつも同じ値を使うなら、`-e` で渡す代わりにそこを書き換える
+- 設定できる項目は `ansible/group_vars/hellmon.yml` にまとめてある。いつも同じ値を使うなら、`-e` で渡す代わりにそこを書き換える
 - 既定では LaunchAgent として登録するので、そのユーザーが画面にログインしている間だけ動く。SSH だけで使うユーザーや、再起動のあと誰もログインしなくても動かしたいときは `hellmon_launchd_scope=system` にする（sudo のパスワードを聞かれる。プロセスは root ではなく、実行したユーザーで動く）。途中で切り替えるときは、先に前の形で `uninstall.yml` を実行する
 - 動いているかは `launchctl print gui/$(id -u)/com.github.miru.hell-mon.serve`（`system` なら `launchctl print system/com.github.miru.hell-mon.serve`）で見られる。hell-mon 自身のログは `~/Library/Logs/hell-mon/` の `ingest.log`、`serve.log`、`geoip.log`
 - 設定ファイルを既定の場所に置くので、`hell-mon token add script` のように `--config` なしで使える（いまのフォルダに `config.toml` があれば、そちらを先に使う）
-- ほかの Mac に SSH 越しで入れるときは `ansible/inventory.yml` に書く。ビルドは入れる先のマシンでするので、そこにリポジトリと Rust、Node.js が要る
+- ほかの Mac に SSH 越しで入れるときは `ansible/inventory.yml` の `hellmon` に書く。ビルドは入れる先のマシンでするので、そこにリポジトリと Rust、Node.js が要る
 - 読むログのフォルダには何も書かない
+
+## ログを送るサーバー
+
+ログを送ってくるサーバーの側（rsyslog の転送）も、同じ `ansible` フォルダの playbook で入れる。対象は `ansible/inventory.yml` の `sources` に並べたサーバーで、いまは helium の 1 台。Mac から SSH で入り、sudo で設定する。
+
+```
+cd ansible
+ansible-playbook sources.yml --check --diff   # 何が変わるかを見るだけ。サーバーには何も書かない
+ansible-playbook sources.yml                  # 入れる
+```
+
+1. rsyslog が無ければ入れる
+2. 転送の設定を `/etc/rsyslog.d/` に置く。journal とカーネルのログ（ufw・nft の遮断）のすべてと、設定に書いたファイル（nginx など）を、Mac の rsyslog へ TCP で送る。Mac が止まっているあいだはサーバーのディスクにためて、戻ったら順に送る
+3. 置いた設定を `rsyslogd -N1` で確かめてから、rsyslog を起動し直す。誤りがあれば元に戻して止まり、起動し直さない
+4. `logsource_auditd: true` のサーバーでは、auditd の syslog プラグインを有効にする（元の設定は控えておく）
+5. テストの行（タグ `hellmon-forward`）を出し、Mac の受け口に届くかを見る
+
+| したいこと | コマンド（`ansible` フォルダで） |
+|---|---|
+| 1 台だけ | `ansible-playbook sources.yml --limit helium` |
+| 外す（元に戻す） | `ansible-playbook sources.yml -e logsource_state=absent --limit helium` |
+| sudo にパスワードが要るサーバー | `-K` を付ける |
+
+サーバーを増やすときは、次の 3 つをする。
+
+1. `ansible/inventory.yml` の `sources` にそのサーバーを足す（名前、アドレス、SSH のユーザー）
+2. ファイルにしか出ないログや auditd を送るなら、`ansible/host_vars/<名前>.yml` に書く（[helium の例](ansible/host_vars/helium.yml)。項目の一覧は [roles/log_source/defaults/main.yml](ansible/roles/log_source/defaults/main.yml)）
+3. `ansible-playbook sources.yml --limit <名前>`
+
+- 送り先（Mac のアドレスとポート）は `ansible/group_vars/sources.yml` にある
+- helium は、helium-audit の `server/logforward/apply.sh` で手で入れたものと同じ内容になる。設定ファイルとキューの名前もそのまま使う（`host_vars/helium.yml`）
+- Mac の受け口（helium-audit の `mac/logs`）は、まだこの playbook の外にある。いまは helium からだけ受け付け、サーバーの名前で分けずに保存するので、2 台目を足すときは受け口の側も直す必要がある
+- サーバーのログのファイルは読むだけで、書き換えない
 
 ## 手で動かす
 
