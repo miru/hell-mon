@@ -116,6 +116,7 @@ async fn initializes_and_lists_read_only_tools() {
         names,
         [
             "aggregate",
+            "geo_summary",
             "get_summary",
             "list_sources",
             "lookup_ip",
@@ -356,6 +357,8 @@ async fn mistakes_come_back_as_readable_tool_errors() {
             json!({ "from": "2026-12-02", "to": "2026-12-03" }),
         ),
         ("get_summary", json!({ "surprise": true })),
+        ("geo_summary", json!({ "country": "Japan" })),
+        ("aggregate", json!({ "filter": "country:J*" })),
     ] {
         let (is_error, text) = call_raw(&app, name, args.clone()).await;
         assert!(is_error, "{name} {args}: {text}");
@@ -451,11 +454,166 @@ async fn http_needs_a_token_once_one_exists_and_checks_the_host() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, body) = post(&app, "127.0.0.1:8317", Some(&token), list.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 6);
 
     // 設定の allowed_hosts にある名前は通り、知らない名前は認証の前に断る
     let (status, _) = post(&app, "mac.example:8317", Some(&token), list.clone()).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = post(&app, "evil.example", Some(&token), list).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn geo_summary_breaks_sources_down_by_country() {
+    let (_dir, app) = app().await;
+    let all = call(&app, "geo_summary", day()).await;
+    assert_eq!(all["available"], true);
+    // 送信元のある 7 件のうち、場所が分かるのは 6 件 (192.0.2.11 は分からない)
+    assert_eq!(
+        (all["total"].as_i64(), all["located"].as_i64()),
+        (Some(7), Some(6))
+    );
+    assert_eq!(all["country_count"], 3);
+    let nl = &all["countries"][0];
+    assert_eq!(
+        (nl["code"].as_str(), nl["name"].as_str()),
+        (Some("NL"), Some("オランダ"))
+    );
+    assert_eq!(
+        (nl["count"].as_i64(), nl["src_ips"].as_i64()),
+        (Some(4), Some(2))
+    );
+    assert_eq!(
+        nl["groups"][0],
+        json!({ "kind": "firewall", "action": "drop", "count": 2 })
+    );
+
+    // 種類で絞れる。上限で切ったら、そう書く
+    let ssh = call(
+        &app,
+        "geo_summary",
+        with(day(), json!({ "filter": "kind:sshd" })),
+    )
+    .await;
+    assert_eq!(ssh["countries"].as_array().unwrap().len(), 1);
+    assert_eq!(ssh["countries"][0]["count"], 2);
+    let one = call(&app, "geo_summary", with(day(), json!({ "limit": 1 }))).await;
+    assert_eq!(one["countries"].as_array().unwrap().len(), 1);
+    assert!(one["hint"].as_str().unwrap().contains("3 か国のうち"));
+
+    // 1 つの国の中身。コードは小文字でも受ける
+    let nl = call(&app, "geo_summary", with(day(), json!({ "country": "nl" }))).await;
+    assert_eq!(nl["country"]["code"], "NL");
+    assert_eq!(nl["country"]["count"], 4);
+    assert_eq!(nl["cities"][0]["city"], "Amsterdam");
+    assert_eq!(nl["cities"][0]["src_ips"], 2);
+    assert_eq!(
+        nl["top_src_ips"][0],
+        json!({ "src_ip": "203.0.113.5", "city": "Amsterdam", "count": 3 })
+    );
+    let ports: Vec<i64> = nl["top_dst_ports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["dst_port"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ports.len(), 2);
+    assert!(ports.contains(&22) && ports.contains(&3389));
+    // 来ていない国は 0 件
+    let jp = call(&app, "geo_summary", with(day(), json!({ "country": "JP" }))).await;
+    assert_eq!(jp["country"], json!({ "code": "JP", "count": 0 }));
+    assert_eq!(jp["total"], 0);
+}
+
+#[tokio::test]
+async fn other_tools_filter_and_group_by_country() {
+    let (_dir, app) = app().await;
+    let by_country = call(
+        &app,
+        "aggregate",
+        with(day(), json!({ "group_by": ["country"] })),
+    )
+    .await;
+    assert_eq!(by_country["rows"][0], json!({ "keys": ["NL"], "value": 4 }));
+    let ports = call(
+        &app,
+        "aggregate",
+        with(
+            day(),
+            json!({ "group_by": "dst_port", "filter": "country:BR" }),
+        ),
+    )
+    .await;
+    assert_eq!(ports["rows"], json!([{ "keys": [23], "value": 1 }]));
+
+    let found = call(
+        &app,
+        "search_events",
+        with(day(), json!({ "filter": "country:!NL kind:firewall" })),
+    )
+    .await;
+    let events = found["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["src_ip"], "203.0.113.77");
+    assert_eq!(events[0]["src_country"], "BR");
+    assert!(events[0].get("src_city").is_none());
+    let found = call(
+        &app,
+        "search_events",
+        with(day(), json!({ "filter": "city:amsterdam" })),
+    )
+    .await;
+    assert_eq!(found["events"].as_array().unwrap().len(), 4);
+    assert_eq!(found["events"][0]["src_city"], "Amsterdam");
+
+    let summary = call(&app, "get_summary", day()).await;
+    assert_eq!(
+        summary["top_countries"][0],
+        json!({ "country": "NL", "count": 4 })
+    );
+    assert_eq!(summary["top_src_ips"][0]["country"], "NL");
+    let summary = call(
+        &app,
+        "get_summary",
+        with(day(), json!({ "filter": "country:US" })),
+    )
+    .await;
+    assert_eq!(summary["summary"]["total"], 1);
+
+    let ip = call(
+        &app,
+        "lookup_ip",
+        with(day(), json!({ "ip": "203.0.113.5" })),
+    )
+    .await;
+    assert_eq!(ip["geo"]["country_code"], "NL");
+    assert_eq!(ip["geo"]["city"], "Amsterdam");
+    let sources = call(&app, "list_sources", json!({})).await;
+    assert_eq!(sources["geoip"]["kind"], "table");
+    assert!(sources["filter_syntax"]
+        .as_str()
+        .unwrap()
+        .contains("country:CN"));
+}
+
+#[tokio::test]
+async fn without_geoip_country_questions_explain_what_is_missing() {
+    let (_dir, state) =
+        common::state_with_geo(Auth::disabled(), hell_mon::geo::Geo::disabled()).await;
+    let app = router(state);
+    let geo = call(&app, "geo_summary", day()).await;
+    assert_eq!(geo["available"], false);
+    assert!(geo["hint"].as_str().unwrap().contains("[geoip]"));
+    for args in [
+        json!({ "group_by": ["country"] }),
+        json!({ "filter": "country:NL" }),
+    ] {
+        let (is_error, text) = call_raw(&app, "aggregate", with(day(), args)).await;
+        assert!(is_error && text.contains("GeoIP"), "{text}");
+    }
+    // 国を使わない問い合わせはそのまま動き、国の項目は付かない
+    let summary = call(&app, "get_summary", day()).await;
+    assert_eq!(summary["summary"]["total"], 8);
+    assert!(summary["top_countries"].is_null());
+    assert!(call(&app, "list_sources", json!({})).await["geoip"].is_null());
 }

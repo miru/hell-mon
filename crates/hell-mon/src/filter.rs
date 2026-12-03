@@ -8,10 +8,12 @@
 
 use std::fmt;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 use anyhow::Result;
 use sqlx::{QueryBuilder, Sqlite};
 
+use crate::geo::Place;
 use crate::query::{attr_name, Invalid};
 
 macro_rules! invalid {
@@ -30,11 +32,13 @@ pub const SYNTAX: &str = "\
 - `src_ip:203.0.113.*` — 前方一致 (値の末尾に `*`)
 - `raw:\"Failed password\"` — 生の行に含まれる文字列
 - `attr.status:404`、`attr.user:root` — リーダーごとの項目 (`/sources` の `fields`)
+- `country:CN`、`country:!JP` — 送信元の国 (ISO 3166-1 の 2 文字)。`city:Amsterdam`、`city:Ams*` — 送信元の都市。\
+どちらも GeoIP のデータベースが要る。場所が分からない送信元は、どの国にも都市にも当てはまらない
 - 空白や `(` `)` を含む値は `\"…\"` で囲む。中の `\"` と `\\` は `\\` を前に置く
 - 並べて書くと AND になる。強さは NOT、AND、OR の順。`kind:sshd (action:login_fail OR action:invalid_user)`
 
 項目: `source` `kind` `action` `severity` `host` `src_ip` `src_port` `dst_ip` `dst_port` `proto` \
-`raw` `attr.<名前>`。`kind` `action` `src_ip` `dst_port` `proto` だけの式は事前集計の表から読むので速い。";
+`raw` `attr.<名前>` `country` `city`。`kind` `action` `src_ip` `dst_port` `proto` だけの式は事前集計の表から読むので速い。";
 
 const MAX_LEN: usize = 4000;
 const MAX_TERMS: usize = 64;
@@ -57,6 +61,10 @@ pub enum Field {
     Raw,
     /// `attrs` の項目
     Attr(String),
+    /// 送信元の国 (GeoIP で引く)
+    Country,
+    /// 送信元の都市 (GeoIP で引く)
+    City,
 }
 
 /// 項目の値の種類
@@ -67,6 +75,8 @@ enum Class {
     Port,
     Raw,
     Attr,
+    /// 列ではなく、送信元アドレスを GeoIP で引いて決まる
+    Geo,
 }
 
 impl Field {
@@ -83,6 +93,8 @@ impl Field {
             "dst_port" => Field::DstPort,
             "proto" => Field::Proto,
             "raw" => Field::Raw,
+            "country" => Field::Country,
+            "city" => Field::City,
             other => match other.strip_prefix("attr.") {
                 Some(attr) => Field::Attr(attr_name(attr)?.to_owned()),
                 None => invalid!("知らない項目: {other}"),
@@ -93,11 +105,13 @@ impl Field {
     pub fn name(&self) -> String {
         match self {
             Field::Attr(a) => format!("attr.{a}"),
+            Field::Country => "country".into(),
+            Field::City => "city".into(),
             other => other.column().to_owned(),
         }
     }
 
-    /// 表の列の名前 (`Attr` は列ではないので空)
+    /// 表の列の名前 (`Attr` と国、都市は列ではないので空)
     fn column(&self) -> &'static str {
         match self {
             Field::Source => "source",
@@ -111,7 +125,7 @@ impl Field {
             Field::DstPort => "dst_port",
             Field::Proto => "proto",
             Field::Raw => "raw",
-            Field::Attr(_) => "",
+            Field::Attr(_) | Field::Country | Field::City => "",
         }
     }
 
@@ -121,15 +135,22 @@ impl Field {
             Field::SrcPort | Field::DstPort => Class::Port,
             Field::Raw => Class::Raw,
             Field::Attr(_) => Class::Attr,
+            Field::Country | Field::City => Class::Geo,
             _ => Class::Text,
         }
     }
 
-    /// 事前集計の表が持っている項目か
+    /// 事前集計の表が持っている項目か。国と都市は送信元アドレスの集まりに直すので、ここに入る
     fn in_rollup(&self) -> bool {
         matches!(
             self,
-            Field::Kind | Field::Action | Field::SrcIp | Field::DstPort | Field::Proto
+            Field::Kind
+                | Field::Action
+                | Field::SrcIp
+                | Field::DstPort
+                | Field::Proto
+                | Field::Country
+                | Field::City
         )
     }
 }
@@ -138,7 +159,7 @@ impl Field {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 pub struct Column {
     pub name: &'static str,
-    /// `string` / `ip` / `port` / `text`
+    /// `string` / `ip` / `port` / `text` / `geo`
     #[serde(rename = "type")]
     pub ty: &'static str,
     /// 事前集計の表にあり、速く読める
@@ -184,6 +205,13 @@ pub const COLUMNS: &[Column] = &[
         false,
         "生の行。含まれる文字列で探す (秘密はマスク済み)",
     ),
+    col(
+        "country",
+        "geo",
+        true,
+        "送信元の国。ISO 3166-1 の 2 文字 (JP、US など)。GeoIP で引く",
+    ),
+    col("city", "geo", true, "送信元の都市の名前。GeoIP で引く"),
 ];
 
 const fn col(
@@ -276,8 +304,18 @@ impl Term {
                 value.make_ascii_lowercase();
                 Op::Prefix
             }
-            (Class::Ip | Class::Text, op) if op.is_comparison() => {
+            (Class::Ip | Class::Text | Class::Geo, op) if op.is_comparison() => {
                 invalid!("{name} に大小の比較は使えない")
+            }
+            (Class::Geo, op) if field == Field::Country => {
+                if op != Op::Eq
+                    || value.len() != 2
+                    || !value.bytes().all(|b| b.is_ascii_alphabetic())
+                {
+                    invalid!("country は 2 文字の国コードにする (JP、US など)");
+                }
+                value.make_ascii_uppercase();
+                op
             }
             (Class::Attr, op) if op.is_comparison() => {
                 if !value.parse::<f64>().is_ok_and(f64::is_finite) {
@@ -290,12 +328,37 @@ impl Term {
         Ok(Term { field, op, value })
     }
 
+    /// 国や都市の条件が、この場所に当てはまるか
+    fn matches_place(&self, place: &Place) -> bool {
+        match (&self.field, self.op) {
+            (Field::Country, _) => place
+                .country_code
+                .as_deref()
+                .is_some_and(|code| code.eq_ignore_ascii_case(&self.value)),
+            // 都市の名前は大文字と小文字を区別しない
+            (Field::City, op) => place.city.as_deref().is_some_and(|city| {
+                let (city, value) = (city.to_lowercase(), self.value.to_lowercase());
+                if op == Op::Prefix {
+                    city.starts_with(&value)
+                } else {
+                    city == value
+                }
+            }),
+            _ => false,
+        }
+    }
+
     fn push_sql(&self, qb: &mut QueryBuilder<'_, Sqlite>, rollup: bool) {
         let column = self.field.column();
         let value = self.value.clone();
         match (self.field.class(), self.op) {
             (Class::Raw, _) => {
                 qb.push("instr(raw, ").push_bind(value).push(") > 0");
+            }
+            // 問い合わせの前に `Filter::resolve_geo` で送信元アドレスの集まりに直す。
+            // 直さずにここへ来たら、何にも当てはまらないことにする
+            (Class::Geo, _) => {
+                qb.push("0");
             }
             (Class::Attr, op) => {
                 let Field::Attr(name) = &self.field else {
@@ -381,6 +444,8 @@ pub enum Expr {
     Or(Vec<Expr>),
     Not(Box<Expr>),
     Term(Term),
+    /// 送信元アドレスがこの中のどれか。国と都市の条件を直したもの。中身は JSON の配列
+    SrcIpIn(Arc<str>),
 }
 
 impl Expr {
@@ -389,6 +454,33 @@ impl Expr {
             Expr::And(items) | Expr::Or(items) => items.iter().all(Expr::in_rollup),
             Expr::Not(inner) => inner.in_rollup(),
             Expr::Term(term) => term.field.in_rollup(),
+            Expr::SrcIpIn(_) => true,
+        }
+    }
+
+    fn has_geo(&self) -> bool {
+        match self {
+            Expr::And(items) | Expr::Or(items) => items.iter().any(Expr::has_geo),
+            Expr::Not(inner) => inner.has_geo(),
+            Expr::Term(term) => term.field.class() == Class::Geo,
+            Expr::SrcIpIn(_) => false,
+        }
+    }
+
+    fn resolve_geo(&self, places: &[(String, Option<Place>)]) -> Expr {
+        match self {
+            Expr::And(items) => Expr::And(items.iter().map(|e| e.resolve_geo(places)).collect()),
+            Expr::Or(items) => Expr::Or(items.iter().map(|e| e.resolve_geo(places)).collect()),
+            Expr::Not(inner) => Expr::Not(Box::new(inner.resolve_geo(places))),
+            Expr::Term(term) if term.field.class() == Class::Geo => {
+                let ips: Vec<&str> = places
+                    .iter()
+                    .filter(|(_, place)| place.as_ref().is_some_and(|p| term.matches_place(p)))
+                    .map(|(ip, _)| ip.as_str())
+                    .collect();
+                Expr::SrcIpIn(serde_json::to_string(&ips).unwrap_or_default().into())
+            }
+            other => other.clone(),
         }
     }
 
@@ -415,6 +507,17 @@ impl Expr {
                 qb.push(")");
             }
             Expr::Term(term) => term.push_sql(qb, rollup),
+            // 配列は 1 つの値として渡すので、アドレスがいくつあってもバインドの数は増えない
+            Expr::SrcIpIn(ips) => {
+                // 値が無い行は、事前集計では ''、events では NULL
+                qb.push(if rollup {
+                    "src_ip IN (SELECT value FROM json_each("
+                } else {
+                    "(src_ip IS NOT NULL AND src_ip IN (SELECT value FROM json_each("
+                })
+                .push_bind(ips.to_string())
+                .push(if rollup { "))" } else { ")))" });
+            }
         }
     }
 }
@@ -464,6 +567,17 @@ impl Filter {
             }
             (Some(a), Some(b)) => Some(Expr::And(vec![a, b])),
         })
+    }
+
+    /// 国か都市の条件があるか。あれば、問い合わせの前に [`Filter::resolve_geo`] で直す
+    pub fn has_geo(&self) -> bool {
+        self.0.as_ref().is_some_and(Expr::has_geo)
+    }
+
+    /// 国と都市の条件を「送信元アドレスがこの中のどれか」に直す。
+    /// `places` は期間に現れた送信元アドレスと、GeoIP で引いた場所
+    pub fn resolve_geo(&self, places: &[(String, Option<Place>)]) -> Filter {
+        Filter(self.0.as_ref().map(|expr| expr.resolve_geo(places)))
     }
 
     pub fn is_all(&self) -> bool {
@@ -715,6 +829,59 @@ mod tests {
             parse("attr.status:>=500"),
             term(Field::Attr("status".into()), Op::Ge, "500")
         );
+        // 国コードは大文字にそろえる
+        assert_eq!(parse("country:jp"), term(Field::Country, Op::Eq, "JP"));
+        assert_eq!(
+            parse("country:!JP"),
+            Expr::Not(Box::new(term(Field::Country, Op::Eq, "JP")))
+        );
+        assert_eq!(parse("city:Ams*"), term(Field::City, Op::Prefix, "Ams"));
+        assert_eq!(
+            parse(r#"city:"New York""#),
+            term(Field::City, Op::Eq, "New York")
+        );
+    }
+
+    #[test]
+    fn turns_countries_and_cities_into_source_addresses() {
+        let place = |code: &str, city: Option<&str>| {
+            Some(Place {
+                country_code: Some(code.into()),
+                country: None,
+                city: city.map(str::to_owned),
+                lat: 0.0,
+                lon: 0.0,
+            })
+        };
+        let places = [
+            ("203.0.113.5".to_owned(), place("NL", Some("Amsterdam"))),
+            ("203.0.113.9".to_owned(), place("NL", None)),
+            ("192.0.2.10".to_owned(), place("US", Some("Ashburn"))),
+            ("10.0.0.1".to_owned(), None),
+        ];
+        let ips = |text: &str| {
+            let filter = Filter::parse(text).unwrap();
+            assert!(filter.has_geo() && filter.in_rollup(), "{text}");
+            let resolved = filter.resolve_geo(&places);
+            assert!(!resolved.has_geo());
+            match resolved.0 {
+                Some(Expr::SrcIpIn(ips)) => ips.to_string(),
+                other => panic!("{text}: {other:?}"),
+            }
+        };
+        assert_eq!(ips("country:nl"), r#"["203.0.113.5","203.0.113.9"]"#);
+        assert_eq!(ips("city:amsterdam"), r#"["203.0.113.5"]"#);
+        assert_eq!(ips("city:A*"), r#"["203.0.113.5","192.0.2.10"]"#);
+        assert_eq!(ips("country:JP"), "[]");
+        // ほかの条件はそのまま残る
+        let mixed = Filter::parse("kind:sshd NOT country:NL")
+            .unwrap()
+            .resolve_geo(&places);
+        assert!(matches!(
+            &mixed.0,
+            Some(Expr::And(items)) if matches!(&items[1], Expr::Not(inner) if matches!(**inner, Expr::SrcIpIn(_)))
+        ));
+        assert!(!Filter::parse("kind:sshd").unwrap().has_geo());
     }
 
     #[test]
@@ -751,6 +918,11 @@ mod tests {
             "src_ip:example.com",
             "src_ip:>10.0.0.1",
             "kind:>a",
+            "country:Japan",
+            "country:J*",
+            "country:>JP",
+            "city:>Tokyo",
+            "city:",
             "attr.status:>abc",
             "raw:>x",
             "action:drop AND",

@@ -2,6 +2,14 @@
 //!
 //! 読むだけで、どの表にも書かない。件数は事前集計の表 (`rollup_*`) から読み、`events` を
 //! 読むのは 1 件ずつの一覧と、事前集計に無い項目 (`attrs` の中身など) で絞る・まとめるときだけ。
+//!
+//! 国と都市 (`country`、`city`) は表に持たず、問い合わせのたびに送信元アドレスを GeoIP で引く
+//! ([`crate::geo`])。絞り込みは「その国の送信元アドレスの集まり」に直してから SQL に渡し、
+//! 切り口は送信元アドレスごとに数えてから国や都市にまとめ直す。
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::Arc;
 
 use anyhow::Result;
 use hell_mon_core::redact;
@@ -14,6 +22,7 @@ use time::OffsetDateTime;
 use utoipa::ToSchema;
 
 use crate::filter::{Field, Filter};
+use crate::geo::{Geo, GeoMap, Place};
 
 /// 呼び出し側の指定の誤り。入口はこれを「400 Bad Request」のように返し、ほかの失敗と分ける。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +118,10 @@ pub enum Dim {
     DstIp,
     /// `attrs` の項目
     Attr(String),
+    /// 送信元の国 (ISO 3166-1 の 2 文字)。GeoIP で引く
+    Country,
+    /// 送信元の都市の名前。GeoIP で引く
+    City,
 }
 
 impl Dim {
@@ -122,6 +135,8 @@ impl Dim {
             "proto" => Dim::Proto,
             "severity" => Dim::Severity,
             "dst_ip" => Dim::DstIp,
+            "country" => Dim::Country,
+            "city" => Dim::City,
             other => match other.strip_prefix("attr.") {
                 Some(attr) => Dim::Attr(attr_name(attr)?.to_owned()),
                 None => invalid!("知らない切り口: {other}"),
@@ -139,7 +154,13 @@ impl Dim {
             Dim::Severity => "severity".into(),
             Dim::DstIp => "dst_ip".into(),
             Dim::Attr(a) => format!("attr.{a}"),
+            Dim::Country => "country".into(),
+            Dim::City => "city".into(),
         }
+    }
+
+    fn is_geo(&self) -> bool {
+        matches!(self, Dim::Country | Dim::City)
     }
 
     fn needs_events(&self) -> bool {
@@ -337,21 +358,202 @@ pub struct ParseErrorRow {
     pub raw: String,
 }
 
+/// 国や都市にまとめ直すときに、送信元アドレスごとに読む行の上限
+const GEO_ROWS: i64 = 200_000;
+
+const NO_GEOIP: &str = "GeoIP のデータベースが無いので、国と都市 (country、city) は使えない。\
+                        設定ファイルの [geoip] database を確かめること";
+
 /// 問い合わせの入口
 #[derive(Debug, Clone)]
 pub struct Queries {
     pool: SqlitePool,
+    geo: Arc<Geo>,
 }
 
 impl Queries {
+    /// GeoIP 無し。国と都市を使う問い合わせは指定の誤りになる
     pub fn new(pool: SqlitePool) -> Self {
-        Queries { pool }
+        Queries {
+            pool,
+            geo: Arc::new(Geo::disabled()),
+        }
+    }
+
+    /// 国と都市を引くための GeoIP を持たせる
+    pub fn with_geo(mut self, geo: Arc<Geo>) -> Self {
+        self.geo = geo;
+        self
+    }
+
+    pub fn geo(&self) -> &Geo {
+        &self.geo
+    }
+
+    /// 絞り込みの国と都市の条件を、期間に現れた送信元アドレスの集まりに直す
+    async fn resolve(&self, range: TimeRange, filter: &Filter) -> Result<Filter> {
+        if !filter.has_geo() {
+            return Ok(filter.clone());
+        }
+        if self.geo.info().is_none() {
+            invalid!("{NO_GEOIP}");
+        }
+        let mut qb = QueryBuilder::<Sqlite>::new("SELECT DISTINCT src_ip");
+        push_from_where(&mut qb, rollup_for(range.span()), range, &Filter::default());
+        qb.push(" AND src_ip <> ''");
+        let ips: Vec<String> = qb.build_query_scalar().fetch_all(&self.pool).await?;
+        let parsed: Vec<IpAddr> = ips
+            .iter()
+            .map(|ip| ip.parse().unwrap_or(IpAddr::from([0, 0, 0, 0])))
+            .collect();
+        let places = self.geo.lookup_many(&parsed);
+        let places: Vec<(String, Option<Place>)> = ips.into_iter().zip(places).collect();
+        Ok(filter.resolve_geo(&places))
     }
 
     pub async fn aggregate(&self, range: TimeRange, q: &Aggregate) -> Result<AggregateResult> {
         if q.group_by.len() > 3 {
             invalid!("group_by は 3 つまで");
         }
+        let filter = self.resolve(range, &q.filter).await?;
+        let q = &Aggregate {
+            filter,
+            ..q.clone()
+        };
+        if q.group_by.iter().any(Dim::is_geo) {
+            return self.aggregate_geo(range, q).await;
+        }
+        self.aggregate_sql(range, q, 20_000).await
+    }
+
+    /// 国や都市を切り口にした集計。送信元アドレスごとに数えてから、GeoIP で引いてまとめ直す
+    async fn aggregate_geo(&self, range: TimeRange, q: &Aggregate) -> Result<AggregateResult> {
+        if self.geo.info().is_none() {
+            invalid!("{NO_GEOIP}");
+        }
+        let mut inner: Vec<Dim> = q
+            .group_by
+            .iter()
+            .filter(|dim| !dim.is_geo())
+            .cloned()
+            .collect();
+        let ip_at = match inner.iter().position(|dim| *dim == Dim::SrcIp) {
+            Some(at) => at,
+            None => {
+                inner.push(Dim::SrcIp);
+                inner.len() - 1
+            }
+        };
+        let by_ip = Aggregate {
+            metric: Metric::Count,
+            group_by: inner,
+            bucket: q.bucket,
+            filter: q.filter.clone(),
+            limit: GEO_ROWS + 1,
+        };
+        let result = self.aggregate_sql(range, &by_ip, GEO_ROWS + 1).await?;
+        if result.rows.len() as i64 > GEO_ROWS {
+            // 途中で切ると合計が合わなくなるので、数字を返さない
+            invalid!(
+                "送信元が多すぎて、国や都市にまとめられない。期間を短くするか、条件を絞るか、\
+                 bucket を長くすること"
+            );
+        }
+
+        struct Group {
+            t: Option<i64>,
+            keys: Vec<Value>,
+            count: i64,
+            ips: HashSet<String>,
+        }
+        let mut places: HashMap<String, Option<Place>> = HashMap::new();
+        let mut groups: HashMap<String, Group> = HashMap::new();
+        for row in result.rows {
+            let ip = row.keys[ip_at].as_str().map(str::to_owned);
+            let place = ip.as_ref().and_then(|ip| {
+                places
+                    .entry(ip.clone())
+                    .or_insert_with(|| ip.parse().ok().and_then(|ip| self.geo.lookup(ip)))
+                    .as_ref()
+            });
+            let text =
+                |value: Option<&String>| value.map_or(Value::Null, |v| Value::from(v.as_str()));
+            let mut rest = row.keys.iter();
+            let keys: Vec<Value> = q
+                .group_by
+                .iter()
+                .map(|dim| match dim {
+                    Dim::Country => text(place.and_then(|p| p.country_code.as_ref())),
+                    Dim::City => text(place.and_then(|p| p.city.as_ref())),
+                    _ => rest.next().cloned().unwrap_or(Value::Null),
+                })
+                .collect();
+            let id = serde_json::to_string(&(row.t, &keys))?;
+            let group = groups.entry(id).or_insert_with(|| Group {
+                t: row.t,
+                keys,
+                count: 0,
+                ips: HashSet::new(),
+            });
+            group.count += row.value;
+            if let Some(ip) = ip {
+                group.ips.insert(ip);
+            }
+        }
+        let mut rows: Vec<(String, AggregateRow)> = groups
+            .into_iter()
+            .map(|(id, group)| {
+                let value = match q.metric {
+                    Metric::Count => group.count,
+                    Metric::UniqueSrcIps => group.ips.len() as i64,
+                };
+                let row = AggregateRow {
+                    t: group.t,
+                    keys: group.keys,
+                    value,
+                };
+                (id, row)
+            })
+            .collect();
+        // SQL で読むときと同じ並び: 時系列は時刻順、あとは多い順
+        rows.sort_by(|(a_id, a), (b_id, b)| (a.t, b.value, a_id).cmp(&(b.t, a.value, b_id)));
+        rows.truncate(q.limit.clamp(1, 20_000) as usize);
+        Ok(AggregateResult {
+            range,
+            bucket: q.bucket,
+            group_by: q.group_by.iter().map(Dim::name).collect(),
+            table: result.table,
+            rows: rows.into_iter().map(|(_, row)| row).collect(),
+        })
+    }
+
+    /// 送信元の場所ごとの件数 (地図のもと)。種類と動きの内訳と、件数の多い送信元も付く。
+    /// 場所は件数の多い順に `limit` まで、国はすべて返す
+    pub async fn geo_map(&self, range: TimeRange, filter: &Filter, limit: usize) -> Result<GeoMap> {
+        /// 1 回に数える送信元と種類の組の上限
+        const ROWS: i64 = 20_000;
+        if self.geo.info().is_none() {
+            return Ok(self.geo.map(range, &[], limit));
+        }
+        let query = Aggregate {
+            group_by: vec![Dim::SrcIp, Dim::Kind, Dim::Action],
+            filter: filter.clone(),
+            limit: ROWS,
+            ..Aggregate::default()
+        };
+        let rows = self.aggregate(range, &query).await?.rows;
+        let mut map = self.geo.map(range, &rows, limit);
+        map.truncated = rows.len() as i64 >= ROWS;
+        Ok(map)
+    }
+
+    /// SQL だけで答えられる集計。`q.filter` は国と都市の条件を直したあとのもの
+    async fn aggregate_sql(
+        &self,
+        range: TimeRange,
+        q: &Aggregate,
+        max_rows: i64,
+    ) -> Result<AggregateResult> {
         let table = if !q.filter.in_rollup() || q.group_by.iter().any(Dim::needs_events) {
             Table::Events
         } else {
@@ -412,7 +614,7 @@ impl Queries {
         for i in 0..q.group_by.len() {
             qb.push(format!(", k{i}"));
         }
-        qb.push(" LIMIT ").push_bind(q.limit.clamp(1, 20_000));
+        qb.push(" LIMIT ").push_bind(q.limit.clamp(1, max_rows));
 
         let rows = qb.build().fetch_all(&self.pool).await?;
         let rows = rows
@@ -530,6 +732,7 @@ impl Queries {
         limit: i64,
     ) -> Result<EventPage> {
         let limit = limit.clamp(1, 1000);
+        let filter = &self.resolve(range, filter).await?;
         let mut qb = QueryBuilder::<Sqlite>::new(EVENT_COLUMNS);
         push_from_where(&mut qb, Table::Events, range, filter);
         if let Some(cursor) = cursor {
@@ -685,6 +888,8 @@ fn push_dim(qb: &mut QueryBuilder<'_, Sqlite>, dim: &Dim) {
         Dim::Proto => qb.push("proto"),
         Dim::Severity => qb.push("severity"),
         Dim::DstIp => qb.push("dst_ip"),
+        // 国と都市は SQL では読まない (`aggregate_geo` がまとめ直す)
+        Dim::Country | Dim::City => qb.push("NULL"),
         // 値を JSON の文字列として取り出す。文字列、数、真偽の区別が残る
         Dim::Attr(name) => qb
             .push("(attrs -> ")
@@ -901,6 +1106,8 @@ mod tests {
     #[test]
     fn rejects_unknown_dims_and_bad_attr_names() {
         assert_eq!(Dim::parse("attr.user").unwrap(), Dim::Attr("user".into()));
+        assert_eq!(Dim::parse("country").unwrap(), Dim::Country);
+        assert!(Dim::parse("city").unwrap().is_geo());
         assert!(Dim::parse("raw").is_err());
         assert!(Dim::parse("attr.a'b").is_err());
         assert!(Dim::parse("attr.").is_err());

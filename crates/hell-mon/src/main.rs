@@ -128,13 +128,13 @@ async fn main() -> Result<()> {
                 label: h.label,
                 source: "config",
             });
-            let geo = hell_mon::geo::Geo::open(config.geoip.database, home);
+            let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, home));
             let state = hell_mon::web::AppState {
-                queries: hell_mon::query::Queries::new(store.pool().clone()),
+                queries: hell_mon::query::Queries::new(store.pool().clone()).with_geo(geo.clone()),
                 parsers: Arc::new(hell_mon::builtin_parsers()),
                 allowed_hosts: Arc::new(config.server.allowed_hosts),
                 auth: Arc::new(Auth::new(&tokens)),
-                geo: Arc::new(geo),
+                geo,
             };
             hell_mon::web::serve(listen, state).await?;
         }
@@ -142,8 +142,10 @@ async fn main() -> Result<()> {
             // 標準出力は MCP のやり取りに使うので、ログは標準エラーにだけ出す (上で設定済み)
             let config = Config::load(&config)?;
             let store = SqliteStore::open(&config.database).await?;
+            // 国と都市を答えるために、画面と同じ GeoIP のデータベースを読む
+            let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, None));
             let server = hell_mon::mcp::HellMonMcp::new(
-                hell_mon::query::Queries::new(store.pool().clone()),
+                hell_mon::query::Queries::new(store.pool().clone()).with_geo(geo),
                 Arc::new(hell_mon::builtin_parsers()),
             );
             hell_mon::mcp::serve_stdio(server).await?;

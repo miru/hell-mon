@@ -136,7 +136,7 @@ hell-mon token remove script   # 消す
 
 `/api/v1` の下にある。データを返すものはどれも GET だけで、読み取り専用。画面も同じ API を使っている。
 
-地図のデータは `/api/v1/geo/map`（場所ごとの件数。期間と絞り込みはほかと同じ）と `/api/v1/geo/lookup?ips=…`（アドレスの場所）で読める。
+地図のデータは `/api/v1/geo/map`（場所ごとの件数。期間と絞り込みはほかと同じ）と `/api/v1/geo/lookup?ips=…`（アドレスの場所）で読める。国別の数字は `/aggregate` でも取れる（`group_by=country` や `filter=country:CN`。下の「国と都市」）。
 
 文書は `serve` を動かして `http://127.0.0.1:8317/api/docs/` を開くと読め、その場で試せる（右上の「Authorize」にトークンを入れる）。OpenAPI の定義は `/api/v1/openapi.json`。どちらも認証なしで読める。
 
@@ -155,7 +155,7 @@ hell-mon token remove script   # 消す
 
 - 期間: `range=24h`（`m` / `h` / `d`。今までの長さ）か、`from` と `to`（UNIX 時刻の秒）。既定は `range=24h`
 - 絞り込み: `filter` に式を書く（下）。画面が使っている項目ごとの指定（`kind=sshd`、`attr.status=404`、`q=文字列` など）も使え、両方あればすべてを満たすものが残る
-- 切り口（`group_by`）: `kind`、`action`、`src_ip`、`dst_port`、`proto`、`severity`、`dst_ip`、`attr.<項目>`
+- 切り口（`group_by`）: `kind`、`action`、`src_ip`、`dst_port`、`proto`、`severity`、`dst_ip`、`attr.<項目>`、`country`、`city`
 - 件数は事前集計の表から読む。期間が 48 時間以内なら `rollup_1m`、90 日以内なら `rollup_1h`、それより長ければ `rollup_1d`。`attrs` の項目や `severity` などを使ったときだけ `events` を読む（応答の `table` に読んだ表が入る）
 - 1 時間や 1 日の表は、期間にまるごと入る区間だけを読み、端の半端は細かい表から足す。期間が時や日の境目にそろっていなくても、件数は `events` を数えたものと合う（1 分より細かい端だけは、1 分の境目に切り下げる）
 - 知らない項目や形の違う値は 400、トークンが無いか違えば 401 で断り、`{"error": {"status": 400, "message": "…"}}` を返す
@@ -179,13 +179,34 @@ curl -G -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8317/api/v1/aggregate
 | `src_ip:203.0.113.*` | 前方一致（値の末尾に `*`） |
 | `raw:"Failed password"` | 生の行に含まれる文字列 |
 | `attr.status:404`、`attr.user:root` | リーダーごとの項目（`/sources` の `fields`） |
+| `country:CN`、`country:!JP` | 送信元の国（ISO 3166-1 の 2 文字。大文字でも小文字でもよい） |
+| `city:Amsterdam`、`city:Ams*` | 送信元の都市の名前（大文字と小文字は区別しない） |
 | `kind:sshd (action:login_fail OR action:invalid_user)` | 並べて書くと AND。強さは NOT、AND、OR の順 |
 
-- 項目: `source`、`kind`、`action`、`severity`、`host`、`src_ip`、`src_port`、`dst_ip`、`dst_port`、`proto`、`raw`、`attr.<名前>`
+- 項目: `source`、`kind`、`action`、`severity`、`host`、`src_ip`、`src_port`、`dst_ip`、`dst_port`、`proto`、`raw`、`attr.<名前>`、`country`、`city`
 - 空白や `(` `)` を含む値は `"…"` で囲む。中の `"` と `\` は `\` を前に置く
 - `kind`、`action`、`src_ip`、`dst_port`、`proto` だけの式は事前集計の表から読むので速い。ほかの項目が入ると `events` を読む
 - 値はすべて SQL にバインドして渡すので、式から SQL は組み立てられない
-- 国や ASN（設計にある `country:!JP`）は、GeoLite2 を入れていないのでまだ無い
+- ASN（設計にある `asn:`）は、City のデータベースに入っていないのでまだ無い
+
+### 国と都市
+
+`country` と `city` は、絞り込みの式にも切り口（`group_by`）にも使える。REST API でも MCP でも同じ。
+
+```
+# 国ごとの遮断の件数
+curl -G http://127.0.0.1:8317/api/v1/aggregate --data-urlencode 'range=7d' \
+  --data-urlencode 'group_by=country' --data-urlencode 'filter=action:drop'
+# ある国が狙っている宛先ポート
+curl -G http://127.0.0.1:8317/api/v1/aggregate --data-urlencode 'range=7d' \
+  --data-urlencode 'group_by=dst_port' --data-urlencode 'filter=country:CN'
+```
+
+- 「地図」と同じ GeoIP のデータベース（`[geoip] database`）で引く。データベースが無いと、`country` と `city` を使った問い合わせは 400 になる（`/sources` の `geoip` が null なら無い）
+- 国と都市は表に持たず、問い合わせのたびに送信元アドレスから引く。絞り込みは、期間に現れた送信元のうちその国のものの集まりに直してから数える。切り口は、送信元ごとに数えてから国や都市にまとめ直す。どちらも事前集計の表から読む
+- 切り口の値は、国が 2 文字のコード、都市が名前。場所が分からない送信元（内側のアドレスなど）と、送信元の無いイベントは null にまとまる。`country:!JP` は、場所が分からないものも含む
+- 国や都市にまとめ直すときに読む行は 200,000 行まで（送信元と、ほかの切り口、時系列なら区間の組）。超えたら数字を返さずに 400 で断るので、期間を短くするか `bucket` を長くする
+- 場所はアドレスからの推定（上の「地図」の注意と同じ）
 
 ## MCP サーバー
 
@@ -203,12 +224,14 @@ AI（Claude など）が、画面や REST API と同じ集計を自分で問い�
 | `get_summary` | 期間の全体像。件数の合計、送信元アドレスの数、種類と動きごとの件数（直前の同じ長さの期間の値つき）、上位の送信元と宛先ポート。直前の期間が保存してあるログより前にかかるときは、比較に使えないことを `hint` に書く |
 | `aggregate` | 自由な集計。`group_by` で多い順の上位、`bucket` を付けると時系列（`t` は区間の始まりを UTC の時刻で返す）。`metric` は `count` か `unique_src_ips`。`limit` で切って続きがあるときは、結果の `truncated` に書く |
 | `search_events` | 条件に当てはまるイベントを新しい順に 1 件ずつ。既定 50 件、最大 200 件。続きは `next_cursor` で読む。`include_raw=false` で生の行を省ける |
-| `lookup_ip` | 1 つの送信元の横顔。初めて見た時刻と最後に見た時刻、種類と動きごとの件数、触った宛先ポート、時間ごとの件数、新しいイベント 10 件 |
+| `lookup_ip` | 1 つの送信元の横顔。初めて見た時刻と最後に見た時刻、種類と動きごとの件数、触った宛先ポート、時間ごとの件数、新しいイベント 10 件、国と都市 |
+| `geo_summary` | 国別の集計。国ごとの件数、送信元アドレスの数、種類と動きの内訳を多い順に。`country` に国コードを付けると、その国の都市ごとの件数、件数の多い送信元、狙われた宛先ポート |
 | `list_sources` | ログの種類と項目、絞り込みに使える列、式の書き方、取り込みの進み具合。AI が最初に呼ぶ |
 
 - 期間は `range`（`24h`、`7d` など）か、`from` と `to`（RFC 3339 か UNIX 時刻の秒）。`to` を省くと今まで。既定は `24h`
 - 引数の型のゆれは受ける。秒数や UNIX 時刻、`limit` は数でも文字列でもよく、`group_by` は並びでも `"kind,action"` のような 1 つの文字列でもよい（AI はどちらの形でも渡してくる）
 - `filter` は REST API と同じ式（上の「絞り込みの式」）。同じ条件なら、画面、REST API、MCP は同じ数字を返す
+- 国別に聞ける（「どこの国から来ている?」「中国からは何を狙われている?」）。`geo_summary` のほか、どのツールでも `filter` に `country:CN` や `city:Amsterdam` を書け、`aggregate` の `group_by` に `country` と `city` を使える。`get_summary` には上位の国、`search_events` のイベントには `src_country` と `src_city` が付く。設定ファイルの `[geoip] database` が要り（上の「地図」）、`hell-mon mcp` も同じ設定を読む。無いときは `geo_summary` が「データベースが無い」と答える
 - リソース: `hellmon://sources`（`list_sources` と同じ中身）と `hellmon://filter-syntax`（式の書き方）
 - プロンプト: `daily_report`（期間の日報を書かせる。引数は `range`）と `investigate_ip`（1 つの送信元を調べさせる。引数は `ip`）
 - 1 回の結果は 20,000 文字まで。それを超える分は切り、切ったことと続きの読み方を結果に書く。生の行は 1 行 2,000 文字まで

@@ -84,6 +84,12 @@ pub struct Geo {
     detected: Mutex<Option<(Instant, Home)>>,
 }
 
+impl std::fmt::Debug for Geo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Geo").field("path", &self.path).finish()
+    }
+}
+
 impl Geo {
     /// データベース無し。何を引いても「分からない」になる
     pub fn disabled() -> Self {
