@@ -135,6 +135,7 @@ async fn main() -> Result<()> {
                 allowed_hosts: Arc::new(config.server.allowed_hosts),
                 auth: Arc::new(Auth::new(&tokens)),
                 geo,
+                mcp_max_output_chars: config.mcp.max_output_chars,
             };
             hell_mon::web::serve(listen, state).await?;
         }
@@ -147,7 +148,8 @@ async fn main() -> Result<()> {
             let server = hell_mon::mcp::HellMonMcp::new(
                 hell_mon::query::Queries::new(store.pool().clone()).with_geo(geo),
                 Arc::new(hell_mon::builtin_parsers()),
-            );
+            )
+            .with_max_output_chars(config.mcp.max_output_chars);
             hell_mon::mcp::serve_stdio(server).await?;
         }
         Command::Token { config, action } => {

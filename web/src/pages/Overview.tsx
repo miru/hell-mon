@@ -11,7 +11,7 @@ import { A, Panel, State } from "../components/ui";
 import { useApi, useScope, type Scope } from "../hooks";
 import { fieldLabel, filterValue, fmtSpan, kindLabel, kindVar } from "../labels";
 import { href, navigate, scope as scopeOf } from "../nav";
-import { placeKey } from "../geo";
+import { countryLabel, placeKey, usePlaces } from "../geo";
 import { useGeoMap } from "./MapPage";
 
 /** 種類を絞ったときに並べる項目。多すぎると読めないので、役に立つものから 4 つまで */
@@ -24,6 +24,7 @@ function rangeOnly(scope: Scope) {
 function Top({ scope, field, title, color }: { scope: Scope; field: string; title: string; color?: string }) {
   const q = useApi<AggregateResult>("/aggregate", { ...scope.range, ...scope.filters, group_by: field, limit: 9 });
   const rows = (q.data?.rows ?? []).filter((r) => r.keys[0] !== null).slice(0, 8);
+  const places = usePlaces(field === "src_ip" ? rows.map((r) => String(r.keys[0])) : []);
   return (
     <Panel title={title}>
       <State loading={q.isPending} error={q.error} empty={rows.length === 0} emptyText="当てはまるものはありません" height={120}>
@@ -31,6 +32,7 @@ function Top({ scope, field, title, color }: { scope: Scope; field: string; titl
           field={field}
           rows={rows}
           color={color}
+          note={field === "src_ip" ? (value) => countryLabel(places.get(String(value))) : undefined}
           to={(value) =>
             field === "src_ip"
               ? href(`/ip/${encodeURIComponent(String(value))}`, rangeOnly(scope))
@@ -141,7 +143,7 @@ export function Overview() {
           </Panel>
         )}
         <Panel title="新しいイベント" action={<A to={href("/events", scope.params)}>すべて見る</A>}>
-          <EventTable query={all} pageSize={8} more={false} range={rangeOnly(scope)} />
+          <EventTable query={all} pageSize={8} more={false} range={rangeOnly(scope)} country="short" />
         </Panel>
       </div>
     </main>

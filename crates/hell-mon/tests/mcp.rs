@@ -71,7 +71,7 @@ async fn call_raw(app: &axum::Router, name: &str, args: Value) -> (bool, String)
 async fn call(app: &axum::Router, name: &str, args: Value) -> Value {
     let (is_error, text) = call_raw(app, name, args).await;
     assert!(!is_error, "{name}: {text}");
-    assert!(text.chars().count() <= hell_mon::mcp::MAX_OUTPUT_CHARS);
+    assert!(text.chars().count() <= hell_mon::mcp::DEFAULT_MAX_OUTPUT_CHARS);
     serde_json::from_str(&text).unwrap()
 }
 
@@ -616,4 +616,34 @@ async fn without_geoip_country_questions_explain_what_is_missing() {
     assert_eq!(summary["summary"]["total"], 8);
     assert!(summary["top_countries"].is_null());
     assert!(call(&app, "list_sources", json!({})).await["geoip"].is_null());
+}
+
+/// 結果の長さの上限は設定で変えられ、大きくすると 1 回に読めるイベントが増える
+#[tokio::test]
+async fn output_cap_follows_the_setting() {
+    let (_dir, mut state) = common::state_with(Auth::disabled()).await;
+    state.mcp_max_output_chars = 10_000;
+    let small = router(state.clone());
+    state.mcp_max_output_chars = 1_000_000;
+    let large = router(state);
+
+    let args = with(day(), json!({ "limit": 1000 }));
+    let (is_error, text) = call_raw(&small, "search_events", args.clone()).await;
+    assert!(!is_error, "{text}");
+    assert!(text.chars().count() <= 10_000);
+    let few: Value = serde_json::from_str(&text).unwrap();
+    let (is_error, text) = call_raw(&large, "search_events", args).await;
+    assert!(!is_error, "{text}");
+    let all: Value = serde_json::from_str(&text).unwrap();
+
+    let count = |v: &Value| v["events"].as_array().unwrap().len();
+    // 大きい上限では全部が 1 回で返る
+    assert!(all["next_cursor"].is_null() && all["truncated"].is_null());
+    if few["truncated"].is_null() {
+        assert_eq!(count(&few), count(&all));
+    } else {
+        // 長さで切ったときは、続きを読める
+        assert!(count(&few) < count(&all));
+        assert!(few["next_cursor"].is_string());
+    }
 }

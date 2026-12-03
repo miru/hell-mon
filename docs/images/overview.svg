@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 610" width="960" height="610" role="img" aria-labelledby="t d">
+  <title id="t">hell-mon の全体像</title>
+  <desc id="d">VPS helium の rsyslog が Mac の外付け SSD の /Volumes/Data/helium-logs にログを書く。hell-mon ingest がそれを読み取り専用で開き、行を分け、秘密をマスクし、firewall・auth・nginx のリーダーで正規化して SQLite に保存する。hell-mon serve は SQLite を読むだけで、ブラウザの画面、スクリプトからの REST API、ほかのマシンの AI からの MCP（HTTP の /mcp）に答える。hell-mon mcp は同じ Mac の AI（Claude Code や Claude Desktop）と標準入出力でつながる。国と都市は GeoIP のデータベース（tools/fetch-geoip.sh で取ってくる .mmdb）から集計のときに引く。</desc>
+  <style>
+    svg { --fg:#1f2328; --muted:#59636e; --line:#59636e; --group:#f6f8fa; --groupline:#d1d9e0; --node:#ffffff; --accent:#0969da; }
+    @media (prefers-color-scheme: dark) {
+      svg { --fg:#e6edf3; --muted:#9198a1; --line:#9198a1; --group:#151b23; --groupline:#3d444d; --node:#0d1117; --accent:#4493f8; }
+    }
+    text { font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif; fill: var(--fg); }
+    .group { fill: var(--group); stroke: var(--groupline); stroke-width: 1.5; }
+    .gtitle { font-size: 15px; font-weight: 700; }
+    .node { fill: var(--node); stroke: var(--groupline); stroke-width: 1.5; }
+    .node.key { stroke: var(--accent); stroke-width: 2; }
+    .main { font-size: 13.5px; font-weight: 600; }
+    .sub { font-size: 12px; fill: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .small { font-size: 12px; }
+    .edge { fill: none; stroke: var(--line); stroke-width: 1.6; }
+    .edge.dash { stroke-dasharray: 5 4; }
+    .edge.accent { stroke: var(--accent); }
+    .head { fill: var(--line); }
+    .head.accent { fill: var(--accent); }
+    .label { font-size: 12px; fill: var(--muted); }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head accent" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+
+  <!-- hell-mon -->
+  <rect class="group" x="270" y="30" width="380" height="560" rx="12"/>
+  <text class="gtitle" x="286" y="56">hell-mon（Mac で動く 1 つのバイナリ）</text>
+
+  <rect class="node" x="290" y="72" width="340" height="56" rx="8"/>
+  <text class="main mono" x="460" y="95" text-anchor="middle">hell-mon ingest --follow</text>
+  <text class="sub" x="460" y="115" text-anchor="middle">行を分ける → 秘密をマスク → リーダー</text>
+
+  <rect class="node" x="290" y="158" width="104" height="50" rx="8"/>
+  <text class="main mono" x="342" y="179" text-anchor="middle">firewall</text>
+  <text class="sub" x="342" y="197" text-anchor="middle">遮断</text>
+
+  <rect class="node" x="408" y="158" width="104" height="50" rx="8"/>
+  <text class="main mono" x="460" y="179" text-anchor="middle">auth</text>
+  <text class="sub" x="460" y="197" text-anchor="middle">SSH ・ sudo</text>
+
+  <rect class="node" x="526" y="158" width="104" height="50" rx="8"/>
+  <text class="main mono" x="578" y="179" text-anchor="middle">nginx</text>
+  <text class="sub" x="578" y="197" text-anchor="middle">アクセス</text>
+
+  <rect class="node key" x="290" y="242" width="340" height="62" rx="8"/>
+  <text class="main" x="460" y="268" text-anchor="middle">SQLite</text>
+  <text class="sub mono" x="460" y="289" text-anchor="middle">events ・ rollup_1m/1h/1d ・ checkpoints</text>
+
+  <rect class="node" x="290" y="352" width="144" height="62" rx="8"/>
+  <text class="main mono" x="362" y="378" text-anchor="middle">hell-mon mcp</text>
+  <text class="sub" x="362" y="399" text-anchor="middle">MCP（標準入出力）</text>
+
+  <rect class="node key" x="446" y="352" width="184" height="62" rx="8"/>
+  <text class="main mono" x="538" y="378" text-anchor="middle">hell-mon serve</text>
+  <text class="sub" x="538" y="399" text-anchor="middle">画面 ・ REST API ・ /mcp</text>
+
+  <rect class="node" x="290" y="470" width="340" height="56" rx="8"/>
+  <text class="main" x="460" y="493" text-anchor="middle">GeoIP のデータベース（.mmdb）</text>
+  <text class="sub" x="460" y="513" text-anchor="middle">国と都市を、集計のときに引く</text>
+
+  <text class="label" x="460" y="556" text-anchor="middle">ingest と serve は別々のプロセス。</text>
+  <text class="label" x="460" y="574" text-anchor="middle">serve と mcp は読むだけで、何も書かない</text>
+
+  <!-- left: where the logs come from -->
+  <rect class="node" x="20" y="72" width="210" height="56" rx="8"/>
+  <text class="main" x="125" y="95" text-anchor="middle">VPS helium</text>
+  <text class="sub" x="125" y="115" text-anchor="middle">rsyslog（helium-audit）</text>
+
+  <rect class="node" x="20" y="182" width="210" height="76" rx="8"/>
+  <text class="main mono small" x="125" y="205" text-anchor="middle">/Volumes/Data/helium-logs</text>
+  <text class="sub mono" x="125" y="225" text-anchor="middle">YYYY/MM/DD/&lt;名前&gt;.log</text>
+  <text class="sub" x="125" y="245" text-anchor="middle">Mac の外付け SSD</text>
+
+  <rect class="node" x="20" y="352" width="210" height="62" rx="8"/>
+  <text class="main" x="125" y="378" text-anchor="middle">同じ Mac の AI</text>
+  <text class="sub" x="125" y="399" text-anchor="middle">Claude Code ・ Claude Desktop</text>
+
+  <rect class="node" x="20" y="470" width="210" height="56" rx="8"/>
+  <text class="main mono small" x="125" y="493" text-anchor="middle">tools/fetch-geoip.sh</text>
+  <text class="sub" x="125" y="513" text-anchor="middle">DB-IP City Lite を取ってくる</text>
+
+  <!-- right: who uses it -->
+  <rect class="node" x="700" y="252" width="240" height="62" rx="8"/>
+  <text class="main" x="820" y="278" text-anchor="middle">ブラウザ</text>
+  <text class="sub" x="820" y="299" text-anchor="middle">概観 ・ 地図 ・ 送信元 ・ イベント</text>
+
+  <rect class="node" x="700" y="352" width="240" height="62" rx="8"/>
+  <text class="main" x="820" y="378" text-anchor="middle">スクリプト（curl など）</text>
+  <text class="sub" x="820" y="399" text-anchor="middle">REST API <tspan class="mono">/api/v1</tspan></text>
+
+  <rect class="node" x="700" y="452" width="240" height="62" rx="8"/>
+  <text class="main" x="820" y="478" text-anchor="middle">ほかのマシンの AI</text>
+  <text class="sub" x="820" y="499" text-anchor="middle">MCP（HTTP の <tspan class="mono">/mcp</tspan>）</text>
+
+  <text class="label" x="820" y="540" text-anchor="middle">どれも読み取り専用。</text>
+  <text class="label" x="820" y="558" text-anchor="middle">トークンで認証する</text>
+
+  <!-- edges: logs in -->
+  <path class="edge" d="M125,128 L125,180" marker-end="url(#a)"/>
+  <text class="label" x="135" y="159">Tailscale 経由</text>
+
+  <path class="edge" d="M230,220 C262,220 256,100 288,100" marker-end="url(#a)"/>
+  <text class="label" x="125" y="280" text-anchor="middle">読み取り専用で開く。</text>
+  <text class="label" x="125" y="298" text-anchor="middle">書き換えない</text>
+
+  <!-- edges: ingest -->
+  <path class="edge" d="M342,128 L342,156" marker-end="url(#a)"/>
+  <path class="edge" d="M460,128 L460,156" marker-end="url(#a)"/>
+  <path class="edge" d="M578,128 L578,156" marker-end="url(#a)"/>
+
+  <path class="edge" d="M342,208 L342,240" marker-end="url(#a)"/>
+  <path class="edge" d="M460,208 L460,240" marker-end="url(#a)"/>
+  <path class="edge" d="M578,208 L578,240" marker-end="url(#a)"/>
+  <text class="label" x="401" y="229" text-anchor="middle">正規化して</text>
+  <text class="label" x="519" y="229" text-anchor="middle">保存</text>
+
+  <!-- edges: reading -->
+  <path class="edge accent" d="M362,304 L362,350" marker-end="url(#aa)"/>
+  <path class="edge accent" d="M538,304 L538,350" marker-end="url(#aa)"/>
+  <text class="label" x="450" y="332" text-anchor="middle">読むだけ</text>
+
+  <path class="edge dash" d="M362,470 L362,416" marker-end="url(#a)"/>
+  <path class="edge dash" d="M538,470 L538,416" marker-end="url(#a)"/>
+  <path class="edge" d="M230,498 L288,498" marker-end="url(#a)"/>
+
+  <!-- edges: out -->
+  <path class="edge accent" d="M290,383 L232,383" marker-end="url(#aa)"/>
+  <path class="edge accent" d="M630,373 C666,373 662,283 698,283" marker-end="url(#aa)"/>
+  <path class="edge accent" d="M630,383 L698,383" marker-end="url(#aa)"/>
+  <path class="edge accent" d="M630,393 C666,393 662,483 698,483" marker-end="url(#aa)"/>
+</svg>

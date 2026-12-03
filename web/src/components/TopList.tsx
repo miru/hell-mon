@@ -9,10 +9,12 @@ interface Props {
   /** 行を押したときの移動先。null なら押せない */
   to: (value: Key) => string | null;
   color?: string;
+  /** 行ごとの添え書き (送信元の国など)。空なら出さない */
+  note?: (value: Key) => string;
 }
 
 /** 多い順の一覧。条件を変えると、行が新しい順位へ動く */
-export function TopList({ field, rows, to, color = "var(--series-1)" }: Props) {
+export function TopList({ field, rows, to, color = "var(--series-1)", note }: Props) {
   const max = Math.max(1, ...rows.map((r) => r.value));
   return (
     <ol className="top">
@@ -20,10 +22,12 @@ export function TopList({ field, rows, to, color = "var(--series-1)" }: Props) {
         const value = row.keys[0] ?? null;
         const label = valueLabel(field, value);
         const target = value === null ? null : to(value);
+        const extra = value === null ? "" : (note?.(value) ?? "");
         const body = (
           <>
-            <span className="top-label" title={label}>
+            <span className="top-label" title={extra ? `${label} ${extra}` : label}>
               {label}
+              {extra && <span className="top-note">{extra}</span>}
             </span>
             <span className="top-value">{fmt(row.value)}</span>
             <span className="top-track" aria-hidden="true">

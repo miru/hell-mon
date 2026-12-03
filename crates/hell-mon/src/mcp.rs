@@ -36,10 +36,16 @@ use time::OffsetDateTime;
 use crate::filter::{self, Field, Filter};
 use crate::query::{auto_bucket, Aggregate, Dim, Invalid, Metric, Queries, TimeRange};
 
-/// 1 つのツールの結果の長さの上限 (文字数)。AI の文脈を使い切らないようにする
-pub const MAX_OUTPUT_CHARS: usize = 20_000;
-/// 結果のうち、行やイベントの並びに使える長さ。残りは外側の項目のために空けておく
-const LIST_BUDGET: usize = MAX_OUTPUT_CHARS - 2_500;
+/// 1 つのツールの結果の長さの上限 (文字数) の既定。AI の文脈を使い切らないようにする。
+/// 設定の `[mcp] max_output_chars` で変えられる。Claude Code が既定で受け取る上限
+/// (25,000 トークン) に収まる長さにしてある
+pub const DEFAULT_MAX_OUTPUT_CHARS: usize = 50_000;
+/// 設定で選べる上限の範囲
+pub const MAX_OUTPUT_CHARS_RANGE: std::ops::RangeInclusive<usize> = 10_000..=1_000_000;
+/// 結果のうち、行やイベントの並びの外側の項目 (期間、注意書きなど) のために空けておく長さ
+const ENVELOPE_CHARS: usize = 2_500;
+/// search_events が 1 回に返す件数の上限
+const MAX_SEARCH_LIMIT: i64 = 1000;
 /// 生の行 1 つの長さの上限 (文字数)
 const MAX_RAW_CHARS: usize = 2_000;
 /// get_summary の上位に出す数
@@ -132,7 +138,8 @@ pub struct SearchArgs {
     #[schemars(description = TO_DOC)]
     #[serde(default, deserialize_with = "text_or_number")]
     pub to: Option<String>,
-    /// 返す件数。既定は 50、最大 200
+    /// 返す件数。既定は 50、最大 1000。結果の長さの上限に収まらない分は切り、
+    /// 続きを `next_cursor` で読めるようにする
     #[serde(default, deserialize_with = "number_or_text")]
     pub limit: Option<i64>,
     /// 前の結果の `next_cursor`。同じ条件のまま渡すと続きを読む
@@ -196,6 +203,8 @@ pub struct InvestigateIpArgs {
 pub struct HellMonMcp {
     queries: Queries,
     parsers: Arc<ParserSet>,
+    /// 1 つのツールの結果の長さの上限 (文字数)
+    max_output_chars: usize,
     tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
 }
@@ -205,9 +214,29 @@ impl HellMonMcp {
         HellMonMcp {
             queries,
             parsers,
+            max_output_chars: DEFAULT_MAX_OUTPUT_CHARS,
             tool_router: Self::tool_router(),
             prompt_router: Self::prompt_router(),
         }
+    }
+
+    /// 1 つのツールの結果の長さの上限 (文字数) を変える。範囲の外の値は端に寄せる
+    pub fn with_max_output_chars(mut self, chars: usize) -> Self {
+        self.max_output_chars = chars.clamp(
+            *MAX_OUTPUT_CHARS_RANGE.start(),
+            *MAX_OUTPUT_CHARS_RANGE.end(),
+        );
+        self
+    }
+
+    /// 結果のうち、行やイベントの並びに使える長さ
+    fn list_budget(&self) -> usize {
+        self.max_output_chars - ENVELOPE_CHARS
+    }
+
+    /// ツールの結果にする。指定の誤りは AI が直せるように文で返し、中の失敗は詳しく出さない
+    fn reply(&self, result: anyhow::Result<Value>) -> Result<CallToolResult, ErrorData> {
+        reply(result, self.max_output_chars)
     }
 
     async fn summary(&self, args: SummaryArgs) -> anyhow::Result<Value> {
@@ -313,7 +342,7 @@ impl HellMonMcp {
         result.rows.truncate(limit as usize);
         let total_rows = result.rows.len();
         let rows: Vec<Value> = result.rows.into_iter().map(row_json).collect();
-        let (rows, cut) = take_within(rows, LIST_BUDGET);
+        let (rows, cut) = take_within(rows, self.list_budget());
         let mut out = json!({
             "range": range_json(range),
             "bucket": result.bucket,
@@ -344,7 +373,7 @@ impl HellMonMcp {
     async fn search(&self, args: SearchArgs) -> anyhow::Result<Value> {
         let range = time_range(args.range, args.from, args.to)?;
         let filter = parse_filter(args.filter)?;
-        let limit = args.limit.unwrap_or(50).clamp(1, 200);
+        let limit = args.limit.unwrap_or(50).clamp(1, MAX_SEARCH_LIMIT);
         let include_raw = args.include_raw.unwrap_or(true);
         let page = self
             .queries
@@ -357,7 +386,7 @@ impl HellMonMcp {
             .into_iter()
             .map(|e| self.event_json(e, include_raw))
             .collect();
-        let (events, cut) = take_within(events, LIST_BUDGET);
+        let (events, cut) = take_within(events, self.list_budget());
         // 長さで切ったときは、返した最後のイベントの次から続きを読めるようにする
         let next_cursor = if cut {
             events.len().checked_sub(1).and_then(|i| cursors[i].clone())
@@ -416,7 +445,7 @@ impl HellMonMcp {
             .into_iter()
             .map(|e| event_json(e, true))
             .collect();
-        let (recent, _) = take_within(recent, LIST_BUDGET / 2);
+        let (recent, _) = take_within(recent, self.list_budget() / 2);
         let place = ip.parse().ok().and_then(|ip| self.queries.geo().lookup(ip));
         Ok(json!({
             "range": range_json(range),
@@ -499,8 +528,10 @@ impl HellMonMcp {
         match country {
             None => {
                 let all = map.countries.len();
-                let (countries, cut) =
-                    take_within(map.countries.into_iter().take(limit).collect(), LIST_BUDGET);
+                let (countries, cut) = take_within(
+                    map.countries.into_iter().take(limit).collect(),
+                    self.list_budget(),
+                );
                 if cut || countries.len() < all {
                     notes.push(format!(
                         "{all} か国のうち、件数の多い {} か国を返した",
@@ -543,7 +574,7 @@ impl HellMonMcp {
                         })
                     })
                     .collect();
-                let (cities, _) = take_within(cities, LIST_BUDGET / 2);
+                let (cities, _) = take_within(cities, self.list_budget() / 2);
                 out["country"] = json!(map
                     .countries
                     .first()
@@ -604,7 +635,7 @@ impl HellMonMcp {
         &self,
         Parameters(args): Parameters<SummaryArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        reply(self.summary(args).await)
+        self.reply(self.summary(args).await)
     }
 
     /// 自由な集計。group_by で「多い順の上位」、bucket を付けると時系列になる。
@@ -618,7 +649,7 @@ impl HellMonMcp {
         &self,
         Parameters(args): Parameters<AggregateArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        reply(self.run_aggregate(args).await)
+        self.reply(self.run_aggregate(args).await)
     }
 
     /// 条件に当てはまるイベントを新しい順に 1 件ずつ返す。生の行 (raw) も付く。
@@ -635,7 +666,7 @@ impl HellMonMcp {
         &self,
         Parameters(args): Parameters<SearchArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        reply(self.search(args).await)
+        self.reply(self.search(args).await)
     }
 
     /// 1 つの送信元アドレスの横顔。初めて見た時刻と最後に見た時刻、期間の中の種類と動きごとの
@@ -650,7 +681,7 @@ impl HellMonMcp {
         &self,
         Parameters(args): Parameters<LookupIpArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        reply(self.lookup(args).await)
+        self.reply(self.lookup(args).await)
     }
 
     /// 送信元の国別の集計。送信元アドレスを GeoIP で引いて、国ごとの件数、送信元アドレスの数、
@@ -663,7 +694,7 @@ impl HellMonMcp {
         &self,
         Parameters(args): Parameters<GeoArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        reply(self.geo(args).await)
+        self.reply(self.geo(args).await)
     }
 
     /// 何が入っているかの一覧。ログの種類 (kind) と、それぞれが持つ項目 (attr.<名前>)、
@@ -675,7 +706,7 @@ impl HellMonMcp {
         open_world_hint = false
     ))]
     async fn list_sources(&self) -> Result<CallToolResult, ErrorData> {
-        reply(self.sources().await)
+        self.reply(self.sources().await)
     }
 }
 
@@ -844,12 +875,11 @@ pub fn http_service(server: HellMonMcp) -> StreamableHttpService<HellMonMcp, Loc
     StreamableHttpService::new(move || Ok(server.clone()), Default::default(), config)
 }
 
-/// ツールの結果にする。指定の誤りは AI が直せるように文で返し、中の失敗は詳しく出さない
-fn reply(result: anyhow::Result<Value>) -> Result<CallToolResult, ErrorData> {
+fn reply(result: anyhow::Result<Value>, max_chars: usize) -> Result<CallToolResult, ErrorData> {
     match result {
         Ok(value) => {
             let text = value.to_string();
-            if text.chars().count() > MAX_OUTPUT_CHARS {
+            if text.chars().count() > max_chars {
                 // 並びは先に切ってあるので、ふつうはここに来ない
                 return Ok(CallToolResult::error(vec![ContentBlock::text(
                     "結果が長すぎる。期間や条件を絞るか、limit を小さくすること",

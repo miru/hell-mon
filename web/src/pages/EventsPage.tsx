@@ -40,7 +40,7 @@ export function EventsPage() {
           </button>
         }
       >
-        <EventTable query={query} openId={openId} pageSize={200} range={scope.range} />
+        <EventTable query={query} openId={openId} pageSize={500} range={scope.range} />
       </Panel>
     </main>
   );
