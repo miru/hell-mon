@@ -81,6 +81,11 @@ static WHOLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 static RANDOM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("[A-Za-z0-9_-]{{{MIN_RANDOM_LEN},}}")).unwrap());
 
+/// OpenSSH が出す公開鍵の指紋。SHA-256 を詰め物なしの Base64 にした 43 文字で、`/` と `+` を含む。
+/// 長さが違うものは指紋ではないので、ほかの文字列と同じように調べる
+static FINGERPRINT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bSHA256:[A-Za-z0-9+/]{43}(?:[^A-Za-z0-9+/=]|$)").unwrap());
+
 /// パスワード、トークン、API キーらしい部分を [`MASK`] に置き換える。
 /// 何度かけても結果は変わらない。隠すものが無ければ元の文字列をそのまま返す。
 pub fn redact(text: &str) -> Cow<'_, str> {
@@ -104,8 +109,20 @@ pub fn redact(text: &str) -> Cow<'_, str> {
         out = replace(out, re, |_| Some(MASK.to_owned()));
     }
     let snapshot = out.clone();
+    // 公開鍵の指紋 (sshd の `SHA256:…`) は秘密ではなく、誰の鍵かを追うのに要る。
+    // 指紋は `/` や `+` を含むので、でたらめな並びの検査が途中から拾わないよう範囲で除く
+    let fingerprints: Vec<_> = FINGERPRINT
+        .find_iter(&snapshot)
+        .map(|m| m.range())
+        .collect();
     replace(out, &RANDOM, |c| {
         let m = c.get(0).unwrap();
+        if fingerprints
+            .iter()
+            .any(|f| f.start <= m.start() && m.end() <= f.end)
+        {
+            return None;
+        }
         looks_random(m.as_str(), &snapshot[..m.start()]).then(|| MASK.to_owned())
     })
 }
@@ -133,8 +150,7 @@ fn replace<'a>(
 
 /// 英数字の長い並びが、鍵やトークンのようなでたらめな文字列か。`before` はその直前までの文字列。
 fn looks_random(word: &str, before: &str) -> bool {
-    // 公開鍵の指紋 (sshd の `SHA256:…`) は秘密ではなく、誰の鍵かを追うのに要る
-    if before.ends_with("SHA256:") || before.ends_with("MD5:") {
+    if before.ends_with("MD5:") {
         return false;
     }
     let has_digit = word.bytes().any(|b| b.is_ascii_digit());
@@ -358,6 +374,26 @@ mod tests {
         // 16 進数は 32 文字から
         check("id 0123456789abcdef0123456789abcdef", "id ***");
         unchanged("commit 0123456789abcdef0123456789ab");
+    }
+
+    #[test]
+    fn keeps_key_fingerprints_whole() {
+        // 指紋は `/` や `+` で区切れて見える。区切りの後ろが 24 文字以上でも隠さない
+        let tail = random(30);
+        for fp in [
+            format!("S7mTukjU0qO6/{tail}"),
+            format!("/{}", random(42)),
+            format!("{}+{}/ab", random(20), random(19)),
+        ] {
+            assert_eq!(fp.len(), 43);
+            unchanged(&format!(
+                "Accepted publickey for miru from 100.64.1.2 port 50000 ssh2: ED25519 SHA256:{fp}"
+            ));
+            unchanged(&format!("ssh2: RSA SHA256:{fp} extra"));
+        }
+        // 長さが指紋と違えば、SHA256: の後ろでも隠す
+        check(&format!("SHA256:{}", random(60)), "SHA256:***");
+        check(&format!("SHA256:abc/{}", random(30)), "SHA256:abc/***");
     }
 
     #[test]
