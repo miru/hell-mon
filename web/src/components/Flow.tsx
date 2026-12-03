@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { AggregateResult } from "../api";
 import { actionLabel, cssColor, esc, fmt } from "../labels";
+import { countryLabel, flag, usePlaces } from "../geo";
 import { href, navigate, useLoc } from "../nav";
 import { Chart, tooltipBase, useInk } from "./Chart";
 
@@ -21,6 +22,10 @@ export function Flow({ data }: { data: AggregateResult }) {
   const ink = useInk();
   const { params } = useLoc();
 
+  const places = usePlaces(data.rows.map((r) => (r.keys[0] === null ? null : String(r.keys[0]))));
+  // 場所が引けたら描き直す (places は同じ Map のまま中身が増える)
+  const placesKey = data.rows.reduce((n, r) => n + (places.has(String(r.keys[0])) ? 1 : 0), 0);
+
   const option = useMemo(() => {
     const ipTotals = new Map<string, number>();
     const portTotals = new Map<string, number>();
@@ -33,11 +38,11 @@ export function Flow({ data }: { data: AggregateResult }) {
     const ips = fold(ipTotals);
     const ports = fold(portTotals);
     const links = new Map<string, number>();
-    const nodes = new Map<string, { name: string; label: string; depth: number; field?: string; raw?: string }>();
-    const node = (depth: number, field: string, raw: string, kept: boolean, label: string) => {
+    const nodes = new Map<string, { name: string; label: string; depth: number; field?: string; raw?: string; note?: string }>();
+    const node = (depth: number, field: string, raw: string, kept: boolean, label: string, note?: string) => {
       const name = kept ? `${depth}:${raw}` : `${depth}:*`;
       if (!nodes.has(name)) {
-        nodes.set(name, kept ? { name, label, depth, field, raw } : { name, label: "ほか", depth });
+        nodes.set(name, kept ? { name, label, depth, field, raw, note } : { name, label: "ほか", depth });
       }
       return name;
     };
@@ -45,7 +50,8 @@ export function Flow({ data }: { data: AggregateResult }) {
       const ip = String(row.keys[0] ?? "");
       const port = String(row.keys[1] ?? "");
       const action = String(row.keys[2] ?? "");
-      const a = node(0, "src_ip", ip, ips.has(ip), ip);
+      const country = flag(places.get(ip)?.country_code ?? null);
+      const a = node(0, "src_ip", ip, ips.has(ip), country ? `${country} ${ip}` : ip, countryLabel(places.get(ip)));
       const b = node(1, "dst_port", port, ports.has(port) && port !== "", port === "" ? "（なし）" : `ポート ${port}`);
       const c = node(2, "action", action, true, actionLabel(action || null));
       for (const key of [`${a}\t${b}`, `${b}\t${c}`]) links.set(key, (links.get(key) ?? 0) + row.value);
@@ -54,13 +60,14 @@ export function Flow({ data }: { data: AggregateResult }) {
     return {
       tooltip: {
         ...tooltipBase(ink),
-        formatter: (p: { dataType: string; data: { label?: string; source?: string; target?: string }; value: number }) => {
+        formatter: (p: { dataType: string; data: { label?: string; source?: string; target?: string; note?: string; raw?: string; field?: string }; value: number }) => {
           if (p.dataType === "edge") {
             const s = nodes.get(p.data.source ?? "")?.label ?? "";
             const t = nodes.get(p.data.target ?? "")?.label ?? "";
             return `${esc(s)} から ${esc(t)}<br><b>${fmt(p.value)}</b> 件`;
           }
-          return `${esc(p.data.label ?? "")}<br><b>${fmt(p.value)}</b> 件`;
+          const note = p.data.note ? `<br>${esc(p.data.note)}` : "";
+          return `${esc(p.data.raw && p.data.field === "src_ip" ? p.data.raw : (p.data.label ?? ""))}${note}<br><b>${fmt(p.value)}</b> 件`;
         },
       },
       series: [
@@ -92,7 +99,7 @@ export function Flow({ data }: { data: AggregateResult }) {
         },
       ],
     };
-  }, [data, ink]);
+  }, [data, ink, places, placesKey]);
 
   const on = useMemo(
     () => ({

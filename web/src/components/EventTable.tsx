@@ -2,6 +2,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useState } from "react";
 import { apiUrl, get, type EventPage, type LogEvent, type Query } from "../api";
 import { actionLabel, fieldLabel, fmtDateTime, kindLabel, kindVar, valueLabel } from "../labels";
+import { countryCode, countryLabel, placeName, flag, usePlaces, type Place } from "../geo";
 import { href } from "../nav";
 import { A, Dot, State } from "./ui";
 
@@ -22,14 +23,22 @@ function gist(e: LogEvent): string {
   }
 }
 
+/** 「🇳🇱 オランダ · Amsterdam」。場所が分からなければ空 */
+function where(place: Place | null | undefined): string {
+  return place ? `${flag(place.country_code)} ${placeName(place)}`.trim() : "";
+}
+
 function Detail({ event, range }: { event: LogEvent; range: Record<string, string | undefined> }) {
+  const places = usePlaces([event.src_ip, event.dst_ip]);
   const t = Math.floor(Date.parse(event.ts) / 1000);
   const fields: [string, string][] = [
     ["時刻", `${fmtDateTime(event.ts)}（${event.ts}）`],
     ["ホスト", event.host ?? ""],
     ["重さ", event.severity],
     ["送信元", event.src_ip ? `${event.src_ip}${event.src_port !== null ? ` ポート ${event.src_port}` : ""}` : ""],
+    ["送信元の国 (推定)", event.src_ip ? where(places.get(event.src_ip)) : ""],
     ["宛先", event.dst_ip ? `${event.dst_ip}${event.dst_port !== null ? ` ポート ${event.dst_port}` : ""}` : ""],
+    ["宛先の国 (推定)", event.dst_ip ? where(places.get(event.dst_ip)) : ""],
     ["プロトコル", event.proto ?? ""],
     ...Object.entries(event.attrs).map(
       ([key, value]) => [fieldLabel(`attr.${key}`), valueLabel(`attr.${key}`, value)] as [string, string],
@@ -70,9 +79,14 @@ interface Props {
   /** 続きを読むボタンを出すか */
   more?: boolean;
   range: Record<string, string | undefined>;
+  /**
+   * 送信元の国の列。short は旗とコードだけ (幅の狭い枠で使う。名前はマウスを乗せると出る)、
+   * none は列を出さない (送信元が 1 つに決まっているページで使う)
+   */
+  country?: "full" | "short" | "none";
 }
 
-export function EventTable({ query, openId, pageSize = 50, more = true, range }: Props) {
+export function EventTable({ query, openId, pageSize = 50, more = true, range, country = "full" }: Props) {
   const [open, setOpen] = useState<number | null>(openId ?? null);
   useEffect(() => setOpen(openId ?? null), [openId]);
 
@@ -84,6 +98,7 @@ export function EventTable({ query, openId, pageSize = 50, more = true, range }:
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
   const events = q.data?.pages.flatMap((p) => p.events) ?? [];
+  const places = usePlaces(country === "none" ? [] : events.map((e) => e.src_ip));
 
   // 指定されたイベントが読み込まれたら、見える位置まで送る
   const found = openId !== undefined && events.some((e) => e.id === openId);
@@ -101,6 +116,7 @@ export function EventTable({ query, openId, pageSize = 50, more = true, range }:
               <th>時刻</th>
               <th>種類</th>
               <th>送信元</th>
+              {country !== "none" && <th>国</th>}
               <th className="num">宛先ポート</th>
               <th>内容</th>
             </tr>
@@ -123,12 +139,17 @@ export function EventTable({ query, openId, pageSize = 50, more = true, range }:
                     {kindLabel(e.kind)} <span className="muted">{actionLabel(e.action)}</span>
                   </td>
                   <td className="nowrap">{e.src_ip ?? ""}</td>
+                  {country !== "none" && (
+                    <td className="nowrap" title={country === "short" && e.src_ip ? countryLabel(places.get(e.src_ip)) : undefined}>
+                      {e.src_ip ? (country === "short" ? countryCode : countryLabel)(places.get(e.src_ip)) : ""}
+                    </td>
+                  )}
                   <td className="num">{e.dst_port ?? ""}</td>
                   <td className="gist">{gist(e)}</td>
                 </tr>
                 {open === e.id && (
                   <tr className="detail-row">
-                    <td colSpan={5}>
+                    <td colSpan={country === "none" ? 5 : 6}>
                       <Detail event={e} range={range} />
                     </td>
                   </tr>
