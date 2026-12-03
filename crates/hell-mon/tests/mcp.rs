@@ -184,6 +184,66 @@ async fn summary_and_aggregate_match_the_rest_api() {
         .map(|r| r["value"].as_i64().unwrap())
         .sum();
     assert_eq!(total, 8);
+    // 時系列の t は UTC の時刻で返す
+    assert_eq!(series["rows"][0]["t"], "2026-12-01T18:00:00Z");
+    assert!(series["truncated"].is_null());
+}
+
+/// AI は秒数や UNIX 時刻を数で、切り口を 1 つの文字列で渡すことがある。どちらも受ける
+#[tokio::test]
+async fn accepts_numbers_and_text_interchangeably() {
+    let (_dir, app) = app().await;
+    let strict = call(
+        &app,
+        "aggregate",
+        with(
+            day(),
+            json!({ "group_by": ["kind", "action"], "bucket": "3600", "limit": 100 }),
+        ),
+    )
+    .await;
+    let loose = call(
+        &app,
+        "aggregate",
+        json!({ "from": FROM, "to": TO, "group_by": "kind, action", "bucket": 3600, "limit": "100" }),
+    )
+    .await;
+    assert_eq!(strict, loose);
+    assert!(!strict["rows"].as_array().unwrap().is_empty());
+}
+
+/// limit で切ったことは、結果から分かる
+#[tokio::test]
+async fn says_when_the_limit_cut_rows() {
+    let (_dir, app) = app().await;
+    let args = |limit: i64| with(day(), json!({ "group_by": ["src_ip"], "limit": limit }));
+    let cut = call(&app, "aggregate", args(2)).await;
+    assert_eq!(cut["rows"].as_array().unwrap().len(), 2);
+    assert!(cut["truncated"].as_str().unwrap().contains("続きがある"));
+    let all = call(&app, "aggregate", args(50)).await;
+    assert!(all["truncated"].is_null());
+
+    let series = call(
+        &app,
+        "aggregate",
+        with(day(), json!({ "bucket": 3600, "limit": 1 })),
+    )
+    .await;
+    assert!(series["truncated"].as_str().unwrap().contains("新しい側"));
+}
+
+/// 保存してあるログより前にかかる比較は、あてにならないと知らせる
+#[tokio::test]
+async fn summary_warns_when_the_previous_period_has_no_data() {
+    let (_dir, app) = app().await;
+    let body = call(&app, "get_summary", day()).await;
+    assert_eq!(body["first_event_ts"], "2026-12-01T18:14:15Z");
+    assert!(body["hint"].as_str().unwrap().contains("比較には使わない"));
+
+    // 前の期間もログがある範囲に収まるなら、何も足さない
+    let late = json!({ "from": FROM + 12 * 3600, "to": FROM + 20 * 3600 });
+    let body = call(&app, "get_summary", late).await;
+    assert!(!body["hint"].as_str().unwrap().contains("比較には使わない"));
 }
 
 #[tokio::test]
@@ -284,7 +344,9 @@ async fn mistakes_come_back_as_readable_tool_errors() {
         ("search_events", json!({ "filter": "nope:1" })),
         ("search_events", json!({ "cursor": "x" })),
         ("get_summary", json!({ "range": "forever" })),
-        ("get_summary", json!({ "from": "1796137200" })),
+        ("get_summary", json!({ "to": "1796137200" })),
+        ("aggregate", json!({ "group_by": [1] })),
+        ("aggregate", json!({ "limit": "many" })),
         (
             "get_summary",
             json!({ "range": "1h", "from": "1", "to": "2" }),

@@ -515,6 +515,13 @@ impl Queries {
     }
 
     /// 新しい順のイベント。`cursor` は前の結果の `next_cursor`
+    /// 保存してある中でいちばん古いイベントの時刻 (UNIX 時刻のミリ秒)
+    pub async fn first_event_ts(&self) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar("SELECT MIN(ts) FROM events")
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     pub async fn events(
         &self,
         range: TimeRange,
@@ -805,7 +812,7 @@ fn redact_value(value: Value) -> Value {
     }
 }
 
-fn rfc3339_millis(ms: i64) -> String {
+pub(crate) fn rfc3339_millis(ms: i64) -> String {
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
         .ok()
         .and_then(|t| t.format(&Rfc3339).ok())
