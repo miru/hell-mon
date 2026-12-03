@@ -8,11 +8,13 @@
 //! - [`auth`] — API のトークンと、画面のログイン
 //! - [`query`] — 集計と検索の問い合わせ (画面、API、MCP が共通で使う)
 //! - [`web`] — 画面と REST API を配る HTTP サーバー
+//! - [`mcp`] — AI が問い合わせる MCP サーバー (stdio と `/mcp`)
 
 pub mod auth;
 pub mod config;
 pub mod filter;
 pub mod ingest;
+pub mod mcp;
 pub mod query;
 pub mod source;
 pub mod store;

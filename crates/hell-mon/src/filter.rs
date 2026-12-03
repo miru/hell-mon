@@ -472,7 +472,7 @@ impl Filter {
 
     /// 事前集計の表だけで答えられるか。そうでなければ `events` を読む
     pub fn in_rollup(&self) -> bool {
-        self.0.as_ref().map_or(true, Expr::in_rollup)
+        self.0.as_ref().is_none_or(Expr::in_rollup)
     }
 
     /// 条件があれば ` AND (…)` を足す。`rollup` は事前集計の表を読むとき
