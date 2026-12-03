@@ -1,5 +1,6 @@
 //! 設定ファイル (`config.toml`)。例はリポジトリの `config.example.toml`。
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -12,6 +13,28 @@ pub struct Config {
     pub database: PathBuf,
     #[serde(default, rename = "pipeline")]
     pub pipelines: Vec<Pipeline>,
+    #[serde(default)]
+    pub server: Server,
+}
+
+/// 画面と API を配るサーバー (`hell-mon serve`)
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Server {
+    /// 待ち受けるアドレス。認証はまだ無いので、既定はこのマシンの中からだけ届く 127.0.0.1
+    pub listen: SocketAddr,
+    /// アドレスの代わりに名前で開くとき、その名前 (`mac.example.ts.net` など)。
+    /// アドレスそのものと localhost は書かなくても通る
+    pub allowed_hosts: Vec<String>,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Server {
+            listen: SocketAddr::from(([127, 0, 0, 1], 8317)),
+            allowed_hosts: Vec::new(),
+        }
+    }
 }
 
 /// 1 つのログの置き場と、その読み方
@@ -69,6 +92,7 @@ mod tests {
         assert_eq!(config.pipelines.len(), 1);
         assert_eq!(config.pipelines[0].name, "helium");
         assert!(!config.database.starts_with("~"));
+        assert!(config.server.listen.ip().is_loopback());
     }
 
     #[test]

@@ -1,0 +1,70 @@
+import { fieldLabel, fmtMinute, valueLabel } from "../labels";
+import { setLive, useLive } from "../live";
+import { filtersOf, href, PRESETS, useLoc } from "../nav";
+import { A } from "./ui";
+
+/** 期間、絞り込み、ライブの切り替え。どのページでも同じ場所にある */
+export function FilterBar() {
+  const { path, params } = useLoc();
+  const live = useLive();
+  const filters = filtersOf(params);
+  const custom = params.from && params.to;
+  const current = custom ? null : (params.range ?? "24h");
+  const without = (...keys: string[]) => {
+    const rest = { ...params };
+    for (const key of keys) delete rest[key];
+    return rest;
+  };
+
+  return (
+    <div className="bar">
+      <A to={href("/", {})} className="brand" title="概観に戻る">
+        hell-mon
+      </A>
+
+      <nav className="ranges" aria-label="期間">
+        {PRESETS.map((p) => (
+          <A
+            key={p.id}
+            to={href(path, { ...without("from", "to", "cursor"), range: p.id })}
+            className={`range ${current === p.id ? "is-on" : ""}`}
+            replace
+          >
+            {p.label}
+          </A>
+        ))}
+        {custom && (
+          <span className="chip">
+            {fmtMinute(Number(params.from) * 1000)} から {fmtMinute(Number(params.to) * 1000)}
+            <A to={href(path, without("from", "to"))} className="chip-x" title="期間の指定を外す">
+              ×
+            </A>
+          </span>
+        )}
+      </nav>
+
+      <div className="chips">
+        {Object.entries(filters).map(([key, value]) => (
+          <span className="chip" key={key}>
+            <span className="chip-key">{fieldLabel(key)}</span>
+            {valueLabel(key, value)}
+            <A to={href(path, without(key))} className="chip-x" title={`${fieldLabel(key)}の絞り込みを外す`}>
+              ×
+            </A>
+          </span>
+        ))}
+      </div>
+
+      <button
+        type="button"
+        className={`live ${live.on ? "is-on" : ""}`}
+        onClick={() => setLive(!live.on)}
+        aria-pressed={live.on}
+        title={live.on ? "新着の反映を止める" : "新着の反映を再開する"}
+      >
+        <span className={`live-lamp ${live.on && live.connected ? "is-beating" : ""}`} aria-hidden="true" />
+        {live.on ? (live.connected ? "ライブ" : "接続しています") : "一時停止中"}
+      </button>
+    </div>
+  );
+}

@@ -1,0 +1,114 @@
+// 画面が使う読み取り専用の API (`/api/v1`)。形は crates/hell-mon/src/query.rs と同じ。
+
+export type Key = string | number | boolean | null;
+
+export interface TimeRange {
+  from: number;
+  to: number;
+}
+
+export interface GroupCount {
+  kind: string;
+  action: string | null;
+  count: number;
+  previous: number;
+}
+
+export interface Summary {
+  range: TimeRange;
+  total: number;
+  previous_total: number;
+  unique_src_ips: number;
+  previous_unique_src_ips: number;
+  groups: GroupCount[];
+  parse_errors: number;
+  last_event_ts: string | null;
+}
+
+export interface AggregateRow {
+  t?: number;
+  keys: Key[];
+  value: number;
+}
+
+export interface AggregateResult {
+  range: TimeRange;
+  bucket: number | null;
+  group_by: string[];
+  table: string;
+  rows: AggregateRow[];
+}
+
+export interface LogEvent {
+  id: number;
+  ts: string;
+  source: string;
+  kind: string;
+  action: string | null;
+  severity: string;
+  host: string | null;
+  src_ip: string | null;
+  src_port: number | null;
+  dst_ip: string | null;
+  dst_port: number | null;
+  proto: string | null;
+  attrs: Record<string, Key>;
+  raw: string;
+}
+
+export interface EventPage {
+  events: LogEvent[];
+  next_cursor: string | null;
+}
+
+export interface IpProfile {
+  ip: string;
+  first_seen: string | null;
+  last_seen: string | null;
+  total: number;
+  groups: AggregateRow[];
+}
+
+export interface FieldSpec {
+  name: string;
+  type: string;
+  description: string;
+}
+
+export interface Sources {
+  parsers: { id: string; version: string; programs: string[]; fields: FieldSpec[] }[];
+  pipelines: { pipeline: string; files: number; bytes_read: number; updated_at: string | null }[];
+  parse_errors: { total: number; recent: unknown[] };
+}
+
+export interface Batch {
+  count: number;
+  last_id: number;
+  events: LogEvent[];
+}
+
+export type Query = Record<string, string | number | undefined | null>;
+
+export function apiUrl(path: string, query: Query = {}): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+  }
+  const text = params.toString();
+  return `/api/v1${path}${text ? `?${text}` : ""}`;
+}
+
+export async function get<T>(path: string, query: Query = {}, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(apiUrl(path, query), { signal, headers: { accept: "application/json" } });
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: { message?: string } };
+      if (body.error?.message) message = body.error.message;
+    } catch {
+      // JSON でない失敗はステータスだけ伝える
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as T;
+}

@@ -1,0 +1,148 @@
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { Fragment, useEffect, useState } from "react";
+import { apiUrl, get, type EventPage, type LogEvent, type Query } from "../api";
+import { actionLabel, fieldLabel, fmtDateTime, kindLabel, kindVar, valueLabel } from "../labels";
+import { href } from "../nav";
+import { A, Dot, State } from "./ui";
+
+/** 1 行で読める要約。種類ごとにいちばん知りたい項目を出す */
+function gist(e: LogEvent): string {
+  const a = e.attrs;
+  switch (e.kind) {
+    case "nginx_access":
+      return a.path !== undefined ? `${a.method ?? ""} ${a.path} ${a.status ?? ""}` : String(a.request ?? "");
+    case "sshd":
+      return a.user !== undefined ? `ユーザー ${a.user}${a.method ? `（${a.method}）` : ""}` : "";
+    case "sudo":
+      return `${a.user ?? ""}: ${a.command ?? a.reason ?? ""}`;
+    case "firewall":
+      return [a.rule, e.proto, a.tcp_flags].filter(Boolean).join(" ");
+    default:
+      return "";
+  }
+}
+
+function Detail({ event, range }: { event: LogEvent; range: Record<string, string | undefined> }) {
+  const t = Math.floor(Date.parse(event.ts) / 1000);
+  const fields: [string, string][] = [
+    ["時刻", `${fmtDateTime(event.ts)}（${event.ts}）`],
+    ["ホスト", event.host ?? ""],
+    ["重さ", event.severity],
+    ["送信元", event.src_ip ? `${event.src_ip}${event.src_port !== null ? ` ポート ${event.src_port}` : ""}` : ""],
+    ["宛先", event.dst_ip ? `${event.dst_ip}${event.dst_port !== null ? ` ポート ${event.dst_port}` : ""}` : ""],
+    ["プロトコル", event.proto ?? ""],
+    ...Object.entries(event.attrs).map(
+      ([key, value]) => [fieldLabel(`attr.${key}`), valueLabel(`attr.${key}`, value)] as [string, string],
+    ),
+  ];
+  return (
+    <div className="detail">
+      <dl>
+        {fields
+          .filter(([, value]) => value !== "")
+          .map(([name, value]) => (
+            <div key={name}>
+              <dt>{name}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+      </dl>
+      <p className="detail-label">生の行（秘密らしい部分は *** に置き換え済み）</p>
+      <pre className="raw">{event.raw}</pre>
+      <p className="detail-links">
+        <A to={href("/events", { from: String(t - 300), to: String(t + 300), id: String(event.id) })}>
+          前後 5 分のすべてのログを見る
+        </A>
+        {event.src_ip && <A to={href(`/ip/${encodeURIComponent(event.src_ip)}`, range)}>この送信元を見る</A>}
+        <a href={apiUrl(`/events/${event.id}`)} target="_blank" rel="noreferrer">
+          API で開く
+        </a>
+      </p>
+    </div>
+  );
+}
+
+interface Props {
+  query: Query;
+  /** 最初から開いておくイベント */
+  openId?: number;
+  pageSize?: number;
+  /** 続きを読むボタンを出すか */
+  more?: boolean;
+  range: Record<string, string | undefined>;
+}
+
+export function EventTable({ query, openId, pageSize = 50, more = true, range }: Props) {
+  const [open, setOpen] = useState<number | null>(openId ?? null);
+  useEffect(() => setOpen(openId ?? null), [openId]);
+
+  const q = useInfiniteQuery({
+    queryKey: ["/events", query, pageSize],
+    queryFn: ({ pageParam, signal }) =>
+      get<EventPage>("/events", { ...query, limit: pageSize, cursor: pageParam }, signal),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
+  const events = q.data?.pages.flatMap((p) => p.events) ?? [];
+
+  // 指定されたイベントが読み込まれたら、見える位置まで送る
+  const found = openId !== undefined && events.some((e) => e.id === openId);
+  useEffect(() => {
+    if (!found) return;
+    document.getElementById(`event-${openId}`)?.scrollIntoView({ block: "center" });
+  }, [found, openId]);
+
+  return (
+    <State loading={q.isPending} error={q.error} empty={events.length === 0}>
+      <div className="table-wrap">
+        <table className="events">
+          <thead>
+            <tr>
+              <th>時刻</th>
+              <th>種類</th>
+              <th>送信元</th>
+              <th className="num">宛先ポート</th>
+              <th>内容</th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.map((e) => (
+              <Fragment key={e.id}>
+                <tr
+                  id={`event-${e.id}`}
+                  className={`${open === e.id ? "is-open" : ""} ${openId === e.id ? "is-target" : ""}`}
+                  onClick={() => setOpen(open === e.id ? null : e.id)}
+                >
+                  <td className="nowrap">
+                    <button type="button" className="row-toggle" aria-expanded={open === e.id}>
+                      {fmtDateTime(e.ts)}
+                    </button>
+                  </td>
+                  <td className="nowrap">
+                    <Dot color={kindVar(e.kind)} />
+                    {kindLabel(e.kind)} <span className="muted">{actionLabel(e.action)}</span>
+                  </td>
+                  <td className="nowrap">{e.src_ip ?? ""}</td>
+                  <td className="num">{e.dst_port ?? ""}</td>
+                  <td className="gist">{gist(e)}</td>
+                </tr>
+                {open === e.id && (
+                  <tr className="detail-row">
+                    <td colSpan={5}>
+                      <Detail event={e} range={range} />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {more && q.hasNextPage && (
+        <button type="button" className="more" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage}>
+          {q.isFetchingNextPage ? "読み込んでいます" : "さらに古いイベントを読む"}
+        </button>
+      )}
+    </State>
+  );
+}
