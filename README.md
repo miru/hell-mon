@@ -35,7 +35,51 @@
 
 図の元は [docs/images/overview.svg](docs/images/overview.svg)（手書きの SVG。ダークモードの色も中に書いてある）。構成が変わったら合わせて直す。
 
-## 構成
+## ソフトウェアの構成
+
+上の図が「何と何がつながっているか」、次の図が「中がどう分かれているか」。
+
+![ログを送るサーバーの rsyslog から届いた行を、取り込み (source.rs、core の envelope と redact、readers、store.rs) が SQLite に保存し、問い合わせ (query.rs と filter.rs、geo.rs、reputation.rs) がそれを読んで、web.rs と mcp.rs がブラウザ、スクリプト、AI に答える](docs/images/architecture.svg)
+
+hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3 つの役割になる。データベースは SQLite のファイル 1 つで、ほかに常駐させるものは無い。
+
+| 起動のしかた | 役割 |
+|---|---|
+| `hell-mon ingest --follow` | 取り込み。ログのファイルを追いかけて読み、SQLite に書く |
+| `hell-mon serve` | 画面、REST API、MCP（HTTP の `/mcp`）を配る |
+| `hell-mon mcp` | AI のクライアントが起動する MCP サーバー（標準入出力） |
+
+**1 行のログがたどる道**
+
+1. ログを送るサーバーの rsyslog が、行を hell-mon のマシンの rsyslog に送る。受け口はそれを `<root>/YYYY/MM/DD/<プログラム名>.log` に追記する。ここまでは hell-mon の外で、hell-mon はこのファイルを読むだけ
+2. `source.rs` が新しいファイルと、前に読んだ続きを見つける。どこまで読んだかはファイルごとに SQLite に覚えている
+3. `crates/core` の `envelope` が、行を「時刻、facility.severity、タグ、本文」に分ける。この外枠はどのログも同じ
+4. 同じく `redact` が、パスワードやトークンらしい部分を `***` に置き換える。これより後ろは、置き換えたあとの行しか見ない
+5. プログラム名に合うリーダー（`readers/firewall`、`auth`、`nginx`）が、本文を正規化イベント `LogEvent` にする。どのログにもある項目（種類、動き、送信元、宛先、ポートなど）は列に、そのログだけの項目（SSH のユーザー名、nginx のパスなど）は `attrs`（JSON）に入れる
+6. `store.rs` が、イベント、事前集計（1 分・1 時間・1 日ごとの件数）、読んだ位置を、1 つのトランザクションで SQLite に書く。途中で止めても、二重に入ったり抜けたりしない
+
+**問い合わせの側**
+
+- 画面も REST API も MCP も、`query.rs` の同じ問い合わせを通る。入口が違うだけなので、同じ条件なら同じ数字になる
+- 件数は事前集計の表から読むので、期間が長くても速い。`events` を読むのは、1 件ずつの一覧と、事前集計に無い項目で絞るときだけ
+- 絞り込みの式（`kind:sshd AND country:!JP`）は `filter.rs` が SQL の条件にする。値はすべてバインドして渡す
+- 国と都市（`geo.rs`）はイベントに保存せず、問い合わせのたびに GeoIP のデータベースから引く。データベースを入れ替えれば、過去のイベントも引き直される
+- 送信元の評判（`reputation.rs`）は VirusTotal に聞いた結果を SQLite に覚え、回数の上限を守りながら少しずつ引く
+- 画面（`web/`、React + Vite + ECharts、地図は d3-geo）はビルドした結果をバイナリに埋め込むので、動かすときに Node.js は要らない
+
+**設計で決めていること**
+
+- 元のログは読むだけ。書き込みも、名前の変更も、削除もしない
+- 秘密は入口で消す。保存する前にマスクするので、データベースにも画面にも AI にも渡らない
+- ログの中の文字列は外から来たもの（攻撃者が書ける）として扱う。画面では必ず文字として出し、AI には指示ではなくデータとして渡す
+- 新しい形式のログは、リーダーを 1 つ足すだけで読める。ファイルの追従や保存は本体が受け持ち、リーダーは「1 行を受け取ってイベントを返す」だけの変換にしてある
+- 既定では外に開かない。待ち受けは 127.0.0.1 で、ほかのアドレスで待ち受けるにはトークンが要る
+
+使っているもの: Rust（tokio、axum、sqlx と SQLite、rmcp、utoipa、maxminddb、reqwest）、React、Vite、ECharts、d3-geo、Ansible。
+
+図の元は [docs/images/architecture.svg](docs/images/architecture.svg)。モジュールの分け方が変わったら合わせて直す。
+
+## フォルダの構成
 
 | 場所 | 中身 |
 |---|---|

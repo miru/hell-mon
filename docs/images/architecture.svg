@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 660" width="960" height="660" role="img" aria-labelledby="t d">
+  <title id="t">hell-mon のソフトウェアの構成</title>
+  <desc id="d">ログを送るサーバーの rsyslog から Mac の rsyslog が日ごとのフォルダにログを書く。取り込み（hell-mon ingest）は、source.rs がファイルを見つけて続きから読み、core の envelope が行を時刻・タグ・本文に分け、core の redact が秘密らしい文字列をマスクし、readers（firewall・auth・nginx）が本文を正規化イベントにし、store.rs がイベント・集計・読んだ位置を 1 回で SQLite に書く。問い合わせ（hell-mon serve と hell-mon mcp）は、query.rs が SQLite を読んで集計と検索を行い、filter.rs の絞り込みの式、geo.rs の GeoIP、reputation.rs の VirusTotal の評判を使う。web.rs は画面、REST API、/mcp を配り、mcp.rs は MCP のツールを出し、auth.rs がトークンで認証する。使うのはブラウザ、スクリプト、AI。ansible がインストールと常駐、送る側の設定を行う。</desc>
+  <style>
+    svg { --fg:#1f2328; --muted:#59636e; --line:#59636e; --group:#f6f8fa; --groupline:#d1d9e0; --node:#ffffff; --accent:#0969da; }
+    @media (prefers-color-scheme: dark) {
+      svg { --fg:#e6edf3; --muted:#9198a1; --line:#9198a1; --group:#151b23; --groupline:#3d444d; --node:#0d1117; --accent:#4493f8; }
+    }
+    text { font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif; fill: var(--fg); }
+    .group { fill: var(--group); stroke: var(--groupline); stroke-width: 1.5; }
+    .gtitle { font-size: 15px; font-weight: 700; }
+    .gnote { font-size: 12px; fill: var(--muted); }
+    .node { fill: var(--node); stroke: var(--groupline); stroke-width: 1.5; }
+    .node.key { stroke: var(--accent); stroke-width: 2; }
+    .node.side { stroke-dasharray: 5 4; }
+    .main { font-size: 13.5px; font-weight: 600; }
+    .sub { font-size: 12px; fill: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .edge { fill: none; stroke: var(--line); stroke-width: 1.6; }
+    .edge.dash { stroke-dasharray: 5 4; }
+    .edge.accent { stroke: var(--accent); }
+    .head { fill: var(--line); }
+    .head.accent { fill: var(--accent); }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head accent" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+
+  <!-- where the logs come from -->
+  <rect class="node" x="40" y="22" width="250" height="54" rx="8"/>
+  <text class="main" x="165" y="44" text-anchor="middle">ログを送るサーバー</text>
+  <text class="sub" x="165" y="63" text-anchor="middle">rsyslog が 1 行ずつ転送する</text>
+
+  <rect class="node" x="330" y="22" width="310" height="54" rx="8"/>
+  <text class="main" x="485" y="44" text-anchor="middle">受け口の rsyslog（hell-mon のマシン）</text>
+  <text class="sub mono" x="485" y="63" text-anchor="middle">&lt;root&gt;/YYYY/MM/DD/&lt;名前&gt;.log</text>
+
+  <rect class="node side" x="680" y="22" width="240" height="54" rx="8"/>
+  <text class="main mono" x="800" y="44" text-anchor="middle">ansible/</text>
+  <text class="sub" x="800" y="63" text-anchor="middle">入れる ・ 常駐させる ・ 送る側の設定</text>
+
+  <!-- ingest -->
+  <rect class="group" x="20" y="100" width="920" height="136" rx="12"/>
+  <text class="gtitle" x="140" y="125">取り込み: hell-mon ingest</text>
+  <text class="gnote" x="354" y="125">ingest.rs が左から右へつなぐ。1 行ずつ、止めても二重に入らない</text>
+
+  <rect class="node" x="40" y="140" width="160" height="78" rx="8"/>
+  <text class="main mono" x="120" y="163" text-anchor="middle">source.rs</text>
+  <text class="sub" x="120" y="184" text-anchor="middle">ファイルを見つけ、</text>
+  <text class="sub" x="120" y="202" text-anchor="middle">続きから読む</text>
+
+  <rect class="node" x="220" y="140" width="160" height="78" rx="8"/>
+  <text class="main mono" x="300" y="163" text-anchor="middle">core: envelope</text>
+  <text class="sub" x="300" y="184" text-anchor="middle">行を時刻 ・ タグ ・</text>
+  <text class="sub" x="300" y="202" text-anchor="middle">本文に分ける</text>
+
+  <rect class="node" x="400" y="140" width="160" height="78" rx="8"/>
+  <text class="main mono" x="480" y="163" text-anchor="middle">core: redact</text>
+  <text class="sub" x="480" y="184" text-anchor="middle">秘密らしい文字列を</text>
+  <text class="sub" x="480" y="202" text-anchor="middle">*** にする</text>
+
+  <rect class="node" x="580" y="140" width="160" height="78" rx="8"/>
+  <text class="main mono" x="660" y="163" text-anchor="middle">readers/*</text>
+  <text class="sub" x="660" y="184" text-anchor="middle">firewall ・ auth ・ nginx</text>
+  <text class="sub" x="660" y="202" text-anchor="middle">本文を LogEvent に</text>
+
+  <rect class="node" x="760" y="140" width="160" height="78" rx="8"/>
+  <text class="main mono" x="840" y="163" text-anchor="middle">store.rs</text>
+  <text class="sub" x="840" y="184" text-anchor="middle">イベント ・ 集計 ・ 位置を</text>
+  <text class="sub" x="840" y="202" text-anchor="middle">1 回で書く</text>
+
+  <!-- SQLite -->
+  <rect class="node key" x="40" y="262" width="880" height="58" rx="8"/>
+  <text class="main" x="480" y="285" text-anchor="middle">SQLite（1 つのファイル）</text>
+  <text class="sub mono" x="480" y="306" text-anchor="middle">events ・ rollup_1m / 1h / 1d ・ parse_errors ・ checkpoints ・ ip_reputation</text>
+
+  <!-- query -->
+  <rect class="group" x="20" y="344" width="920" height="222" rx="12"/>
+  <text class="gtitle" x="36" y="369">問い合わせ: hell-mon serve と hell-mon mcp</text>
+  <text class="gnote" x="416" y="369">画面も API も MCP も query.rs を通るので、同じ条件なら同じ数字になる</text>
+
+  <rect class="node" x="60" y="384" width="170" height="66" rx="8"/>
+  <text class="main mono" x="145" y="406" text-anchor="middle">filter.rs</text>
+  <text class="sub" x="145" y="425" text-anchor="middle">絞り込みの式を</text>
+  <text class="sub" x="145" y="441" text-anchor="middle">SQL の条件にする</text>
+
+  <rect class="node key" x="270" y="384" width="260" height="66" rx="8"/>
+  <text class="main mono" x="400" y="406" text-anchor="middle">query.rs</text>
+  <text class="sub" x="400" y="425" text-anchor="middle">集計と検索。件数は事前集計の表から、</text>
+  <text class="sub" x="400" y="441" text-anchor="middle">1 件ずつは events から読む</text>
+
+  <rect class="node" x="570" y="384" width="150" height="66" rx="8"/>
+  <text class="main mono" x="645" y="406" text-anchor="middle">geo.rs</text>
+  <text class="sub" x="645" y="425" text-anchor="middle">国と都市を</text>
+  <text class="sub" x="645" y="441" text-anchor="middle">.mmdb から引く</text>
+
+  <rect class="node" x="740" y="384" width="160" height="66" rx="8"/>
+  <text class="main mono" x="820" y="406" text-anchor="middle">reputation.rs</text>
+  <text class="sub" x="820" y="425" text-anchor="middle">評判を VirusTotal で</text>
+  <text class="sub" x="820" y="441" text-anchor="middle">引いて、覚える</text>
+
+  <rect class="node" x="60" y="482" width="380" height="66" rx="8"/>
+  <text class="main mono" x="250" y="504" text-anchor="middle">web.rs</text>
+  <text class="sub" x="250" y="523" text-anchor="middle">画面（web/ を埋め込む） ・ REST API ・ /mcp</text>
+  <text class="sub" x="250" y="539" text-anchor="middle">axum。データを返すのは GET だけ</text>
+
+  <rect class="node" x="470" y="482" width="140" height="66" rx="8"/>
+  <text class="main mono" x="540" y="504" text-anchor="middle">auth.rs</text>
+  <text class="sub" x="540" y="523" text-anchor="middle">トークンと、</text>
+  <text class="sub" x="540" y="539" text-anchor="middle">画面のログイン</text>
+
+  <rect class="node" x="640" y="482" width="260" height="66" rx="8"/>
+  <text class="main mono" x="770" y="504" text-anchor="middle">mcp.rs</text>
+  <text class="sub" x="770" y="523" text-anchor="middle">ツール ・ リソース ・ プロンプト</text>
+  <text class="sub" x="770" y="539" text-anchor="middle">rmcp。標準入出力と /mcp</text>
+
+  <!-- who uses it -->
+  <rect class="node" x="60" y="594" width="170" height="44" rx="22"/>
+  <text class="main" x="145" y="621" text-anchor="middle">ブラウザ</text>
+  <rect class="node" x="270" y="594" width="170" height="44" rx="22"/>
+  <text class="main" x="355" y="621" text-anchor="middle">スクリプト</text>
+  <rect class="node" x="640" y="594" width="260" height="44" rx="22"/>
+  <text class="main" x="770" y="621" text-anchor="middle">AI（Claude など）</text>
+
+  <!-- edges: in -->
+  <path class="edge" d="M290,49 L328,49" marker-end="url(#a)"/>
+  <path class="edge" d="M485,76 L485,88 L120,88 L120,138" marker-end="url(#a)"/>
+
+  <!-- edges: ingest -->
+  <path class="edge" d="M200,179 L218,179" marker-end="url(#a)"/>
+  <path class="edge" d="M380,179 L398,179" marker-end="url(#a)"/>
+  <path class="edge" d="M560,179 L578,179" marker-end="url(#a)"/>
+  <path class="edge" d="M740,179 L758,179" marker-end="url(#a)"/>
+  <path class="edge" d="M840,218 L840,260" marker-end="url(#a)"/>
+
+  <!-- edges: query -->
+  <path class="edge accent" d="M400,320 L400,382" marker-end="url(#aa)"/>
+  <path class="edge dash" d="M230,417 L268,417" marker-end="url(#a)"/>
+  <path class="edge dash" d="M570,417 L532,417" marker-end="url(#a)"/>
+  <path class="edge dash" d="M820,450 L820,480" marker-end="url(#a)"/>
+  <path class="edge accent" d="M340,450 L340,480" marker-end="url(#aa)"/>
+  <path class="edge accent" d="M500,450 C500,468 700,462 700,480" marker-end="url(#aa)"/>
+  <path class="edge dash" d="M470,515 L442,515" marker-end="url(#a)"/>
+  <path class="edge dash" d="M610,515 L638,515" marker-end="url(#a)"/>
+
+  <!-- edges: out -->
+  <path class="edge accent" d="M145,548 L145,592" marker-end="url(#aa)"/>
+  <path class="edge accent" d="M355,548 L355,592" marker-end="url(#aa)"/>
+  <path class="edge accent" d="M770,548 L770,592" marker-end="url(#aa)"/>
+</svg>
