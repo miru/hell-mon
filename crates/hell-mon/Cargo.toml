@@ -1,0 +1,26 @@
+[package]
+name = "hell-mon"
+description = "ログを集計して可視化する hell-mon の本体"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hell-mon-core.workspace = true
+hell-mon-reader-firewall.workspace = true
+hell-mon-reader-auth.workspace = true
+hell-mon-reader-nginx.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+time.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

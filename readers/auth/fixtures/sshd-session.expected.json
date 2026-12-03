@@ -1,0 +1,153 @@
+[
+  {
+    "events": [
+      {
+        "action": "login_ok",
+        "attrs": {
+          "key_fingerprint": "SHA256:AAAAexamplefingerprintAAAAAAAAAAAAAAAAAAAAAAA",
+          "key_type": "ED25519",
+          "method": "publickey",
+          "tailnet": true,
+          "user": "miru"
+        },
+        "kind": "sshd",
+        "severity": "info",
+        "src_ip": "100.64.1.2",
+        "src_port": 50000,
+        "ts": "2026-12-02T00:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": []
+  },
+  {
+    "events": [
+      {
+        "action": "login_ok",
+        "attrs": {
+          "method": "password",
+          "tailnet": false,
+          "user": "miru"
+        },
+        "kind": "sshd",
+        "severity": "alert",
+        "src_ip": "203.0.113.50",
+        "src_port": 40022,
+        "ts": "2026-12-02T00:05:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "login_fail",
+        "attrs": {
+          "method": "password",
+          "tailnet": false,
+          "user": "root"
+        },
+        "kind": "sshd",
+        "severity": "notice",
+        "src_ip": "203.0.113.9",
+        "src_port": 4242,
+        "ts": "2026-12-02T00:06:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "invalid_user",
+        "attrs": {
+          "invalid_user": true,
+          "tailnet": false,
+          "user": "admin"
+        },
+        "kind": "sshd",
+        "severity": "notice",
+        "src_ip": "203.0.113.9",
+        "src_port": 4250,
+        "ts": "2026-12-02T00:06:05Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "login_fail",
+        "attrs": {
+          "invalid_user": true,
+          "method": "password",
+          "tailnet": false,
+          "user": "admin"
+        },
+        "kind": "sshd",
+        "severity": "notice",
+        "src_ip": "203.0.113.9",
+        "src_port": 4250,
+        "ts": "2026-12-02T00:06:07Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "invalid_user",
+        "attrs": {
+          "invalid_user": true,
+          "tailnet": false,
+          "user": "a from b"
+        },
+        "kind": "sshd",
+        "severity": "notice",
+        "src_ip": "2001:db8::9",
+        "src_port": 4300,
+        "ts": "2026-12-02T00:06:20Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "invalid_user",
+        "attrs": {
+          "invalid_user": true,
+          "tailnet": false,
+          "user": ""
+        },
+        "kind": "sshd",
+        "severity": "notice",
+        "src_ip": "203.0.113.9",
+        "src_port": 4301,
+        "ts": "2026-12-02T00:06:25Z"
+      }
+    ]
+  },
+  {
+    "events": []
+  },
+  {
+    "events": [
+      {
+        "action": "login_fail",
+        "attrs": {
+          "method": "publickey",
+          "tailnet": true,
+          "user": "miru"
+        },
+        "kind": "sshd",
+        "severity": "notice",
+        "src_ip": "fd7a:115c:a1e0::1234",
+        "src_port": 51000,
+        "ts": "2026-12-02T00:07:00Z"
+      }
+    ]
+  },
+  {
+    "events": []
+  },
+  {
+    "error": "sshd: 接続元のポート番号が範囲外"
+  }
+]

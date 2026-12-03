@@ -1,0 +1,267 @@
+//! 認証のログ: SSH のログイン (`sshd-session.log`) と sudo の実行 (`sudo.log`)。
+//!
+//! ```text
+//! sshd-session[1234]: Accepted publickey for miru from 100.64.1.2 port 50000 ssh2: ED25519 SHA256:…
+//! sshd-session[1240]: Failed password for invalid user admin from 203.0.113.9 port 4242 ssh2
+//! sshd-session[1241]: Invalid user admin from 203.0.113.9 port 4242
+//! sudo:     miru : TTY=pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/systemctl status rsyslog
+//! ```
+//!
+//! ユーザー名やコマンドは外から来た文字列で、空白や `from` を含むこともある。行末側から決めて読む。
+
+use std::net::IpAddr;
+use std::sync::LazyLock;
+
+use hell_mon_core::{FieldSpec, FieldType, LogEvent, ParseError, Parser, Record, Severity};
+use regex::Regex;
+
+pub const SSHD_KIND: &str = "sshd";
+pub const SUDO_KIND: &str = "sudo";
+
+/// `attrs` に入れる文字列の上限 (文字数)
+const MAX_TEXT: usize = 1024;
+
+static ACCEPTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^Accepted (\S+) for (.*) from (\S+) port (\d+) ssh2(?:: (\S+) (\S+))?$").unwrap()
+});
+static FAILED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^Failed (\S+) for (invalid user )?(.*) from (\S+) port (\d+) ssh2").unwrap()
+});
+static INVALID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Invalid user (.*) from (\S+) port (\d+)$").unwrap());
+
+const SSHD_FIELDS: &[FieldSpec] = &[
+    FieldSpec {
+        name: "user",
+        ty: FieldType::String,
+        description: "ログインしようとしたユーザー名",
+    },
+    FieldSpec {
+        name: "method",
+        ty: FieldType::String,
+        description: "認証の方式 (publickey、password など)",
+    },
+    FieldSpec {
+        name: "invalid_user",
+        ty: FieldType::Bool,
+        description: "helium に存在しないユーザー名か",
+    },
+    FieldSpec {
+        name: "tailnet",
+        ty: FieldType::Bool,
+        description: "接続元が Tailscale のアドレスか",
+    },
+    FieldSpec {
+        name: "key_type",
+        ty: FieldType::String,
+        description: "公開鍵の種類",
+    },
+    FieldSpec {
+        name: "key_fingerprint",
+        ty: FieldType::String,
+        description: "公開鍵のフィンガープリント",
+    },
+];
+
+/// SSH のログイン。成功 (`login_ok`)、失敗 (`login_fail`)、存在しないユーザー (`invalid_user`) を出す。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SshdParser;
+
+impl Parser for SshdParser {
+    fn id(&self) -> &'static str {
+        SSHD_KIND
+    }
+
+    fn version(&self) -> &'static str {
+        "1"
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        &["sshd-session", "sshd"]
+    }
+
+    fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
+        let msg = rec.env.msg;
+        let mut ev = LogEvent::from_record(rec, SSHD_KIND);
+
+        if let Some(c) = ACCEPTED.captures(msg) {
+            let src = peer(&mut ev, &c[3], &c[4])?;
+            ev.action = Some("login_ok".to_owned());
+            // SSH は Tailscale の内側だけに開けている。外からのログインは 1 件でも異常
+            ev.severity = if is_tailnet(src) {
+                Severity::Info
+            } else {
+                Severity::Alert
+            };
+            ev.attr("user", clip(&c[2])).attr("method", &c[1]);
+            if let (Some(ty), Some(fp)) = (c.get(5), c.get(6)) {
+                ev.attr("key_type", ty.as_str())
+                    .attr("key_fingerprint", clip(fp.as_str()));
+            }
+        } else if let Some(c) = FAILED.captures(msg) {
+            peer(&mut ev, &c[4], &c[5])?;
+            ev.action = Some("login_fail".to_owned());
+            ev.severity = Severity::Notice;
+            ev.attr("user", clip(&c[3])).attr("method", &c[1]);
+            if c.get(2).is_some() {
+                ev.attr("invalid_user", true);
+            }
+        } else if let Some(c) = INVALID.captures(msg) {
+            peer(&mut ev, &c[2], &c[3])?;
+            ev.action = Some("invalid_user".to_owned());
+            ev.severity = Severity::Notice;
+            ev.attr("user", clip(&c[1])).attr("invalid_user", true);
+        } else {
+            // 接続の開閉や PAM のセッションなど。今は記録しない
+            return Ok(Vec::new());
+        }
+        Ok(vec![ev])
+    }
+
+    fn fields(&self) -> &'static [FieldSpec] {
+        SSHD_FIELDS
+    }
+}
+
+/// 接続元を入れ、`tailnet` を付ける
+fn peer(ev: &mut LogEvent, ip: &str, port: &str) -> Result<IpAddr, ParseError> {
+    let ip: IpAddr = ip
+        .parse()
+        .map_err(|_| ParseError::new("接続元が IP アドレスでない"))?;
+    let port: u16 = port
+        .parse()
+        .map_err(|_| ParseError::new("接続元のポート番号が範囲外"))?;
+    ev.src_ip = Some(ip);
+    ev.src_port = Some(port);
+    ev.attr("tailnet", is_tailnet(ip));
+    Ok(ip)
+}
+
+/// Tailscale が配るアドレス (100.64.0.0/10 と fd7a:115c:a1e0::/48)
+pub fn is_tailnet(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 100 && (b & 0xc0) == 64
+        }
+        IpAddr::V6(v6) => v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
+const SUDO_FIELDS: &[FieldSpec] = &[
+    FieldSpec {
+        name: "user",
+        ty: FieldType::String,
+        description: "sudo を実行したユーザー",
+    },
+    FieldSpec {
+        name: "run_as",
+        ty: FieldType::String,
+        description: "コマンドを実行する先のユーザー",
+    },
+    FieldSpec {
+        name: "command",
+        ty: FieldType::String,
+        description: "実行したコマンド",
+    },
+    FieldSpec {
+        name: "tty",
+        ty: FieldType::String,
+        description: "端末",
+    },
+    FieldSpec {
+        name: "pwd",
+        ty: FieldType::String,
+        description: "実行したディレクトリ",
+    },
+    FieldSpec {
+        name: "reason",
+        ty: FieldType::String,
+        description: "拒否された理由 (sudo_denied のとき)",
+    },
+];
+
+/// sudo の実行。通った実行 (`sudo`) と拒否 (`sudo_denied`) を出す。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SudoParser;
+
+impl Parser for SudoParser {
+    fn id(&self) -> &'static str {
+        SUDO_KIND
+    }
+
+    fn version(&self) -> &'static str {
+        "1"
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        &["sudo"]
+    }
+
+    fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
+        let msg = rec.env.msg;
+        // PAM のセッション開閉 (`pam_unix(sudo:session): …`) は記録しない
+        if msg.starts_with("pam_") {
+            return Ok(Vec::new());
+        }
+        let (user, rest) = msg
+            .split_once(" : ")
+            .ok_or_else(|| ParseError::new("「ユーザー : 」で始まっていない"))?;
+        // コマンドは ` ; ` を含みうるので、COMMAND= から行末までを取る
+        let (head, command) = rest
+            .split_once("COMMAND=")
+            .ok_or_else(|| ParseError::new("COMMAND がない"))?;
+
+        let mut ev = LogEvent::from_record(rec, SUDO_KIND);
+        ev.attr("user", clip(user.trim()))
+            .attr("command", clip(command));
+        let mut reasons = Vec::new();
+        for part in head.split(" ; ").map(str::trim).filter(|p| !p.is_empty()) {
+            let part = part.trim_end_matches(';').trim_end();
+            let (key, value) = match part.split_once('=') {
+                Some(("TTY", v)) => ("tty", v),
+                Some(("PWD", v)) => ("pwd", v),
+                Some(("USER", v)) => ("run_as", v),
+                Some(_) => continue,
+                None => {
+                    reasons.push(part);
+                    continue;
+                }
+            };
+            ev.attr(key, clip(value));
+        }
+        if reasons.is_empty() {
+            ev.action = Some("sudo".to_owned());
+            ev.severity = Severity::Info;
+        } else {
+            ev.action = Some("sudo_denied".to_owned());
+            ev.severity = Severity::Warn;
+            ev.attr("reason", clip(&reasons.join("; ")));
+        }
+        Ok(vec![ev])
+    }
+
+    fn fields(&self) -> &'static [FieldSpec] {
+        SUDO_FIELDS
+    }
+}
+
+fn clip(s: &str) -> String {
+    s.chars().take(MAX_TEXT).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tailnet_ranges() {
+        assert!(is_tailnet("100.64.0.1".parse().unwrap()));
+        assert!(is_tailnet("100.127.255.254".parse().unwrap()));
+        assert!(!is_tailnet("100.128.0.1".parse().unwrap()));
+        assert!(!is_tailnet("100.63.255.255".parse().unwrap()));
+        assert!(!is_tailnet("203.0.113.9".parse().unwrap()));
+        assert!(is_tailnet("fd7a:115c:a1e0::1".parse().unwrap()));
+        assert!(!is_tailnet("2001:db8::1".parse().unwrap()));
+    }
+}

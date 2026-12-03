@@ -1,0 +1,97 @@
+[
+  {
+    "events": [
+      {
+        "action": "sudo",
+        "attrs": {
+          "command": "/usr/bin/systemctl status rsyslog",
+          "pwd": "/home/miru",
+          "run_as": "root",
+          "tty": "pts/0",
+          "user": "miru"
+        },
+        "kind": "sudo",
+        "severity": "info",
+        "ts": "2026-12-02T00:01:00Z"
+      }
+    ]
+  },
+  {
+    "events": []
+  },
+  {
+    "events": []
+  },
+  {
+    "events": [
+      {
+        "action": "sudo",
+        "attrs": {
+          "command": "/usr/bin/sh -c echo a ; echo COMMAND=b",
+          "pwd": "/tmp",
+          "run_as": "root",
+          "tty": "pts/0",
+          "user": "miru"
+        },
+        "kind": "sudo",
+        "severity": "info",
+        "ts": "2026-12-02T00:02:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "sudo_denied",
+        "attrs": {
+          "command": "/usr/bin/su -",
+          "pwd": "/home/claude",
+          "reason": "command not allowed",
+          "run_as": "root",
+          "tty": "pts/1",
+          "user": "claude"
+        },
+        "kind": "sudo",
+        "severity": "warn",
+        "ts": "2026-12-02T00:03:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "sudo_denied",
+        "attrs": {
+          "command": "/usr/bin/id",
+          "pwd": "/home/miru",
+          "reason": "3 incorrect password attempts",
+          "run_as": "root",
+          "tty": "pts/0",
+          "user": "miru"
+        },
+        "kind": "sudo",
+        "severity": "warn",
+        "ts": "2026-12-02T00:04:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "sudo",
+        "attrs": {
+          "command": "/usr/bin/nginx -t",
+          "pwd": "/root",
+          "run_as": "www-data",
+          "user": "root"
+        },
+        "kind": "sudo",
+        "severity": "info",
+        "ts": "2026-12-02T00:05:00Z"
+      }
+    ]
+  },
+  {
+    "error": "sudo: 「ユーザー : 」で始まっていない"
+  }
+]

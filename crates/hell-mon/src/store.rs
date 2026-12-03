@@ -1,0 +1,281 @@
+//! 保存先。本体は [`EventStore`] 越しに使うので、量が増えたら別の実装に差し替えられる。
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::str::FromStr;
+
+use anyhow::{Context, Result};
+use hell_mon_core::LogEvent;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::SqlitePool;
+use time::OffsetDateTime;
+
+/// 解析できなかった行
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseFailure {
+    /// 失敗したパーサーの id。外枠で失敗したときは `envelope`
+    pub parser: String,
+    pub reason: String,
+    pub raw: String,
+}
+
+/// 1 つのファイルから読んだひとまとまり。イベント、失敗した行、読み終えた位置を一度に確定する。
+#[derive(Debug, Clone, Default)]
+pub struct Batch {
+    pub pipeline: String,
+    /// ファイルのキー (`2026/12/02/kernel.log`)
+    pub file: String,
+    /// このまとまりの直後のバイト位置
+    pub offset: u64,
+    pub events: Vec<LogEvent>,
+    pub failures: Vec<ParseFailure>,
+}
+
+#[allow(async_fn_in_trait)]
+pub trait EventStore {
+    /// そのファイルをどこまで読んだか
+    async fn checkpoint(&self, pipeline: &str, file: &str) -> Result<Option<u64>>;
+    /// まとまりを 1 トランザクションで書く。イベント、集計、読んだ位置が食い違わない
+    async fn commit(&self, batch: &Batch) -> Result<()>;
+}
+
+/// スキーマの版ごとの変更。末尾に足していく (`PRAGMA user_version` で適用済みを覚える)
+const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE events (
+    id        INTEGER PRIMARY KEY,
+    ts        INTEGER NOT NULL,   -- ログ本来の時刻。UNIX 時刻のミリ秒 (UTC)
+    source    TEXT NOT NULL,      -- パイプライン名
+    kind      TEXT NOT NULL,      -- パーサー id
+    action    TEXT,
+    severity  TEXT NOT NULL,
+    host      TEXT,
+    src_ip    TEXT,
+    src_port  INTEGER,
+    dst_ip    TEXT,
+    dst_port  INTEGER,
+    proto     TEXT,
+    attrs     TEXT NOT NULL,      -- 形式固有の項目 (JSON)
+    raw       TEXT NOT NULL       -- 生の行
+);
+CREATE INDEX events_ts ON events (ts);
+CREATE INDEX events_kind_ts ON events (kind, ts);
+CREATE INDEX events_action_ts ON events (action, ts);
+CREATE INDEX events_src_ip_ts ON events (src_ip, ts);
+CREATE INDEX events_dst_port_ts ON events (dst_port, ts);
+
+-- 事前集計。bucket は区間の始まり (UNIX 時刻の秒)。値が無い項目は '' と -1 で表す
+CREATE TABLE rollup_1m (
+    bucket INTEGER NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, src_ip TEXT NOT NULL,
+    dst_port INTEGER NOT NULL, proto TEXT NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY (bucket, kind, action, src_ip, dst_port, proto)
+) WITHOUT ROWID;
+CREATE TABLE rollup_1h (
+    bucket INTEGER NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, src_ip TEXT NOT NULL,
+    dst_port INTEGER NOT NULL, proto TEXT NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY (bucket, kind, action, src_ip, dst_port, proto)
+) WITHOUT ROWID;
+CREATE TABLE rollup_1d (
+    bucket INTEGER NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, src_ip TEXT NOT NULL,
+    dst_port INTEGER NOT NULL, proto TEXT NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY (bucket, kind, action, src_ip, dst_port, proto)
+) WITHOUT ROWID;
+
+CREATE TABLE parse_errors (
+    id          INTEGER PRIMARY KEY,
+    recorded_at INTEGER NOT NULL,  -- 取り込んだ時刻。UNIX 時刻のミリ秒
+    source      TEXT NOT NULL,
+    file        TEXT NOT NULL,
+    parser      TEXT NOT NULL,
+    reason      TEXT NOT NULL,
+    raw         TEXT NOT NULL
+);
+CREATE INDEX parse_errors_recorded_at ON parse_errors (recorded_at);
+
+CREATE TABLE checkpoints (
+    pipeline   TEXT NOT NULL,
+    file       TEXT NOT NULL,
+    offset     INTEGER NOT NULL,   -- 読み終えたバイト位置
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (pipeline, file)
+) WITHOUT ROWID;
+"#];
+
+/// 事前集計の表と、区間の長さ (秒)
+const ROLLUPS: &[(&str, i64)] = &[("rollup_1m", 60), ("rollup_1h", 3600), ("rollup_1d", 86400)];
+
+/// 事前集計の 1 行を決めるキー。値が無い項目は '' と -1
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RollupKey<'a> {
+    /// `ROLLUPS` の番号
+    table: usize,
+    /// 区間の始まり (UNIX 時刻の秒)
+    bucket: i64,
+    kind: &'a str,
+    action: &'a str,
+    src_ip: String,
+    dst_port: i64,
+    proto: &'a str,
+}
+
+#[derive(Debug, Clone)]
+pub struct SqliteStore {
+    pool: SqlitePool,
+}
+
+impl SqliteStore {
+    /// ファイルを開く (無ければ作る)。スキーマが古ければ新しくする。
+    pub async fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("{} を作れない", dir.display()))?;
+        }
+        let options = SqliteConnectOptions::from_str("sqlite:")?
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options)
+            .await
+            .with_context(|| format!("データベース {} を開けない", path.display()))?;
+        let store = SqliteStore { pool };
+        store.migrate().await?;
+        Ok(store)
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    async fn migrate(&self) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let current: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut *tx)
+            .await?;
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+            sqlx::raw_sql(sql)
+                .execute(&mut *tx)
+                .await
+                .with_context(|| format!("スキーマの版 {} への変更に失敗", i + 1))?;
+        }
+        // PRAGMA は値を束縛できない。MIGRATIONS の長さなので文字列に埋めてよい
+        sqlx::raw_sql(&format!("PRAGMA user_version = {}", MIGRATIONS.len()))
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+impl EventStore for SqliteStore {
+    async fn checkpoint(&self, pipeline: &str, file: &str) -> Result<Option<u64>> {
+        let offset: Option<i64> =
+            sqlx::query_scalar("SELECT offset FROM checkpoints WHERE pipeline = ? AND file = ?")
+                .bind(pipeline)
+                .bind(file)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(offset.map(|o| o as u64))
+    }
+
+    async fn commit(&self, batch: &Batch) -> Result<()> {
+        let now = unix_millis(OffsetDateTime::now_utc());
+        let mut tx = self.pool.begin().await?;
+
+        let mut rollups: HashMap<RollupKey<'_>, i64> = HashMap::new();
+
+        for ev in &batch.events {
+            let src_ip = ev.src_ip.map(|ip| ip.to_string());
+            sqlx::query(
+                "INSERT INTO events (ts, source, kind, action, severity, host, src_ip, src_port, \
+                 dst_ip, dst_port, proto, attrs, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(unix_millis(ev.ts))
+            .bind(&ev.source)
+            .bind(&ev.kind)
+            .bind(&ev.action)
+            .bind(ev.severity.as_str())
+            .bind(&ev.host)
+            .bind(&src_ip)
+            .bind(ev.src_port)
+            .bind(ev.dst_ip.map(|ip| ip.to_string()))
+            .bind(ev.dst_port)
+            .bind(&ev.proto)
+            .bind(serde_json::to_string(&ev.attrs)?)
+            .bind(&ev.raw)
+            .execute(&mut *tx)
+            .await?;
+
+            let secs = ev.ts.unix_timestamp();
+            for (table, &(_, width)) in ROLLUPS.iter().enumerate() {
+                let key = RollupKey {
+                    table,
+                    bucket: secs.div_euclid(width) * width,
+                    kind: &ev.kind,
+                    action: ev.action.as_deref().unwrap_or(""),
+                    src_ip: src_ip.clone().unwrap_or_default(),
+                    dst_port: ev.dst_port.map_or(-1, i64::from),
+                    proto: ev.proto.as_deref().unwrap_or(""),
+                };
+                *rollups.entry(key).or_default() += 1;
+            }
+        }
+
+        for (key, count) in rollups {
+            // 表の名前は ROLLUPS の定数なので文字列に埋めてよい
+            let sql = format!(
+                "INSERT INTO {} (bucket, kind, action, src_ip, dst_port, proto, count) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (bucket, kind, action, src_ip, dst_port, proto) \
+                 DO UPDATE SET count = count + excluded.count",
+                ROLLUPS[key.table].0
+            );
+            sqlx::query(&sql)
+                .bind(key.bucket)
+                .bind(key.kind)
+                .bind(key.action)
+                .bind(key.src_ip)
+                .bind(key.dst_port)
+                .bind(key.proto)
+                .bind(count)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        for f in &batch.failures {
+            sqlx::query(
+                "INSERT INTO parse_errors (recorded_at, source, file, parser, reason, raw) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(now)
+            .bind(&batch.pipeline)
+            .bind(&batch.file)
+            .bind(&f.parser)
+            .bind(&f.reason)
+            .bind(&f.raw)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            "INSERT INTO checkpoints (pipeline, file, offset, updated_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT (pipeline, file) DO UPDATE SET offset = excluded.offset, \
+             updated_at = excluded.updated_at",
+        )
+        .bind(&batch.pipeline)
+        .bind(&batch.file)
+        .bind(batch.offset as i64)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+fn unix_millis(ts: OffsetDateTime) -> i64 {
+    (ts.unix_timestamp_nanos() / 1_000_000) as i64
+}

@@ -1,0 +1,12 @@
+2026-12-02T09:00:00+09:00 auth.info sshd-session[1234]: Accepted publickey for miru from 100.64.1.2 port 50000 ssh2: ED25519 SHA256:AAAAexamplefingerprintAAAAAAAAAAAAAAAAAAAAAAA
+2026-12-02T09:00:01+09:00 authpriv.info sshd-session[1234]: pam_unix(sshd:session): session opened for user miru(uid=1000) by miru(uid=0)
+2026-12-02T09:05:00+09:00 auth.info sshd-session[1300]: Accepted password for miru from 203.0.113.50 port 40022 ssh2
+2026-12-02T09:06:00+09:00 auth.info sshd-session[1310]: Failed password for root from 203.0.113.9 port 4242 ssh2
+2026-12-02T09:06:05+09:00 auth.info sshd-session[1311]: Invalid user admin from 203.0.113.9 port 4250
+2026-12-02T09:06:07+09:00 auth.info sshd-session[1311]: Failed password for invalid user admin from 203.0.113.9 port 4250 ssh2
+2026-12-02T09:06:20+09:00 auth.info sshd-session[1312]: Invalid user a from b from 2001:db8::9 port 4300
+2026-12-02T09:06:25+09:00 auth.info sshd-session[1313]: Invalid user  from 203.0.113.9 port 4301
+2026-12-02T09:06:30+09:00 auth.info sshd-session[1311]: Connection closed by invalid user admin 203.0.113.9 port 4250 [preauth]
+2026-12-02T09:07:00+09:00 auth.info sshd-session[1320]: Failed publickey for miru from fd7a:115c:a1e0::1234 port 51000 ssh2: ED25519 SHA256:BBBBexamplefingerprintBBBBBBBBBBBBBBBBBBBBBBB
+2026-12-02T09:08:00+09:00 auth.info sshd[900]: Server listening on 100.64.0.10 port 22.
+2026-12-02T09:09:00+09:00 auth.info sshd-session[1330]: Invalid user test from 203.0.113.9 port 70000
