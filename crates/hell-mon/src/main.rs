@@ -122,11 +122,19 @@ async fn main() -> Result<()> {
                 tracing::info!("トークン {} 個で認証する", tokens.entries.len());
             }
             let store = SqliteStore::open(&config.database).await?;
+            let home = config.geoip.home.map(|h| hell_mon::geo::Home {
+                lat: h.lat,
+                lon: h.lon,
+                label: h.label,
+                source: "config",
+            });
+            let geo = hell_mon::geo::Geo::open(config.geoip.database, home);
             let state = hell_mon::web::AppState {
                 queries: hell_mon::query::Queries::new(store.pool().clone()),
                 parsers: Arc::new(hell_mon::builtin_parsers()),
                 allowed_hosts: Arc::new(config.server.allowed_hosts),
                 auth: Arc::new(Auth::new(&tokens)),
+                geo: Arc::new(geo),
             };
             hell_mon::web::serve(listen, state).await?;
         }

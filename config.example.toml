@@ -15,3 +15,10 @@ root = "/Volumes/Data/helium-logs"
 #                             # 平文の HTTP なので、外に向けるのは Tailscale などの閉じた経路だけにする
 # allowed_hosts = []          # アドレスでなく名前で開くとき、その名前を書く
 # token_file = "~/Library/Application Support/hell-mon/tokens"   # 既定はデータベースと同じフォルダの tokens
+
+# 地図のための GeoIP データベース。書かなければ地図は出ない (ほかの画面はそのまま動く)
+# [geoip]
+# database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"   # tools/fetch-geoip.sh で取ってくる。
+#                                                                                 # GeoLite2-City.mmdb も同じ形式なので使える
+# home = { lat = 35.68, lon = 139.76, label = "helium" }   # 線が集まる先 (サーバーの場所)。書かなければ、
+#                                                          # ファイアウォールでいちばん多い宛先アドレスから引く

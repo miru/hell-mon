@@ -353,6 +353,8 @@ async fn data_needs_a_token_once_one_exists() {
     for path in [
         "/api/v1/summary",
         "/api/v1/aggregate",
+        "/api/v1/geo/map",
+        "/api/v1/geo/lookup",
         "/api/v1/events",
         "/api/v1/events/1",
         "/api/v1/entities/ip/203.0.113.5",
@@ -451,6 +453,8 @@ async fn openapi_describes_every_route() {
     for path in [
         "/api/v1/summary",
         "/api/v1/aggregate",
+        "/api/v1/geo/map",
+        "/api/v1/geo/lookup",
         "/api/v1/events",
         "/api/v1/events/{id}",
         "/api/v1/entities/ip/{ip}",
@@ -460,7 +464,7 @@ async fn openapi_describes_every_route() {
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 8);
+    assert_eq!(paths.len(), 10);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"
@@ -490,4 +494,44 @@ async fn openapi_describes_every_route() {
     let req = request("GET", "/api/docs/").body(Body::empty()).unwrap();
     let res = send(&app, req).await;
     assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn geo_map_groups_sources_by_place() {
+    let (_dir, app) = app().await;
+    let body = get(&app, &format!("/api/v1/geo/map?{RANGE}")).await;
+    assert_eq!(body["available"], true);
+    // 送信元のある 7 件のうち、場所が分かるのは 6 件 (192.0.2.11 は表に無い)
+    assert_eq!(body["total"], 7);
+    assert_eq!(body["located"], 6);
+    let places = body["places"].as_array().unwrap();
+    assert_eq!(places.len(), 3);
+    assert_eq!(places[0]["city"], "Amsterdam");
+    assert_eq!(places[0]["country_code"], "NL");
+    assert_eq!(places[0]["count"], 4);
+    assert_eq!(places[0]["src_ips"], 2);
+    assert_eq!(places[0]["top_ips"][0]["ip"], "203.0.113.5");
+    assert_eq!(places[0]["groups"][0]["kind"], "firewall");
+    assert_eq!(body["countries"].as_array().unwrap().len(), 3);
+    // 設定に場所が無いので、宛先アドレスから引く
+    assert_eq!(body["home"]["label"], "Tokyo");
+    assert_eq!(body["home"]["source"], "dst_ip");
+
+    // 絞り込みと上限が効く
+    let body = get(&app, &format!("/api/v1/geo/map?{RANGE}&kind=sshd&limit=1")).await;
+    assert_eq!(body["total"], 2);
+    assert_eq!(body["places"].as_array().unwrap().len(), 1);
+    assert_eq!(body["places"][0]["count"], 2);
+}
+
+#[tokio::test]
+async fn geo_lookup_returns_null_for_unknown_addresses() {
+    let (_dir, app) = app().await;
+    let body = get(&app, "/api/v1/geo/lookup?ips=203.0.113.5,10.0.0.1").await;
+    assert_eq!(body["places"]["203.0.113.5"]["country_code"], "NL");
+    assert!(body["places"]["10.0.0.1"].is_null());
+    let (status, _) = get_from(&app, "127.0.0.1:8317", "/api/v1/geo/lookup?ips=nope").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get_from(&app, "127.0.0.1:8317", "/api/v1/geo/lookup").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

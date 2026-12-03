@@ -1,7 +1,7 @@
 import { logout, useAuth } from "../auth";
 import { fieldLabel, fmtMinute, valueLabel } from "../labels";
 import { setLive, useLive } from "../live";
-import { filtersOf, href, PRESETS, useLoc } from "../nav";
+import { filtersOf, href, PRESETS, scope, useLoc } from "../nav";
 import { A } from "./ui";
 
 /** 期間、絞り込み、ライブの切り替え。どのページでも同じ場所にある */
@@ -23,6 +23,15 @@ export function FilterBar() {
       <A to={href("/", {})} className="brand" title="概観に戻る">
         hell-mon
       </A>
+
+      <nav className="pages" aria-label="ページ">
+        <A to={href("/", scope(params))} className={`page-link ${path === "/" ? "is-on" : ""}`}>
+          概観
+        </A>
+        <A to={href("/map", scope(params))} className={`page-link ${path === "/map" ? "is-on" : ""}`}>
+          地図
+        </A>
+      </nav>
 
       <nav className="ranges" aria-label="期間">
         {PRESETS.map((p) => (

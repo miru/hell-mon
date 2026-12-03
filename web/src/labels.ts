@@ -59,6 +59,14 @@ const FIELD_LABEL: Record<string, string> = {
   "attr.remote_user": "認証ユーザー",
 };
 
+// 地図の凡例に出す、攻撃としての呼び名
+const ATTACK_LABEL: Record<string, string> = {
+  firewall: "ファイアウォールが止めた通信",
+  sshd: "SSH のログインの試み",
+  nginx_access: "Web の探り (断った要求)",
+};
+
+export const attackLabel = (kind: string) => ATTACK_LABEL[kind] ?? (KIND_LABEL[kind] ?? kind);
 export const kindLabel = (kind: string) => KIND_LABEL[kind] ?? kind;
 export const actionLabel = (action: string | null) => (action ? (ACTION_LABEL[action] ?? action) : "その他");
 export const fieldLabel = (field: string) => FIELD_LABEL[field] ?? field.replace(/^attr\./, "");

@@ -15,6 +15,30 @@ pub struct Config {
     pub pipelines: Vec<Pipeline>,
     #[serde(default)]
     pub server: Server,
+    #[serde(default)]
+    pub geoip: GeoIp,
+}
+
+/// 送信元アドレスから国と都市を引くためのデータベース (地図に使う)
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GeoIp {
+    /// MaxMind DB 形式 (`.mmdb`) の City データベース。GeoLite2 City か DB-IP City Lite。
+    /// 書かなければ地図は出ない。先頭の `~/` はホームに置き換える
+    pub database: Option<PathBuf>,
+    /// 地図で線が集まる先 (サーバーのある場所)。書かなければ、いちばん多い宛先アドレスから引く
+    pub home: Option<HomeConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeConfig {
+    /// 緯度 (北が正)
+    pub lat: f64,
+    /// 経度 (東が正)
+    pub lon: f64,
+    /// 地図に出す名前
+    pub label: Option<String>,
 }
 
 /// 画面と API を配るサーバー (`hell-mon serve`)
@@ -66,6 +90,14 @@ impl Config {
         config.database = expand_home(&config.database);
         if let Some(path) = &mut config.server.token_file {
             *path = expand_home(path);
+        }
+        if let Some(path) = &mut config.geoip.database {
+            *path = expand_home(path);
+        }
+        if let Some(home) = &config.geoip.home {
+            if !(-90.0..=90.0).contains(&home.lat) || !(-180.0..=180.0).contains(&home.lon) {
+                bail!("[geoip] home の lat は -90 から 90、lon は -180 から 180");
+            }
         }
         for p in &mut config.pipelines {
             p.root = expand_home(&p.root);
@@ -126,5 +158,21 @@ mod tests {
         )
         .is_err());
         assert!(Config::parse("database = 'a.db'\n").is_err());
+    }
+
+    #[test]
+    fn geoip_section() {
+        let base = "database = 'a.db'\n[[pipeline]]\nname = 'x'\nroot = '/a'\n";
+        let config = Config::parse(&format!(
+            "{base}[geoip]\ndatabase = '/g.mmdb'\nhome = {{ lat = 35.7, lon = 139.7, label = 'helium' }}\n"
+        ))
+        .unwrap();
+        assert_eq!(config.geoip.database.unwrap(), PathBuf::from("/g.mmdb"));
+        assert_eq!(config.geoip.home.unwrap().label.as_deref(), Some("helium"));
+        assert!(Config::parse(base).unwrap().geoip.database.is_none());
+        assert!(Config::parse(&format!(
+            "{base}[geoip]\nhome = {{ lat = 135.0, lon = 0.0 }}\n"
+        ))
+        .is_err());
     }
 }

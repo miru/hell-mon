@@ -30,6 +30,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::auth::{Auth, SESSION_COOKIE, SESSION_SECONDS};
 use crate::filter::{self, Column, Field, Filter};
+use crate::geo::{Geo, GeoMap, Home, Place};
 use crate::mcp::{self, HellMonMcp};
 use crate::query::{
     attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, Invalid,
@@ -48,6 +49,8 @@ pub struct AppState {
     pub allowed_hosts: Arc<Vec<String>>,
     /// トークンと画面のセッション。トークンが無ければ認証なしで動く
     pub auth: Arc<Auth>,
+    /// 送信元アドレスから国と都市を引く。データベースが無ければ何も引けない
+    pub geo: Arc<Geo>,
 }
 
 /// API の文書 (OpenAPI)。`/api/v1/openapi.json` で配り、`/api/docs` で読める
@@ -55,12 +58,14 @@ pub struct AppState {
 #[openapi(
     info(title = "hell-mon API", description = "placeholder"),
     paths(
-        summary, aggregate, events, event, ip_profile, sources, stream, session, login, logout
+        summary, aggregate, geo_map, geo_lookup, events, event, ip_profile, sources, stream,
+        session, login, logout
     ),
     components(schemas(ErrorBody)),
     modifiers(&ApiDocExtras),
     tags(
         (name = "集計", description = "件数の要約と、切り口ごとの集計"),
+        (name = "地図", description = "送信元アドレスの国と都市 (GeoIP)"),
         (name = "イベント", description = "1 件ずつのイベント"),
         (name = "状態", description = "リーダーと取り込みの状態"),
         (name = "認証", description = "画面のログイン。スクリプトは Authorization ヘッダーを使う")
@@ -104,6 +109,8 @@ pub fn router(state: AppState) -> Router {
     let data = Router::new()
         .route("/summary", get(summary))
         .route("/aggregate", get(aggregate))
+        .route("/geo/map", get(geo_map))
+        .route("/geo/lookup", get(geo_lookup))
         .route("/events", get(events))
         .route("/events/{id}", get(event))
         .route("/entities/ip/{ip}", get(ip_profile))
@@ -522,6 +529,145 @@ async fn aggregate(
         limit,
     };
     Ok(Json(state.queries.aggregate(range, &query).await?))
+}
+
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)]
+struct GeoMapParams {
+    /// 返す場所の数の上限。既定は 300、最大 2000
+    limit: Option<i64>,
+}
+
+/// 送信元の場所ごとの件数
+///
+/// 送信元アドレスを GeoIP で引き、国と都市ごとに件数をまとめる。場所ごとに種類と動きの内訳と、
+/// 件数の多い送信元も返す。`home` は線が集まる先 (サーバーの場所) で、設定に書いていなければ
+/// いちばん多い宛先アドレスから引く。データベースが無いときは `available` が false になる。
+#[utoipa::path(
+    get, path = "/api/v1/geo/map", tag = "地図",
+    params(RangeParams, FilterParams, GeoMapParams),
+    responses(
+        (status = 200, body = GeoMap),
+        (status = 400, body = ErrorBody, description = "指定の誤り"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
+async fn geo_map(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<GeoMap> {
+    /// 1 回に数える送信元と種類の組の上限
+    const ROWS: i64 = 20_000;
+    let mut params = Params(params);
+    let range = params.range()?;
+    let filter = params.filter()?;
+    let limit = params.take_int("limit")?.unwrap_or(300).clamp(1, 2000) as usize;
+    params.finish()?;
+    if state.geo.info().is_none() {
+        return Ok(Json(state.geo.map(range, &[], limit)));
+    }
+    let query = Aggregate {
+        group_by: vec![Dim::SrcIp, Dim::Kind, Dim::Action],
+        filter,
+        limit: ROWS,
+        ..Aggregate::default()
+    };
+    let rows = state.queries.aggregate(range, &query).await?.rows;
+    let mut map = state.geo.map(range, &rows, limit);
+    map.truncated = rows.len() as i64 >= ROWS;
+    if map.home.is_none() {
+        map.home = match state.geo.detected_home() {
+            Some(home) => home,
+            None => {
+                let home = detect_home(&state, range).await?;
+                state.geo.set_detected_home(home.clone());
+                home
+            }
+        };
+    }
+    Ok(Json(map))
+}
+
+/// 設定に場所が無いとき、ファイアウォールでいちばん多かった宛先アドレスから引く。
+/// 数えるのは期間の終わりの 24 時間ぶんまで
+async fn detect_home(state: &AppState, range: TimeRange) -> anyhow::Result<Option<Home>> {
+    let range = TimeRange {
+        from: range.from.max(range.to - 86400),
+        to: range.to,
+    };
+    let query = Aggregate {
+        group_by: vec![Dim::DstIp],
+        filter: Filter::parse("kind:firewall")?,
+        limit: 5,
+        ..Aggregate::default()
+    };
+    let rows = state.queries.aggregate(range, &query).await?.rows;
+    Ok(rows
+        .iter()
+        .filter_map(|row| row.keys.first()?.as_str()?.parse::<IpAddr>().ok())
+        .find_map(|ip| state.geo.lookup(ip))
+        .map(|place| Home {
+            lat: place.lat,
+            lon: place.lon,
+            label: place.city.or(place.country),
+            source: "dst_ip",
+        }))
+}
+
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)]
+struct GeoLookupParams {
+    /// アドレスをカンマ区切りで。200 個まで
+    ips: String,
+}
+
+#[derive(Serialize, ToSchema)]
+struct GeoLookup {
+    /// GeoIP のデータベースを読めているか
+    available: bool,
+    /// アドレスごとの場所。分からないものは null
+    #[schema(value_type = HashMap<String, Place>)]
+    places: HashMap<String, Option<Place>>,
+}
+
+/// アドレスの場所
+///
+/// アドレスを GeoIP で引く。内側のアドレスなど、データベースに無いものは null になる。
+#[utoipa::path(
+    get, path = "/api/v1/geo/lookup", tag = "地図",
+    params(GeoLookupParams),
+    responses(
+        (status = 200, body = GeoLookup),
+        (status = 400, body = ErrorBody, description = "指定の誤り"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
+async fn geo_lookup(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<GeoLookup> {
+    let mut params = Params(params);
+    let ips = params
+        .take("ips")
+        .ok_or_else(|| ApiError::bad_request("ips にアドレスを書く"))?;
+    params.finish()?;
+    let ips: Vec<IpAddr> = ips
+        .split(',')
+        .map(|ip| ip.trim().parse())
+        .collect::<Result<_, _>>()
+        .map_err(|_| ApiError::bad_request("IP アドレスの形が違う"))?;
+    if ips.len() > 200 {
+        return Err(ApiError::bad_request("ips は 200 個まで"));
+    }
+    let places = state.geo.lookup_many(&ips);
+    Ok(Json(GeoLookup {
+        available: state.geo.info().is_some(),
+        places: ips.iter().map(IpAddr::to_string).zip(places).collect(),
+    }))
 }
 
 /// イベントの一覧
