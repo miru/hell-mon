@@ -24,13 +24,50 @@ pub mod source;
 pub mod store;
 pub mod web;
 
+use anyhow::{bail, Result};
 use hell_mon_core::ParserSet;
 
-/// 組み込みのパーサー。新しいリーダーはここに足す。
+use crate::config::Config;
+
+/// 組み込みのパーサー。Rust で書いたリーダーと、組み込みの定義ファイル (`formats/*.toml`)。
+/// 新しいリーダーはここに足す。
 pub fn builtin_parsers() -> ParserSet {
-    ParserSet::new()
+    with_definitions(Vec::new())
+}
+
+/// 設定に合わせたパーサー。組み込みのものに、`[formats] dir` の定義を足す。
+/// パイプラインの `format` が、どのパーサーの id でもなければ誤りにする。
+pub fn parsers(config: &Config) -> Result<ParserSet> {
+    let user = match &config.formats.dir {
+        Some(dir) => hell_mon_formats::load_dir(dir)?,
+        None => Vec::new(),
+    };
+    let set = with_definitions(user);
+    for p in &config.pipelines {
+        if let Some(format) = &p.format {
+            if !set.has(format) {
+                bail!(
+                    "パイプライン {} の format = \"{format}\" という形式は無い (hell-mon parsers で一覧)",
+                    p.name
+                );
+            }
+        }
+    }
+    Ok(set)
+}
+
+fn with_definitions(user: Vec<hell_mon_formats::DefinedParser>) -> ParserSet {
+    use hell_mon_core::Parser as _;
+    let mut set = ParserSet::new()
         .with(hell_mon_reader_firewall::FirewallParser)
         .with(hell_mon_reader_auth::SshdParser)
         .with(hell_mon_reader_auth::SudoParser)
-        .with(hell_mon_reader_nginx::NginxAccessParser)
+        .with(hell_mon_reader_nginx::NginxAccessParser);
+    // 自分で書いた定義を先に。同じ id の組み込みの定義は入れない
+    for p in user.into_iter().chain(hell_mon_formats::builtin()) {
+        if !set.has(p.id()) {
+            set = set.with(p);
+        }
+    }
+    set
 }

@@ -1,0 +1,51 @@
+# Arista EOS の syslog。
+#
+# もとにした資料:
+# - 重要度の番号 (0 Emergency から 7 Debug): EOS 4.36.2F の「System Event Logging」
+#   https://www.arista.com/en/um-eos/eos-system-event-logging
+# - 行の形 `<プロセス>: %<機能>-<重要度>-<名前>: <本文>` と BGP の例: napalm-logs の資料
+#   (Arista の公式ではない。公式のマニュアルには行全体の例が無かった)
+#   https://napalm-logs.readthedocs.io/en/latest/syslog/eos.html
+#
+# メッセージごとの本文の形は公式の資料で確かめられていないので、どのメッセージも共通の項目
+# (機能、名前、本文) で読む。BGP の NOTIFICATION だけ、例にならって相手のアドレスを取り出す。
+id = "arista-eos"
+version = "1"
+description = "Arista EOS の syslog (%機能-重要度-名前: 本文)"
+# % で始まる印の無い行 (シェルの出力など) は記録しない
+unmatched = "skip"
+
+[extract]
+method = "regex"
+pattern = '(?:(?P<process>[A-Za-z0-9_./-]+)(?:\[\d+\])?: )?%(?P<facility>[A-Z0-9_]+)-(?P<level>[0-7])-(?P<mnemonic>[A-Z0-9_]+): ?(?P<message>.*)$'
+
+[attr.facility]
+description = "メッセージを出した機能 (BGP、LINEPROTO など)"
+[attr.mnemonic]
+description = "メッセージの名前 (NOTIFICATION、UPDOWN など)"
+[attr.level]
+type = "number"
+description = "重要度の番号 (0 Emergency から 7 Debug)"
+[attr.process]
+description = "メッセージを出したプロセス (Rib など)"
+[attr.message]
+description = "メッセージの本文"
+[attr.peer_as]
+type = "number"
+description = "BGP の相手の AS 番号"
+
+[[variant]]
+name = "bgp-notification"
+when = { facility = "BGP", mnemonic = "NOTIFICATION" }
+pattern = { field = "message", regex = 'neighbor (?P<neighbor>[0-9A-Fa-f:.]+) \(AS (?P<peer_as>\d+)\)' }
+action = { value = "bgp_notification" }
+severity = { field = "level", map = { "0" = "alert", "1" = "alert", "2" = "alert", "3" = "warn", "4" = "warn", "5" = "notice" }, default = "info" }
+src_ip = "neighbor"
+attrs = ["facility", "mnemonic", "level", "process", "peer_as", "message"]
+
+# そのほかのすべてのメッセージ。action は名前を小文字にしたもの (updown など)
+[[variant]]
+name = "other"
+action = { field = "mnemonic" }
+severity = { field = "level", map = { "0" = "alert", "1" = "alert", "2" = "alert", "3" = "warn", "4" = "warn", "5" = "notice" }, default = "info" }
+attrs = ["facility", "mnemonic", "level", "process", "message"]

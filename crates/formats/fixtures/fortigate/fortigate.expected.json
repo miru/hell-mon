@@ -1,0 +1,138 @@
+[
+  {
+    "events": [
+      {
+        "action": "allow",
+        "attrs": {
+          "app": "HTTPS.BROWSER",
+          "dstcountry": "United States",
+          "dstintf": "port11",
+          "duration": 2,
+          "level": "notice",
+          "logid": "0000000013",
+          "policyid": 1,
+          "rcvdbyte": 39898,
+          "sentbyte": 1850,
+          "service": "HTTPS",
+          "srccountry": "Reserved",
+          "srcintf": "port12",
+          "status": "close",
+          "subtype": "forward",
+          "type": "traffic",
+          "vd": "root"
+        },
+        "dst_ip": "198.51.100.20",
+        "dst_port": 443,
+        "kind": "fortigate",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.10",
+        "src_port": 40162,
+        "ts": "2026-12-03T20:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "dstintf": "lan",
+          "duration": 0,
+          "level": "warning",
+          "logid": "0000000013",
+          "msg": "Denied by forward policy check",
+          "policyid": 0,
+          "rcvdbyte": 0,
+          "sentbyte": 0,
+          "service": "RDP",
+          "srccountry": "Japan",
+          "srcintf": "wan1",
+          "status": "deny",
+          "subtype": "forward",
+          "type": "traffic",
+          "vd": "root"
+        },
+        "dst_ip": "198.51.100.20",
+        "dst_port": 3389,
+        "host": "fgt-edge",
+        "kind": "fortigate",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.5",
+        "src_port": 51234,
+        "ts": "2026-12-03T20:00:01.123456789Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "level": "notice",
+          "logid": "0001000014",
+          "policyid": 0,
+          "service": "udp/5353",
+          "status": "deny",
+          "subtype": "local",
+          "type": "traffic",
+          "vd": "root"
+        },
+        "dst_ip": "ff02::fb",
+        "dst_port": 5353,
+        "kind": "fortigate",
+        "proto": "udp",
+        "severity": "info",
+        "src_ip": "2001:db8::5",
+        "src_port": 5353,
+        "ts": "2026-12-03T20:00:02Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "dropped",
+        "attrs": {
+          "level": "alert",
+          "logid": "0419016384",
+          "msg": "example signature",
+          "subtype": "ips",
+          "type": "utm",
+          "vd": "root"
+        },
+        "dst_ip": "198.51.100.20",
+        "dst_port": 80,
+        "kind": "fortigate",
+        "proto": "tcp",
+        "severity": "alert",
+        "src_ip": "203.0.113.9",
+        "src_port": 40000,
+        "ts": "2026-12-03T20:00:03Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "login",
+        "attrs": {
+          "level": "information",
+          "logid": "0100032001",
+          "msg": "Administrator admin logged in successfully from https(192.0.2.10)",
+          "subtype": "system",
+          "type": "event",
+          "user": "admin",
+          "vd": "root"
+        },
+        "kind": "fortigate",
+        "severity": "info",
+        "ts": "2026-12-03T20:00:04Z"
+      }
+    ]
+  },
+  {
+    "error": "fortigate: 項目が 1 つも無い"
+  }
+]

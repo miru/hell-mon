@@ -4,6 +4,7 @@
 //! - [`event`] — すべてのリーダーが出す正規化イベント [`LogEvent`]
 //! - [`parser`] — 本文を解析するプラグインの [`Parser`] trait と、その集まり [`ParserSet`]
 //! - [`redact`] — パスワード、トークン、API キーらしい部分のマスク
+//!   (定義ファイルで書く形式は `hell-mon-formats` crate)
 //! - [`testing`] — `fixtures/*.log` と期待値 JSON を突き合わせる共通テスト
 
 pub mod envelope;

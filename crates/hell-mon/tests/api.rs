@@ -184,7 +184,17 @@ async fn ip_profile_and_sources() {
         .iter()
         .map(|p| p["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["firewall", "sshd", "sudo", "nginx_access"]);
+    assert_eq!(
+        ids,
+        [
+            "firewall",
+            "sshd",
+            "sudo",
+            "nginx_access",
+            "fortigate",
+            "arista-eos"
+        ]
+    );
     assert_eq!(sources["pipelines"][0]["pipeline"], "helium");
     assert_eq!(sources["pipelines"][0]["files"], 4);
     assert_eq!(sources["geoip"]["kind"], "table");

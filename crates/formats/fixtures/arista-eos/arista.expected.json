@@ -1,0 +1,77 @@
+[
+  {
+    "events": [
+      {
+        "action": "bgp_notification",
+        "attrs": {
+          "facility": "BGP",
+          "level": 3,
+          "message": "received from neighbor 192.0.2.97 (AS 64500) 6/1 (Cease/maximum number of prefixes reached) 0 bytes",
+          "mnemonic": "NOTIFICATION",
+          "peer_as": 64500,
+          "process": "Rib"
+        },
+        "kind": "arista-eos",
+        "severity": "warn",
+        "src_ip": "192.0.2.97",
+        "ts": "2026-12-03T20:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "bgp_notification",
+        "attrs": {
+          "facility": "BGP",
+          "level": 3,
+          "message": "received from neighbor 2001:db8::97 (AS 64501) 6/1 (Cease/maximum number of prefixes reached) 0 bytes",
+          "mnemonic": "NOTIFICATION",
+          "peer_as": 64501,
+          "process": "Rib"
+        },
+        "kind": "arista-eos",
+        "severity": "warn",
+        "src_ip": "2001:db8::97",
+        "ts": "2026-12-03T20:00:01Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "updown",
+        "attrs": {
+          "facility": "LINEPROTO",
+          "level": 5,
+          "message": "Line protocol on Interface Ethernet1, changed state to down",
+          "mnemonic": "UPDOWN",
+          "process": "Ebra"
+        },
+        "kind": "arista-eos",
+        "severity": "notice",
+        "ts": "2026-12-03T20:00:02Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "example",
+        "attrs": {
+          "facility": "FRU",
+          "level": 2,
+          "message": "example critical message",
+          "mnemonic": "EXAMPLE",
+          "process": "Fru"
+        },
+        "kind": "arista-eos",
+        "severity": "alert",
+        "ts": "2026-12-03T20:00:03Z"
+      }
+    ]
+  },
+  {
+    "events": []
+  }
+]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/hell-mon", "readers/firewall", "readers/auth", "readers/nginx"]
+members = ["crates/core", "crates/formats", "crates/hell-mon", "readers/firewall", "readers/auth", "readers/nginx"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 hell-mon-core = { path = "crates/core" }
+hell-mon-formats = { path = "crates/formats" }
 hell-mon-reader-firewall = { path = "readers/firewall" }
 hell-mon-reader-auth = { path = "readers/auth" }
 hell-mon-reader-nginx = { path = "readers/nginx" }

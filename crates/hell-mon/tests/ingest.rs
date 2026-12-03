@@ -37,6 +37,7 @@ async fn ingests_resumes_and_rolls_up() {
         name: "helium".into(),
         host: Some("helium".into()),
         root: root.clone(),
+        format: None,
     };
     let parsers = hell_mon::builtin_parsers();
     let store = SqliteStore::open(&dir.path().join("db/hell-mon.db"))
@@ -160,6 +161,7 @@ async fn missing_root_is_an_error() {
         name: "helium".into(),
         host: None,
         root: dir.path().join("nope"),
+        format: None,
     };
     let store = SqliteStore::open(&dir.path().join("a.db")).await.unwrap();
     assert!(run_once(&pipeline, &hell_mon::builtin_parsers(), &store)
@@ -176,6 +178,7 @@ async fn masks_secrets_and_leaves_log_files_untouched() {
         name: "helium".into(),
         host: Some("helium".into()),
         root: root.clone(),
+        format: None,
     };
     let store = SqliteStore::open(&dir.path().join("hell-mon.db"))
         .await
@@ -277,4 +280,100 @@ async fn masks_secrets_and_leaves_log_files_untouched() {
         assert_eq!(&fs::read(p).unwrap(), bytes);
         assert_eq!(&fs::metadata(p).unwrap().modified().unwrap(), modified);
     }
+}
+
+/// 形式を決めたパイプラインは、ファイル名に関わらず定義ファイルの形式で読む。
+/// 秘密のマスクは、定義ファイルの形式にも同じように効く。
+#[tokio::test]
+async fn format_pipeline_reads_every_file_with_the_definition() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("fortigate");
+    let config = hell_mon::config::Config::parse(&format!(
+        "database = \"{db}\"\n[[pipeline]]\nname = \"fg\"\nhost = \"fgt-edge\"\nroot = \"{root}\"\nformat = \"fortigate\"\n",
+        db = dir.path().join("a.db").display(),
+        root = root.display(),
+    ))
+    .unwrap();
+    let parsers = hell_mon::parsers(&config).unwrap();
+    let pipeline = &config.pipelines[0];
+    let store = SqliteStore::open(&config.database).await.unwrap();
+
+    let password = "hunter2-very-secret";
+    append(
+        &root,
+        "2026/12/04/anything.log",
+        &format!(
+            "2026-12-04T05:00:01+09:00 local7.warning date=2026-12-04 time=05:00:01 type=\"traffic\" subtype=\"forward\" eventtime=1796328001 srcip=203.0.113.5 srcport=51234 dstip=198.51.100.20 dstport=3389 proto=6 action=\"deny\" policyid=0\n\
+             2026-12-04T05:00:02+09:00 local7.info date=2026-12-04 time=05:00:02 type=\"event\" subtype=\"system\" level=\"warning\" action=\"login\" msg=\"login failed password={password}\"\n\
+             2026-12-04T05:00:03+09:00 local7.info nothing to read\n"
+        ),
+    );
+    let stats = run_once(pipeline, &parsers, &store).await.unwrap();
+    assert_eq!(
+        stats,
+        Stats {
+            lines: 3,
+            events: 2,
+            skipped: 0,
+            failures: 1
+        }
+    );
+    let row: (String, String, String, i64) =
+        sqlx::query_as("SELECT kind, action, src_ip, dst_port FROM events WHERE action = 'drop'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        row,
+        (
+            "fortigate".into(),
+            "drop".into(),
+            "203.0.113.5".into(),
+            3389
+        )
+    );
+    let dump: Vec<(String, String)> = sqlx::query_as("SELECT raw, attrs FROM events")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    assert!(dump
+        .iter()
+        .all(|(raw, attrs)| !raw.contains(password) && !attrs.contains(password)));
+
+    // 無い形式を書いた設定は、読み始める前に断る
+    let bad = hell_mon::config::Config::parse(&format!(
+        "database = \"a.db\"\n[[pipeline]]\nname = \"x\"\nroot = \"{}\"\nformat = \"nope\"\n",
+        root.display()
+    ))
+    .unwrap();
+    assert!(hell_mon::parsers(&bad).is_err());
+}
+
+/// `[formats] dir` の定義は、同じ id の組み込みの定義より先に使う。
+#[test]
+fn user_definitions_override_builtin_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("fortigate.toml"),
+        "id = \"fortigate\"\nversion = \"mine\"\n[extract]\nmethod = \"kv\"\n[[variant]]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("myapp.toml"),
+        "id = \"myapp\"\nprograms = [\"myapp\"]\n[extract]\nmethod = \"json\"\n[[variant]]\n",
+    )
+    .unwrap();
+    let config = hell_mon::config::Config::parse(&format!(
+        "database = \"a.db\"\n[formats]\ndir = \"{}\"\n[[pipeline]]\nname = \"x\"\nroot = \"/tmp\"\n",
+        dir.path().display()
+    ))
+    .unwrap();
+    let parsers = hell_mon::parsers(&config).unwrap();
+    let versions: Vec<_> = parsers
+        .iter()
+        .filter(|p| p.id() == "fortigate")
+        .map(|p| p.version())
+        .collect();
+    assert_eq!(versions, ["mine"]);
+    assert!(parsers.handles_program("myapp"));
 }

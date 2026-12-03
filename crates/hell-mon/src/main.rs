@@ -59,8 +59,33 @@ enum Command {
         #[command(subcommand)]
         action: TokenAction,
     },
-    /// 組み込みのパーサーと、それぞれが出す項目を表示する
-    Parsers,
+    /// パーサー (定義ファイルの形式も含む) と、それぞれが出す項目を表示する
+    Parsers {
+        /// 設定ファイル。[formats] dir の定義も表示する。書かなければ ./config.toml、
+        /// 無ければ既定の置き場所のもの。それも無ければ組み込みのものだけ
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+    },
+    /// ログの形式の定義ファイルを確かめる
+    Formats {
+        #[command(subcommand)]
+        action: FormatsAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum FormatsAction {
+    /// 定義ファイルでサンプルのログを読んでみて、1 行ごとの結果を表示する (保存はしない)
+    Check {
+        /// 定義ファイル (.toml)
+        definition: PathBuf,
+        /// サンプルのログ。hell-mon が読む形 (時刻 facility.severity 本文) でも、機器が出した
+        /// ままの行でもよい
+        log: PathBuf,
+        /// 結果を表示する行数の上限 (集計はすべての行でする)
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
 }
 
 #[derive(Subcommand)]
@@ -93,9 +118,19 @@ async fn main() -> Result<()> {
         .init();
 
     match Cli::parse().command {
-        Command::Parsers => {
-            for p in hell_mon::builtin_parsers().iter() {
-                println!("{} (v{}): {}", p.id(), p.version(), p.programs().join(", "));
+        Command::Parsers { config } => {
+            let path = Config::locate(config.clone());
+            let parsers = if config.is_some() || path.exists() {
+                hell_mon::parsers(&Config::load(&path)?)?
+            } else {
+                hell_mon::builtin_parsers()
+            };
+            for p in parsers.iter() {
+                let programs = match p.programs() {
+                    [] => "パイプラインの format で選ぶ".to_owned(),
+                    programs => programs.join(", "),
+                };
+                println!("{} (v{}): {}", p.id(), p.version(), programs);
                 for f in p.fields() {
                     println!(
                         "  {:<16} {:<7} {}",
@@ -106,8 +141,17 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Command::Formats {
+            action:
+                FormatsAction::Check {
+                    definition,
+                    log,
+                    limit,
+                },
+        } => check_format(&definition, &log, limit)?,
         Command::Serve { config, listen } => {
             let config = Config::load(&Config::locate(config))?;
+            let parsers = hell_mon::parsers(&config)?;
             let listen = listen.unwrap_or(config.server.listen);
             let tokens = TokenFile::load(&config.token_file())?;
             if tokens.entries.is_empty() {
@@ -141,7 +185,7 @@ async fn main() -> Result<()> {
             let state = hell_mon::web::AppState {
                 queries,
                 reputation,
-                parsers: Arc::new(hell_mon::builtin_parsers()),
+                parsers: Arc::new(parsers),
                 allowed_hosts: Arc::new(config.server.allowed_hosts),
                 auth: Arc::new(Auth::new(&tokens)),
                 geo,
@@ -152,12 +196,13 @@ async fn main() -> Result<()> {
         Command::Mcp { config } => {
             // 標準出力は MCP のやり取りに使うので、ログは標準エラーにだけ出す (上で設定済み)
             let config = Config::load(&Config::locate(config))?;
+            let parsers = hell_mon::parsers(&config)?;
             let store = SqliteStore::open(&config.database).await?;
             // 国と都市を答えるために、画面と同じ GeoIP のデータベースを読む
             let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, None));
             let server = hell_mon::mcp::HellMonMcp::new(
                 hell_mon::query::Queries::new(store.pool().clone()).with_geo(geo),
-                Arc::new(hell_mon::builtin_parsers()),
+                Arc::new(parsers),
             )
             .with_reputation(Arc::new(hell_mon::reputation::Reputation::new(
                 store.pool().clone(),
@@ -205,7 +250,7 @@ async fn main() -> Result<()> {
         } => {
             let config = Config::load(&Config::locate(config))?;
             let store = SqliteStore::open(&config.database).await?;
-            let parsers = hell_mon::builtin_parsers();
+            let parsers = hell_mon::parsers(&config)?;
             loop {
                 for pipeline in &config.pipelines {
                     match run_once(pipeline, &parsers, &store).await {
@@ -239,4 +284,64 @@ fn report(pipeline: &str, stats: Stats) {
             "取り込んだ"
         );
     }
+}
+
+/// 定義ファイルでサンプルのログを読み、1 行ごとの結果と集計を表示する
+fn check_format(definition: &std::path::Path, log: &std::path::Path, limit: usize) -> Result<()> {
+    use hell_mon_core::{redact, Outcome, Parser as _, ParserSet, Record};
+
+    let parser = hell_mon_formats::load_file(definition)?;
+    let id = parser.id();
+    let set = ParserSet::new().with(parser);
+    let text = std::fs::read_to_string(log)
+        .map_err(|e| anyhow::anyhow!("{} を読めない: {e}", log.display()))?;
+
+    let (mut events, mut skipped, mut failed) = (0usize, 0usize, 0usize);
+    for (i, line) in text.lines().enumerate() {
+        // 取り込みと同じく、秘密らしい部分を隠してから読む
+        let line = redact(line);
+        // 機器が出したままの行なら、外枠を仮に付ける
+        let wrapped;
+        let line = if Record::parse(&line, "check", None).is_ok() {
+            line.as_ref()
+        } else {
+            wrapped = format!("1970-01-01T00:00:00Z user.info {line}");
+            &wrapped
+        };
+        let rec = Record::parse(line, "check", None)
+            .map_err(|e| anyhow::anyhow!("{} 行目: {e}", i + 1))?
+            .with_format(Some(id));
+        let shown = match set.process(&rec) {
+            Outcome::Events(evs) if evs.is_empty() => {
+                skipped += 1;
+                "記録しない".to_owned()
+            }
+            Outcome::Events(evs) => {
+                events += evs.len();
+                let mut v = serde_json::to_value(&evs[0])?;
+                if let Some(obj) = v.as_object_mut() {
+                    obj.remove("raw");
+                    obj.remove("source");
+                    obj.retain(|_, v| !v.is_null());
+                }
+                v.to_string()
+            }
+            Outcome::Unmatched => {
+                skipped += 1;
+                "扱わない".to_owned()
+            }
+            Outcome::Error { error, .. } => {
+                failed += 1;
+                format!("読めない: {error}")
+            }
+        };
+        if i < limit {
+            println!("{:>5}: {shown}", i + 1);
+        }
+    }
+    println!("{id}: イベント {events} 件、記録しない行 {skipped}、読めない行 {failed}");
+    if failed > 0 {
+        bail!("読めない行がある");
+    }
+    Ok(())
 }

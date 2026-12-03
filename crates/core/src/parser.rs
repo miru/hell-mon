@@ -18,6 +18,8 @@ pub struct Record<'a> {
     pub source: &'a str,
     /// 発生ホスト (設定で与える。行の外枠にホスト名は無い)
     pub host: Option<&'a str>,
+    /// パイプラインが形式を決めているとき、そのパーサーの id。プログラム名では選ばない
+    pub format: Option<&'a str>,
 }
 
 impl<'a> Record<'a> {
@@ -32,7 +34,19 @@ impl<'a> Record<'a> {
             env: Envelope::parse(raw)?,
             source,
             host,
+            format: None,
         })
+    }
+
+    /// パイプラインが決めた形式 (パーサーの id) を付ける
+    pub fn with_format(mut self, format: Option<&'a str>) -> Self {
+        self.format = format;
+        self
+    }
+
+    /// `時刻 facility.severity ` のあとの全部 (タグと本文)。タグの無い機器の行はここから読む
+    pub fn body(&self) -> &'a str {
+        self.raw.splitn(3, ' ').nth(2).unwrap_or("")
     }
 }
 
@@ -109,6 +123,16 @@ impl ParserSet {
         self
     }
 
+    pub fn with_boxed(mut self, parser: Box<dyn Parser>) -> Self {
+        self.parsers.push(parser);
+        self
+    }
+
+    /// この id のパーサーがあるか
+    pub fn has(&self, id: &str) -> bool {
+        self.iter().any(|p| p.id() == id)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &dyn Parser> {
         self.parsers.iter().map(Box::as_ref)
     }
@@ -119,7 +143,12 @@ impl ParserSet {
     }
 
     pub fn process(&self, rec: &Record<'_>) -> Outcome {
-        match self.iter().find(|p| p.matches(rec)) {
+        let parser = match rec.format {
+            // パイプラインが形式を決めていれば、その id のパーサーだけを使う
+            Some(id) => self.iter().find(|p| p.id() == id),
+            None => self.iter().find(|p| p.matches(rec)),
+        };
+        match parser {
             None => Outcome::Unmatched,
             Some(p) => match p.parse(rec) {
                 // rsyslog がまとめた行は、まとめられた回数だけ同じイベントにする

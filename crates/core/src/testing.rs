@@ -16,6 +16,11 @@ pub const FIXTURE_HOST: &str = "helium";
 
 /// `dir` の下のすべての `*.log` を確かめる。食い違いがあれば panic する。
 pub fn check_fixtures(parsers: &ParserSet, dir: impl AsRef<Path>) {
+    check_fixtures_as(parsers, dir, None)
+}
+
+/// [`check_fixtures`] と同じ。`format` があれば、パイプラインがその形式を決めているものとして読む。
+pub fn check_fixtures_as(parsers: &ParserSet, dir: impl AsRef<Path>, format: Option<&str>) {
     let dir = dir.as_ref();
     let mut logs: Vec<_> = fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
@@ -27,7 +32,11 @@ pub fn check_fixtures(parsers: &ParserSet, dir: impl AsRef<Path>) {
 
     for log in logs {
         let text = fs::read_to_string(&log).unwrap();
-        let actual = Value::Array(text.lines().map(|l| line_result(parsers, l)).collect());
+        let actual = Value::Array(
+            text.lines()
+                .map(|l| line_result(parsers, l, format))
+                .collect(),
+        );
         let expected_path = log.with_extension("expected.json");
 
         if std::env::var_os("UPDATE_FIXTURES").is_some() {
@@ -55,9 +64,9 @@ pub fn check_fixtures(parsers: &ParserSet, dir: impl AsRef<Path>) {
     }
 }
 
-fn line_result(parsers: &ParserSet, line: &str) -> Value {
+fn line_result(parsers: &ParserSet, line: &str, format: Option<&str>) -> Value {
     let rec = match Record::parse(line, FIXTURE_SOURCE, Some(FIXTURE_HOST)) {
-        Ok(rec) => rec,
+        Ok(rec) => rec.with_format(format),
         Err(e) => return json!({ "error": format!("envelope: {e}") }),
     };
     match parsers.process(&rec) {
@@ -67,13 +76,19 @@ fn line_result(parsers: &ParserSet, line: &str) -> Value {
             let events: Vec<Value> = events
                 .iter()
                 .map(|ev| {
-                    assert_eq!(ev.raw, rec.raw, "raw は生の行のままにする");
+                    // 定義ファイルで秘密と宣言した項目だけは、生の行でも隠してある
+                    assert!(
+                        ev.raw == rec.raw || ev.raw.contains(crate::MASK),
+                        "raw は生の行のままにする"
+                    );
                     let mut v = serde_json::to_value(ev).unwrap();
                     let obj = v.as_object_mut().unwrap();
                     // 行ごとに同じ値になる項目は期待値から省く
                     obj.remove("raw");
                     obj.remove("source");
-                    obj.remove("host");
+                    if ev.host.as_deref() == Some(FIXTURE_HOST) {
+                        obj.remove("host");
+                    }
                     obj.retain(|_, v| !v.is_null());
                     v
                 })
