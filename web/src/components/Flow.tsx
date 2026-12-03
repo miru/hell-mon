@@ -3,9 +3,12 @@ import type { AggregateResult } from "../api";
 import { actionLabel, cssColor, esc, fmt } from "../labels";
 import { countryLabel, flag, usePlaces } from "../geo";
 import { href, navigate, useLoc } from "../nav";
+import { LEVEL_LABEL, useReputations, type Level } from "../reputation";
 import { Chart, tooltipBase, useInk } from "./Chart";
 
 const KEEP = 8;
+/** 図の中の評判の印。色に加えて形でも見分けられるようにする */
+const REP_SIGN: Record<Level, string> = { red: "◆", yellow: "▲", green: "●" };
 
 /** 上位だけ名前を残し、残りは「ほか」にまとめる */
 function fold(totals: Map<string, number>): Set<string> {
@@ -26,7 +29,25 @@ export function Flow({ data }: { data: AggregateResult }) {
   // 場所が引けたら描き直す (places は同じ Map のまま中身が増える)
   const placesKey = data.rows.reduce((n, r) => n + (places.has(String(r.keys[0])) ? 1 : 0), 0);
 
+  // 評判は、名前を残す上位の送信元だけ聞く
+  const topIps = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const row of data.rows) {
+      const ip = String(row.keys[0] ?? "");
+      totals.set(ip, (totals.get(ip) ?? 0) + row.value);
+    }
+    return [...fold(totals)].filter(Boolean).sort();
+  }, [data]);
+  const reputationOf = useReputations(topIps);
+  // 評判が聞けたら描き直す
+  const repKey = topIps.map((ip) => `${ip}=${reputationOf(ip)?.level ?? ""}`).join(",");
+
   const option = useMemo(() => {
+    const levels = new Map<string, Level>();
+    for (const pair of repKey.split(",")) {
+      const [ip, level] = pair.split("=");
+      if (ip && level) levels.set(ip, level as Level);
+    }
     const ipTotals = new Map<string, number>();
     const portTotals = new Map<string, number>();
     for (const row of data.rows) {
@@ -38,11 +59,11 @@ export function Flow({ data }: { data: AggregateResult }) {
     const ips = fold(ipTotals);
     const ports = fold(portTotals);
     const links = new Map<string, number>();
-    const nodes = new Map<string, { name: string; label: string; depth: number; field?: string; raw?: string; note?: string }>();
-    const node = (depth: number, field: string, raw: string, kept: boolean, label: string, note?: string) => {
+    const nodes = new Map<string, { name: string; label: string; depth: number; field?: string; raw?: string; note?: string; level?: Level }>();
+    const node = (depth: number, field: string, raw: string, kept: boolean, label: string, note?: string, level?: Level) => {
       const name = kept ? `${depth}:${raw}` : `${depth}:*`;
       if (!nodes.has(name)) {
-        nodes.set(name, kept ? { name, label, depth, field, raw, note } : { name, label: "ほか", depth });
+        nodes.set(name, kept ? { name, label, depth, field, raw, note, level } : { name, label: "ほか", depth });
       }
       return name;
     };
@@ -51,7 +72,17 @@ export function Flow({ data }: { data: AggregateResult }) {
       const port = String(row.keys[1] ?? "");
       const action = String(row.keys[2] ?? "");
       const country = flag(places.get(ip)?.country_code ?? null);
-      const a = node(0, "src_ip", ip, ips.has(ip), country ? `${country} ${ip}` : ip, countryLabel(places.get(ip)));
+      const level = levels.get(ip);
+      const repNote = level ? `VirusTotal: ${LEVEL_LABEL[level]}` : "";
+      const a = node(
+        0,
+        "src_ip",
+        ip,
+        ips.has(ip),
+        country ? `${country} ${ip}` : ip,
+        [countryLabel(places.get(ip)), repNote].filter(Boolean).join("\n"),
+        level,
+      );
       const b = node(1, "dst_port", port, ports.has(port) && port !== "", port === "" ? "（なし）" : `ポート ${port}`);
       const c = node(2, "action", action, true, actionLabel(action || null));
       for (const key of [`${a}\t${b}`, `${b}\t${c}`]) links.set(key, (links.get(key) ?? 0) + row.value);
@@ -66,7 +97,7 @@ export function Flow({ data }: { data: AggregateResult }) {
             const t = nodes.get(p.data.target ?? "")?.label ?? "";
             return `${esc(s)} から ${esc(t)}<br><b>${fmt(p.value)}</b> 件`;
           }
-          const note = p.data.note ? `<br>${esc(p.data.note)}` : "";
+          const note = p.data.note ? `<br>${esc(p.data.note).replace(/\n/g, "<br>")}` : "";
           return `${esc(p.data.raw && p.data.field === "src_ip" ? p.data.raw : (p.data.label ?? ""))}${note}<br><b>${fmt(p.value)}</b> 件`;
         },
       },
@@ -93,13 +124,20 @@ export function Flow({ data }: { data: AggregateResult }) {
             color: ink.text,
             fontSize: 12,
             fontFamily: "inherit",
-            formatter: (p: { data: { label: string } }) => p.data.label,
+            // 評判のある送信元は、名前の後ろに赤・黄・緑の印を付ける
+            formatter: (p: { data: { label: string; level?: Level } }) =>
+              p.data.level ? `${p.data.label} {${p.data.level}|${REP_SIGN[p.data.level]}}` : p.data.label,
+            rich: {
+              red: { color: cssColor("--rep-red-lo"), fontSize: 12, fontWeight: 700 },
+              yellow: { color: cssColor("--rep-yellow-lo"), fontSize: 12, fontWeight: 700 },
+              green: { color: cssColor("--rep-green-lo"), fontSize: 12, fontWeight: 700 },
+            },
           },
           lineStyle: { color: ink.muted, opacity: 0.22, curveness: 0.5 },
         },
       ],
     };
-  }, [data, ink, places, placesKey]);
+  }, [data, ink, places, placesKey, repKey]);
 
   const on = useMemo(
     () => ({

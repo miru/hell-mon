@@ -3,6 +3,8 @@ import { get, type Batch, type EventPage, type LogEvent } from "../api";
 import { actionLabel, cssColor, fmt, fmtDateTime, kindColor, kindLabel, KINDS, kindVar } from "../labels";
 import { reducedMotion, useBatches, useLive } from "../live";
 import { countryLabel, usePlaces } from "../geo";
+import { reputationLabel, useReputations } from "../reputation";
+import { RepIcon } from "./Rep";
 import { href, navigate } from "../nav";
 import { Dot } from "./ui";
 
@@ -32,6 +34,7 @@ export function LiveLane() {
   const [hover, setHover] = useState<Hover | null>(null);
   const hoverIp = hover?.event.src_ip ?? null;
   const hoverCountry = countryLabel(usePlaces([hoverIp]).get(hoverIp ?? ""));
+  const hoverRep = useReputations([hoverIp])(hoverIp);
   const [count, setCount] = useState(0);
   const lanesRef = useRef(lanes);
   lanesRef.current = lanes;
@@ -230,6 +233,12 @@ export function LiveLane() {
               {hover.event.dst_port !== null ? ` からポート ${hover.event.dst_port}` : ""}
             </span>
             {hoverCountry && <span>{hoverCountry}</span>}
+            {hoverRep && hoverRep.level && (
+              <span className="rep-line">
+                <RepIcon level={hoverRep.level} size={14} />
+                VirusTotal: {reputationLabel(hoverRep)}
+              </span>
+            )}
             <span className="muted">{fmtDateTime(hover.event.ts)}</span>
           </div>
         )}

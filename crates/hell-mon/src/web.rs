@@ -36,6 +36,7 @@ use crate::query::{
     attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, Invalid,
     IpProfile, Metric, ParseErrorRow, PipelineStatus, Queries, Summary, TimeRange,
 };
+use crate::reputation::{IpReputation, Reputation};
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../web/dist"]
@@ -51,6 +52,8 @@ pub struct AppState {
     pub auth: Arc<Auth>,
     /// 送信元アドレスから国と都市を引く。データベースが無ければ何も引けない
     pub geo: Arc<Geo>,
+    /// 送信元アドレスの評判 (VirusTotal)。API キーが無ければリンクだけを返す
+    pub reputation: Arc<Reputation>,
     /// MCP の 1 つのツールの結果の長さの上限 (文字数)
     pub mcp_max_output_chars: usize,
 }
@@ -60,7 +63,8 @@ pub struct AppState {
 #[openapi(
     info(title = "hell-mon API", description = "placeholder"),
     paths(
-        summary, aggregate, geo_map, geo_lookup, events, event, ip_profile, sources, stream,
+        summary, aggregate, geo_map, geo_lookup, reputations, events, event, ip_profile,
+        ip_reputation, sources, stream,
         session, login, logout
     ),
     components(schemas(ErrorBody)),
@@ -68,6 +72,7 @@ pub struct AppState {
     tags(
         (name = "集計", description = "件数の要約と、切り口ごとの集計"),
         (name = "地図", description = "送信元アドレスの国と都市 (GeoIP)"),
+        (name = "評判", description = "送信元アドレスの評判 (VirusTotal)。赤・黄・緑の 3 段"),
         (name = "イベント", description = "1 件ずつのイベント"),
         (name = "状態", description = "リーダーと取り込みの状態"),
         (name = "認証", description = "画面のログイン。スクリプトは Authorization ヘッダーを使う")
@@ -113,6 +118,8 @@ pub fn router(state: AppState) -> Router {
         .route("/aggregate", get(aggregate))
         .route("/geo/map", get(geo_map))
         .route("/geo/lookup", get(geo_lookup))
+        .route("/reputation", get(reputations))
+        .route("/entities/ip/{ip}/reputation", get(ip_reputation))
         .route("/events", get(events))
         .route("/events/{id}", get(event))
         .route("/entities/ip/{ip}", get(ip_profile))
@@ -129,6 +136,7 @@ pub fn router(state: AppState) -> Router {
             "/mcp",
             mcp::http_service(
                 HellMonMcp::new(state.queries.clone(), state.parsers.clone())
+                    .with_reputation(state.reputation.clone())
                     .with_max_output_chars(state.mcp_max_output_chars),
             ),
         )
@@ -662,6 +670,86 @@ async fn geo_lookup(
         available: state.geo.info().is_some(),
         places: ips.iter().map(IpAddr::to_string).zip(places).collect(),
     }))
+}
+
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)]
+struct ReputationParams {
+    /// アドレスをカンマ区切りで。200 個まで
+    ips: String,
+}
+
+#[derive(Serialize, ToSchema)]
+struct Reputations {
+    /// VirusTotal の API キーがあり、評判を引けるか。false のときはリンクだけが入る
+    enabled: bool,
+    /// アドレスごとの評判。内側のアドレスなど、VirusTotal に聞かないものは null
+    #[schema(value_type = HashMap<String, IpReputation>)]
+    reputations: HashMap<String, Option<IpReputation>>,
+}
+
+/// アドレスの評判 (覚えているものだけ)
+///
+/// すでに引いて覚えている評判をまとめて返す。VirusTotal には問い合わせないので、
+/// まだ引いていないアドレスは `status` が `pending` になる。1 つのアドレスを引くには
+/// `/entities/ip/{ip}/reputation` を使う。
+#[utoipa::path(
+    get, path = "/api/v1/reputation", tag = "評判",
+    params(ReputationParams),
+    responses(
+        (status = 200, body = Reputations),
+        (status = 400, body = ErrorBody, description = "指定の誤り"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
+async fn reputations(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Reputations> {
+    let mut params = Params(params);
+    let ips = params
+        .take("ips")
+        .ok_or_else(|| ApiError::bad_request("ips にアドレスを書く"))?;
+    params.finish()?;
+    let ips: Vec<IpAddr> = ips
+        .split(',')
+        .map(|ip| ip.trim().parse())
+        .collect::<Result<_, _>>()
+        .map_err(|_| ApiError::bad_request("IP アドレスの形が違う"))?;
+    if ips.len() > 200 {
+        return Err(ApiError::bad_request("ips は 200 個まで"));
+    }
+    let found = state.reputation.cached_many(&ips).await?;
+    Ok(Json(Reputations {
+        enabled: state.reputation.enabled(),
+        reputations: ips.iter().map(IpAddr::to_string).zip(found).collect(),
+    }))
+}
+
+/// 1 つのアドレスの評判
+///
+/// 覚えていないか古ければ VirusTotal に問い合わせてから返す (外に送るのはアドレスだけ)。
+/// 回数の上限などで引けなければ、覚えている結果か `pending` を返す。内側のアドレスは null。
+#[utoipa::path(
+    get, path = "/api/v1/entities/ip/{ip}/reputation", tag = "評判",
+    params(("ip" = String, Path, description = "IPv4 か IPv6 のアドレス")),
+    responses(
+        (status = 200, body = Option<IpReputation>),
+        (status = 400, body = ErrorBody, description = "指定の誤り"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
+async fn ip_reputation(
+    State(state): State<AppState>,
+    Path(ip): Path<String>,
+) -> ApiResult<Option<IpReputation>> {
+    let ip: IpAddr = ip
+        .parse()
+        .map_err(|_| ApiError::bad_request("IP アドレスの形が違う"))?;
+    Ok(Json(state.reputation.get(ip).await?))
 }
 
 /// イベントの一覧

@@ -7,6 +7,9 @@ import { useApi, useScope, type Scope } from "../hooks";
 import { actionLabel, filterValue, fmt, fmtDateTime, kindLabel, kindVar } from "../labels";
 import { href } from "../nav";
 import { flag, placeName, type Place } from "../geo";
+import { RepChip } from "../components/Rep";
+import { remember, type IpReputation } from "../reputation";
+import { useEffect } from "react";
 
 function List({ scope, ip, field, kind, title }: { scope: Scope; ip: string; field: string; kind?: string; title: string }) {
   const q = useApi<AggregateResult>("/aggregate", { ...scope.range, src_ip: ip, kind, group_by: field, limit: 9 });
@@ -33,6 +36,12 @@ export function IpPage({ ip }: { ip: string }) {
   const series = useApi<AggregateResult>("/aggregate", { ...scope.range, src_ip: ip, group_by: "kind", bucket: "auto" });
   const geo = useApi<{ places: Record<string, Place | null> }>("/geo/lookup", { ips: ip });
   const place = geo.data?.places[ip] ?? null;
+  // 覚えていなければ、ここで VirusTotal に問い合わせる (一覧は覚えているものだけを出す)
+  const rep = useApi<IpReputation | null>(`/entities/ip/${encodeURIComponent(ip)}/reputation`, {});
+  const reputation = rep.data ?? null;
+  useEffect(() => {
+    if (rep.data !== undefined) remember(ip, rep.data);
+  }, [ip, rep.data]);
   const p = profile.data;
 
   return (
@@ -54,6 +63,17 @@ export function IpPage({ ip }: { ip: string }) {
                   <dt>場所 (アドレスからの推定)</dt>
                   <dd>
                     {flag(place.country_code)} {placeName(place)}
+                  </dd>
+                </div>
+              )}
+              {reputation && (
+                <div>
+                  <dt>評判 (VirusTotal)</dt>
+                  <dd className="rep-fact">
+                    <RepChip rep={reputation} />
+                    <a href={reputation.link} target="_blank" rel="noopener noreferrer">
+                      VirusTotal で見る ↗
+                    </a>
                   </dd>
                 </div>
               )}

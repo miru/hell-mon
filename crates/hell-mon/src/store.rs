@@ -40,7 +40,8 @@ pub trait EventStore {
 }
 
 /// スキーマの版ごとの変更。末尾に足していく (`PRAGMA user_version` で適用済みを覚える)
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE events (
     id        INTEGER PRIMARY KEY,
     ts        INTEGER NOT NULL,   -- ログ本来の時刻。UNIX 時刻のミリ秒 (UTC)
@@ -98,7 +99,20 @@ CREATE TABLE checkpoints (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (pipeline, file)
 ) WITHOUT ROWID;
-"#];
+"#,
+    r#"
+-- VirusTotal で引いた送信元アドレスの評判
+CREATE TABLE ip_reputation (
+    ip         TEXT PRIMARY KEY,
+    level      TEXT,               -- red / yellow / green。VirusTotal に記録が無ければ NULL
+    checked_at INTEGER NOT NULL    -- 問い合わせた時刻。UNIX 時刻のミリ秒
+) WITHOUT ROWID;
+
+-- VirusTotal に問い合わせた時刻 (UNIX 時刻のミリ秒)。回数の上限を守るために数える
+CREATE TABLE vt_requests (ts INTEGER NOT NULL);
+CREATE INDEX vt_requests_ts ON vt_requests (ts);
+"#,
+];
 
 /// 事前集計の表と、区間の長さ (秒)
 const ROLLUPS: &[(&str, i64)] = &[("rollup_1m", 60), ("rollup_1h", 3600), ("rollup_1d", 86400)];

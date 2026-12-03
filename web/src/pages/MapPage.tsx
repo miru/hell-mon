@@ -6,6 +6,7 @@ import { ATTACK_FILTER, countryName, flag, placeKey, placeName, portName, type G
 import { useApi, useScope, type Scope } from "../hooks";
 import { actionLabel, attackLabel, fmt, fmtSpan, fmtTime, kindLabel, kindVar } from "../labels";
 import { href, navigate } from "../nav";
+import { Rep } from "../components/Rep";
 
 /** 地図のデータ。期間と絞り込みは、ほかのページと同じものを使う */
 export function useGeoMap(scope: Scope) {
@@ -68,7 +69,10 @@ function PlaceDetail({ place, scope }: { place: MapPlace; scope: Scope }) {
           <ol className="map-list">
             {place.top_ips.map((t) => (
               <li key={t.ip}>
-                <A to={href(`/ip/${encodeURIComponent(t.ip)}`, range)}>{t.ip}</A>
+                <span>
+                  <Rep ip={t.ip} />
+                  <A to={href(`/ip/${encodeURIComponent(t.ip)}`, range)}>{t.ip}</A>
+                </span>
                 <b>{fmt(t.count)}</b>
               </li>
             ))}

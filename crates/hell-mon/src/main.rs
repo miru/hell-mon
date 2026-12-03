@@ -129,8 +129,18 @@ async fn main() -> Result<()> {
                 source: "config",
             });
             let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, home));
+            let queries = hell_mon::query::Queries::new(store.pool().clone()).with_geo(geo.clone());
+            let reputation = Arc::new(hell_mon::reputation::Reputation::new(
+                store.pool().clone(),
+                config.virustotal.settings(),
+            ));
+            if reputation.enabled() {
+                tracing::info!("VirusTotal で送信元の評判を引く");
+                tokio::spawn(reputation.clone().run_auto(queries.clone()));
+            }
             let state = hell_mon::web::AppState {
-                queries: hell_mon::query::Queries::new(store.pool().clone()).with_geo(geo.clone()),
+                queries,
+                reputation,
                 parsers: Arc::new(hell_mon::builtin_parsers()),
                 allowed_hosts: Arc::new(config.server.allowed_hosts),
                 auth: Arc::new(Auth::new(&tokens)),
@@ -149,6 +159,10 @@ async fn main() -> Result<()> {
                 hell_mon::query::Queries::new(store.pool().clone()).with_geo(geo),
                 Arc::new(hell_mon::builtin_parsers()),
             )
+            .with_reputation(Arc::new(hell_mon::reputation::Reputation::new(
+                store.pool().clone(),
+                config.virustotal.settings(),
+            )))
             .with_max_output_chars(config.mcp.max_output_chars);
             hell_mon::mcp::serve_stdio(server).await?;
         }

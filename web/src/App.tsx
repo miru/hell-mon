@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { checkSession, useAuth } from "./auth";
 import { FilterBar } from "./components/FilterBar";
 import { Login } from "./components/Login";
+import { RepDefs } from "./components/Rep";
 import { reconnect, touchNow, useBatches, useLive } from "./live";
 import { useLoc } from "./nav";
 import { EventsPage } from "./pages/EventsPage";
@@ -70,6 +71,7 @@ function Dashboard() {
 
   return (
     <MotionConfig reducedMotion="user">
+      <RepDefs />
       <FilterBar />
       {page}
     </MotionConfig>

@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
+use crate::reputation::{Secret, Settings, API_KEY_ENV};
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -19,6 +21,56 @@ pub struct Config {
     pub geoip: GeoIp,
     #[serde(default)]
     pub mcp: Mcp,
+    #[serde(default)]
+    pub virustotal: VirusTotal,
+}
+
+/// 送信元アドレスの評判を VirusTotal で引く。`api_key` が無ければ引かない (リンクだけ出す)
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct VirusTotal {
+    /// VirusTotal の API キー。環境変数 `HELL_MON_VIRUSTOTAL_API_KEY` があればそちらを使う。
+    /// 表示にもログにも出さない
+    pub api_key: Option<Secret>,
+    /// 引いた結果を覚えておく日数。過ぎたら引き直す。1 から 90
+    pub cache_days: i64,
+    /// 1 分に問い合わせる回数の上限。無料のキーは 4
+    pub requests_per_minute: i64,
+    /// 24 時間に問い合わせる回数の上限。無料のキーは 500
+    pub requests_per_day: i64,
+    /// この 24 時間で件数の多い送信元を、いくつまで自動で引くか。0 なら自動では引かない。200 まで
+    pub auto_top: i64,
+}
+
+impl Default for VirusTotal {
+    fn default() -> Self {
+        let d = Settings::default();
+        VirusTotal {
+            api_key: None,
+            cache_days: d.cache_days,
+            requests_per_minute: d.requests_per_minute,
+            requests_per_day: d.requests_per_day,
+            auto_top: d.auto_top,
+        }
+    }
+}
+
+impl VirusTotal {
+    /// 問い合わせの決まり。API キーは環境変数を先に見る
+    pub fn settings(&self) -> Settings {
+        let from_env = std::env::var(API_KEY_ENV)
+            .ok()
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty())
+            .map(Secret::new);
+        Settings {
+            api_key: from_env.or_else(|| self.api_key.clone()),
+            cache_days: self.cache_days,
+            requests_per_minute: self.requests_per_minute,
+            requests_per_day: self.requests_per_day,
+            auto_top: self.auto_top,
+        }
+    }
 }
 
 /// MCP サーバー (`hell-mon mcp` と `hell-mon serve` の `/mcp`)
@@ -143,6 +195,17 @@ impl Config {
         if !crate::mcp::MAX_OUTPUT_CHARS_RANGE.contains(&config.mcp.max_output_chars) {
             bail!("[mcp] max_output_chars は 10000 から 1000000");
         }
+        let vt = &config.virustotal;
+        if !(1..=90).contains(&vt.cache_days)
+            || vt.requests_per_minute < 1
+            || vt.requests_per_day < 1
+            || !(0..=200).contains(&vt.auto_top)
+        {
+            bail!(
+                "[virustotal] cache_days は 1 から 90、requests_per_minute と requests_per_day は \
+                 1 以上、auto_top は 0 から 200"
+            );
+        }
         for p in &mut config.pipelines {
             p.root = expand_home(&p.root);
         }
@@ -228,6 +291,16 @@ mod tests {
         let mcp = |n: u32| Config::parse(&format!("{base}[mcp]\nmax_output_chars = {n}\n"));
         assert_eq!(mcp(200_000).unwrap().mcp.max_output_chars, 200_000);
         assert!(mcp(500).is_err());
+        let vt = Config::parse(&format!(
+            "{base}[virustotal]\napi_key = 'vt-secret-key-123'\ncache_days = 3\n"
+        ))
+        .unwrap();
+        assert_eq!(vt.virustotal.cache_days, 3);
+        assert_eq!(vt.virustotal.requests_per_day, 500);
+        // 設定を丸ごと表示しても、API キーは出ない
+        assert!(!format!("{vt:?}").contains("vt-secret-key-123"));
+        assert!(Config::parse(base).unwrap().virustotal.api_key.is_none());
+        assert!(Config::parse(&format!("{base}[virustotal]\ncache_days = 0\n")).is_err());
         assert!(Config::parse(&format!(
             "{base}[geoip]\nhome = {{ lat = 135.0, lon = 0.0 }}\n"
         ))
