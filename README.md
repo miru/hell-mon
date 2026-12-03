@@ -168,13 +168,14 @@ AI（Claude など）が、画面や REST API と同じ集計を自分で問い�
 
 | ツール | 中身 |
 |---|---|
-| `get_summary` | 期間の全体像。件数の合計、送信元アドレスの数、種類と動きごとの件数（直前の同じ長さの期間の値つき）、上位の送信元と宛先ポート |
-| `aggregate` | 自由な集計。`group_by` で多い順の上位、`bucket` を付けると時系列。`metric` は `count` か `unique_src_ips` |
+| `get_summary` | 期間の全体像。件数の合計、送信元アドレスの数、種類と動きごとの件数（直前の同じ長さの期間の値つき）、上位の送信元と宛先ポート。直前の期間が保存してあるログより前にかかるときは、比較に使えないことを `hint` に書く |
+| `aggregate` | 自由な集計。`group_by` で多い順の上位、`bucket` を付けると時系列（`t` は区間の始まりを UTC の時刻で返す）。`metric` は `count` か `unique_src_ips`。`limit` で切って続きがあるときは、結果の `truncated` に書く |
 | `search_events` | 条件に当てはまるイベントを新しい順に 1 件ずつ。既定 50 件、最大 200 件。続きは `next_cursor` で読む。`include_raw=false` で生の行を省ける |
 | `lookup_ip` | 1 つの送信元の横顔。初めて見た時刻と最後に見た時刻、種類と動きごとの件数、触った宛先ポート、時間ごとの件数、新しいイベント 10 件 |
 | `list_sources` | ログの種類と項目、絞り込みに使える列、式の書き方、取り込みの進み具合。AI が最初に呼ぶ |
 
-- 期間は `range`（`24h`、`7d` など）か、`from` と `to`（RFC 3339 か UNIX 時刻の秒）。既定は `24h`
+- 期間は `range`（`24h`、`7d` など）か、`from` と `to`（RFC 3339 か UNIX 時刻の秒）。`to` を省くと今まで。既定は `24h`
+- 引数の型のゆれは受ける。秒数や UNIX 時刻、`limit` は数でも文字列でもよく、`group_by` は並びでも `"kind,action"` のような 1 つの文字列でもよい（AI はどちらの形でも渡してくる）
 - `filter` は REST API と同じ式（上の「絞り込みの式」）。同じ条件なら、画面、REST API、MCP は同じ数字を返す
 - リソース: `hellmon://sources`（`list_sources` と同じ中身）と `hellmon://filter-syntax`（式の書き方）
 - プロンプト: `daily_report`（期間の日報を書かせる。引数は `range`）と `investigate_ip`（1 つの送信元を調べさせる。引数は `ip`）
