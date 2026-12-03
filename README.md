@@ -2,13 +2,13 @@
 
 nftables などのログを集計して、Web の画面で見るためのアプリ。ログの読み込みはリーダー（パーサー）に分けてあり、新しい形式はリーダーを足すだけで対応できる。
 
-今あるのは **取り込み**、**画面（ダッシュボード）**、**攻撃元の地図**、**REST API**、**MCP サーバー**: Mac に届いた helium のログを読み、正規化して SQLite に保存し、ブラウザで要約から 1 件の生の行まで掘り下げて見られる。送信元の国と都市を GeoIP で引いて、世界地図にも出す。同じ集計を、トークンで認証する REST API からスクリプトでも、MCP サーバーから AI（Claude など）でも取れる（国別の集計も含む）。
+今あるのは **取り込み**、**画面（ダッシュボード）**、**攻撃元の地図**、**REST API**、**MCP サーバー**: Mac に届いた helium のログを読み、正規化して SQLite に保存し、ブラウザで要約から 1 件の生の行まで掘り下げて見られる。送信元の国と都市を GeoIP で引いて、世界地図にも出す。送信元アドレスの横には、国と、VirusTotal の評判（赤・黄・緑）が出る。同じ集計を、トークンで認証する REST API からスクリプトでも、MCP サーバーから AI（Claude など）でも取れる（国別の集計も含む）。
 
 ![概観の画面](docs/screenshots/overview.png)
 
 ## 全体像
 
-![helium の rsyslog が Mac の外付け SSD に書いたログを hell-mon ingest が読み取り専用で開き、リーダーで正規化して SQLite に保存する。hell-mon serve はそれを読んで画面、REST API、MCP (/mcp) に答え、hell-mon mcp は同じ Mac の AI と標準入出力でつながる。国と都市は GeoIP のデータベースから集計のときに引く](docs/images/overview.svg)
+![helium の rsyslog が Mac の外付け SSD に書いたログを hell-mon ingest が読み取り専用で開き、リーダーで正規化して SQLite に保存する。hell-mon serve はそれを読んで画面、REST API、MCP (/mcp) に答え、hell-mon mcp は同じ Mac の AI と標準入出力でつながる。国と都市は GeoIP のデータベースから集計のときに引く。送信元の評判は serve と mcp が VirusTotal に問い合わせ、結果を SQLite に覚える](docs/images/overview.svg)
 
 図の元は [docs/images/overview.svg](docs/images/overview.svg)（手書きの SVG。ダークモードの色も中に書いてある）。構成が変わったら合わせて直す。
 
@@ -20,13 +20,13 @@ nftables などのログを集計して、Web の画面で見るためのアプ�
 | `readers/firewall` | カーネルログの遮断（`[UFW BLOCK]`、`[nft scanblock\|geoblock in\|out]`、`[nft portscan ban\|net]`） |
 | `readers/auth` | SSH のログイン（`sshd-session`）と sudo |
 | `readers/nginx` | nginx のアクセスログ（combined 形式） |
-| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
+| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
 | `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd への登録）と、ログを送ってくるサーバーの側（rsyslog の転送）。下の「インストール」と「ログを送るサーバー」 |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
-| `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログで撮ってある |
+| `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログと例示用のアドレスで撮ってあり、評判のアイコンも作りものの値（VirusTotal は呼んでいない） |
 
 ログは helium-audit の rsyslog が Mac の `/Volumes/Data/helium-logs/YYYY/MM/DD/<プログラム名>.log` に書いている。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。hell-mon はこのフォルダを読むだけで、書き換えない。
 
@@ -50,6 +50,7 @@ ansible-playbook install.yml
 | したいこと | コマンド（`ansible` フォルダで） |
 |---|---|
 | ログのフォルダを変えて入れる | `ansible-playbook install.yml -e hellmon_log_root=/path/to/logs`（設定ファイルを新しく作るときだけ効く） |
+| ほかの端末からも開けるようにして入れる | `ansible-playbook install.yml -e '{"hellmon_listen": ["127.0.0.1:8317", "100.64.0.1:8317"]}'`（設定ファイルを新しく作るときだけ効く。すでにあるなら `config.toml` の `[server] listen` を書き換えて、下の行で起動し直す。「外から開くとき」を参照） |
 | 設定ファイルやトークンを変えたあと、起動し直す | `ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false` |
 | Claude Code への MCP の登録もする | `ansible-playbook install.yml -e hellmon_register_mcp=true` |
 | ログインしていなくても動かす（LaunchDaemon） | `ansible-playbook install.yml -e hellmon_launchd_scope=system -K` |
@@ -118,7 +119,7 @@ cd web && npm ci && npm run build && cd ..
 cargo build --release        # web/dist をバイナリに埋め込む
 ```
 
-`ingest --follow` と `serve` は別々のプロセスで動かす。`serve` はデータベースを読むだけで、何も書かない。
+`ingest --follow` と `serve` は別々のプロセスで動かす。`serve` はイベントと集計を読むだけで、データベースに書くのは VirusTotal で引いた評判の控えだけ（下の「送信元の評判」。API キーが無ければ何も書かない）。
 
 - どこまで読んだかはファイルごとに SQLite に覚えていて、次は続きから読む。イベント、集計、読んだ位置は 1 つのトランザクションで書くので、途中で止めても二重に入らない
 - リーダーが無いファイル（`audispd.log` など）は開かない。リーダーを足したあとで読ませれば、過去の分も先頭から取り込まれる
@@ -219,17 +220,37 @@ api_key = "…"          # 環境変数 HELL_MON_VIRUSTOTAL_API_KEY があれば
 
 ### 外から開くとき
 
-既定ではこのマシンの中（127.0.0.1）からだけ開ける。Tailscale などの閉じた経路で別の端末から開くなら、先にトークンを作り（下の「認証」）、`config.toml` に書く:
+既定ではこのマシンの中（127.0.0.1）からだけ開ける。別の端末から開くなら、先にトークンを作り（下の「認証」）、待ち受けるアドレスを `config.toml` に書いて、`serve` を起動し直す:
 
 ```toml
 [server]
-listen = "100.64.0.1:8317"              # 待ち受けるアドレス
-allowed_hosts = ["mac.example.ts.net"]  # アドレスでなく名前で開くときだけ要る
+listen = ["127.0.0.1:8317", "100.64.0.1:8317"]  # 待ち受けるアドレスとポート。1 つなら listen = "100.64.0.1:8317" でもよい
+allowed_hosts = ["mac.example.ts.net"]          # アドレスでなく名前で開くときだけ要る
 ```
 
+| `listen` に書くもの | 届く範囲 |
+|---|---|
+| `127.0.0.1:8317`（既定） | このマシンの中だけ |
+| `100.64.0.1:8317` のような、このマシンのアドレス | そのアドレスに届く相手だけ（Tailscale のアドレスなら tailnet の中だけ） |
+| `0.0.0.0:8317`（IPv6 は `[::]:8317`） | このマシンのすべてのアドレス。LAN も含む |
+
+- 外向けのアドレスだけを書くと 127.0.0.1 では開けなくなる。この文書の例や手元のスクリプトをそのまま使うなら、上のように 127.0.0.1 も並べておく
+- 1 回だけ試すなら `hell-mon serve --listen 127.0.0.1:8317 --listen 100.64.0.1:8317`（設定ファイルより優先する）
 - トークンが 1 つも無いまま 127.0.0.1 以外で待ち受けようとすると、`serve` は起動しない
+- 書いたアドレスのどれかで待ち受けられないと、`serve` は起動しない。Mac の起動のすぐあとは Tailscale のアドレスがまだ無いことがあるが、launchd が 10 秒おきに起動し直すので、アドレスが付いたところで動き出す
 - `Host` ヘッダーがアドレスそのもの、`localhost`、`allowed_hosts` の名前のどれでもない要求は断る（悪意のあるページがブラウザ越しに読むのを防ぐため）
-- 通信は平文の HTTP なので、インターネットに直接は出さないこと
+- macOS のファイアウォールを入れていると、最初に外から届いたときに許可を聞かれることがある
+
+外から届くようにしたとき、何が守られているか:
+
+| 入口 | 認証 |
+|---|---|
+| データを返す API（`/api/v1/…`）と MCP（`/mcp`） | トークンが要る |
+| 画面 | 画面そのもの（HTML と JavaScript）は誰でも取れるが、ログの中身は入っていない。データは API から取るので、トークンを入れるまで何も出ない |
+| API の文書（`/api/docs/`、`/api/v1/openapi.json`） | 認証なし。どんな API があるかは読めるが、データは返さない |
+
+- **通信は平文の HTTP**。途中の経路を見られる相手には、トークンもログの中身もそのまま読める。Tailscale（WireGuard で暗号化される）のような閉じた経路か、信用できる LAN の中でだけ使い、インターネットに直接は出さないこと。インターネット越しに使うなら、TLS を終わらせるもの（`tailscale serve`、Caddy などのリバースプロキシ）を前に置き、hell-mon 自身は 127.0.0.1 で待ち受けたままにする（名前で開くことになるので `allowed_hosts` にその名前を足す）
+- トークンは 256 ビットの乱数なので、総当たりで当てられる心配はない。漏れたと思ったら `hell-mon token remove` で消して作り直す
 
 ## 認証
 
@@ -326,7 +347,7 @@ curl -G http://127.0.0.1:8317/api/v1/aggregate --data-urlencode 'range=7d' \
 
 ## MCP サーバー
 
-AI（Claude など）が、画面や REST API と同じ集計を自分で問い合わせるための入口。「今日は何が起きた?」「この IP は何をした?」のように聞くと、AI がツールを呼んで調べる。ツールはどれも読むだけで、データベースにもログにも書かない。
+AI（Claude など）が、画面や REST API と同じ集計を自分で問い合わせるための入口。「今日は何が起きた?」「この IP は何をした?」のように聞くと、AI がツールを呼んで調べる。ツールはどれも読むだけで、ログにもイベントにも書かない（データベースに書くのは、`lookup_ip` などが VirusTotal で引いた評判の控えだけ）。
 
 つなぎ方は 2 つある。中身は同じ。
 
@@ -432,6 +453,8 @@ curl -s http://127.0.0.1:8317/mcp \
 | `rollup_1m` / `rollup_1h` / `rollup_1d` | `(区間, kind, action, src_ip, dst_port, proto)` ごとの件数 |
 | `parse_errors` | 読めなかった行と理由 |
 | `checkpoints` | ファイルごとの読み終えた位置 |
+| `ip_reputation` | VirusTotal で引いた送信元アドレスの評判（`red` / `yellow` / `green` か、記録なし）と、引いた時刻 |
+| `vt_requests` | VirusTotal に問い合わせた時刻。1 分と 1 日の回数の上限を守るために数える |
 
 `kind` と `action`:
 

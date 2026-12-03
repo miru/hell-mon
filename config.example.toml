@@ -12,7 +12,10 @@ root = "/Volumes/Data/helium-logs"
 
 # 画面と API を配るサーバー (hell-mon serve)。書かなければ下の既定で動く
 # [server]
-# listen = "127.0.0.1:8317"   # 127.0.0.1 以外で待ち受けるには、先に hell-mon token add でトークンを作る。
+# listen = "127.0.0.1:8317"   # 待ち受けるアドレスとポート。いくつもあるなら配列で書く:
+#                             #   listen = ["127.0.0.1:8317", "100.64.0.1:8317"]
+#                             # "0.0.0.0:8317" はこのマシンのすべての IPv4 アドレス、"[::]:8317" は IPv6。
+#                             # 127.0.0.1 以外で待ち受けるには、先に hell-mon token add でトークンを作る。
 #                             # 平文の HTTP なので、外に向けるのは Tailscale などの閉じた経路だけにする
 # allowed_hosts = []          # アドレスでなく名前で開くとき、その名前を書く
 # token_file = "~/Library/Application Support/hell-mon/tokens"   # 既定はデータベースと同じフォルダの tokens

@@ -6,3 +6,8 @@ database = {{ (hellmon_data_dir ~ '/hell-mon.db') | to_json }}
 name = {{ hellmon_pipeline_name | to_json }}
 host = {{ hellmon_pipeline_host | to_json }}
 root = {{ hellmon_log_root | to_json }}
+{% if hellmon_listen != ['127.0.0.1:8317'] %}
+
+[server]
+listen = {{ hellmon_listen | to_json }}
+{% endif %}

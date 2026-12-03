@@ -151,14 +151,44 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-pub async fn serve(listen: SocketAddr, state: AppState) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    tracing::info!("http://{} で待ち受ける", listener.local_addr()?);
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+/// `listen` のアドレスすべてで待ち受ける。1 つでも開けなければ、どれも配らずに失敗する
+pub async fn serve(listen: &[SocketAddr], state: AppState) -> anyhow::Result<()> {
+    let mut listeners = Vec::new();
+    for addr in listen {
+        if listen[..listeners.len()].contains(addr) {
+            anyhow::bail!("listen に {addr} が 2 度ある");
+        }
+        let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
+            anyhow::anyhow!(
+                "{addr} で待ち受けられない: {e} (このマシンに無いアドレスか、ポートが使われている)"
+            )
+        })?;
+        tracing::info!("http://{} で待ち受ける", listener.local_addr()?);
+        listeners.push(listener);
+    }
+    anyhow::ensure!(!listeners.is_empty(), "待ち受けるアドレスが無い");
+    let app = router(state);
+    // Ctrl-C を 1 度受けたら、すべての待ち受けを止める
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = stop_tx.send(true);
+    });
+    let mut servers = tokio::task::JoinSet::new();
+    for listener in listeners {
+        let app = app.clone();
+        let mut stop = stop_rx.clone();
+        servers.spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = stop.wait_for(|s| *s).await;
+                })
+                .await
+        });
+    }
+    while let Some(done) = servers.join_next().await {
+        done??;
+    }
     Ok(())
 }
 

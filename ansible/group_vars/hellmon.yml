@@ -21,6 +21,14 @@ hellmon_log_root: /Volumes/Data/helium-logs
 hellmon_pipeline_name: helium
 hellmon_pipeline_host: helium
 
+# serve が待ち受けるアドレスとポート。設定ファイルを新しく作るときだけ使う
+# (すでにある設定ファイルは書き換えない。そのときは config.toml の [server] listen を手で直す)。
+# 既定はこのマシンの中からだけ届く 127.0.0.1。ほかの端末から開くなら、Tailscale のアドレスなどを足す:
+#   hellmon_listen: ["127.0.0.1:8317", "100.64.0.1:8317"]
+# 127.0.0.1 以外を書いたら、入れたあとに hell-mon token add <名前> でトークンを作り、
+# -e hellmon_restart=true で起動し直す (トークンが無いと serve は起動しない)
+hellmon_listen: ["127.0.0.1:8317"]
+
 # GeoIP のデータベース (地図と国別の集計) を取ってきて、月に 1 回新しくする
 hellmon_geoip: true
 

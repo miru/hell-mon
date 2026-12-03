@@ -17,8 +17,13 @@
     hellmon_fetch_geoip: "{{ hellmon_data_dir }}/fetch-geoip.sh"
     hellmon_domain: "{{ 'system' if hellmon_system else 'gui/' ~ ansible_facts.user_uid }}"
     hellmon_plist_dir: "{{ '/Library/LaunchDaemons' if hellmon_system else ansible_facts.user_dir ~ '/Library/LaunchAgents' }}"
-    hellmon_listen: >-
-      {{ hellmon_config_text | regex_search('(?m)^\s*listen\s*=\s*"([^"]+)"', '\1') | default(['127.0.0.1:8317'], true) | first }}
+    # 設定ファイルの listen の最初のアドレス (配列でも 1 つの文字列でも)。待ち受けの確認に使う。
+    # 0.0.0.0 と [::] はすべてのアドレスという意味なので、このマシン自身のアドレスで確かめる
+    hellmon_first_listen: >-
+      {{ hellmon_config_text | regex_search('(?m)^\s*listen\s*=\s*\[?\s*["\']([^"\']+)["\']', '\1') | default(['127.0.0.1:8317'], true) | first }}
+    hellmon_check_host: >-
+      {{ hellmon_first_listen | regex_replace(':[0-9]+$', '') | regex_replace('^\[(.*)\]$', '\1') | regex_replace('^0\.0\.0\.0$', '127.0.0.1') | regex_replace('^::$', '::1') }}
+    hellmon_check_port: "{{ hellmon_first_listen | regex_search('[0-9]+$') }}"
     # rustup と Homebrew が入れる場所。SSH 越しだと PATH に入っていないことがある
     hellmon_tool_env:
       PATH: "{{ ansible_facts.user_dir }}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:{{ ansible_facts.env.PATH }}"
@@ -41,7 +46,10 @@
         that:
           - hellmon_os == 'Darwin'
           - hellmon_launchd_scope in ['user', 'system']
-        fail_msg: "この playbook は macOS 用。hellmon_launchd_scope は user か system"
+          - hellmon_listen is sequence and hellmon_listen is not string and hellmon_listen | length > 0
+        fail_msg: >-
+          この playbook は macOS 用。hellmon_launchd_scope は user か system。
+          hellmon_listen は ["127.0.0.1:8317"] のような配列
         quiet: true
 
     # ---- ビルド
@@ -216,10 +224,12 @@
 
     - name: serve が待ち受けるまで待つ
       ansible.builtin.wait_for:
-        host: "{{ hellmon_listen | regex_replace(':[0-9]+$', '') | regex_replace('^\\[(.*)\\]$', '\\1') }}"
-        port: "{{ hellmon_listen | regex_search('[0-9]+$') }}"
+        host: "{{ hellmon_check_host }}"
+        port: "{{ hellmon_check_port }}"
         timeout: 30
-        msg: "serve が {{ hellmon_listen }} で待ち受けない。{{ hellmon_log_dir }}/serve.log を見ること"
+        msg: >-
+          serve が {{ hellmon_first_listen }} で待ち受けない。{{ hellmon_log_dir }}/serve.log を見ること
+          (127.0.0.1 以外で待ち受けるなら、先に hell-mon token add <名前> でトークンを作る)
       when: hellmon_service | bool
 
     # ---- Claude Code
@@ -242,7 +252,7 @@
     - name: 終わり
       ansible.builtin.debug:
         msg:
-          - "画面: http://{{ hellmon_listen }}"
+          - "画面: http://{{ '[' ~ hellmon_check_host ~ ']' if ':' in hellmon_check_host else hellmon_check_host }}:{{ hellmon_check_port }}"
           - "設定: {{ hellmon_config }}"
           - "ログ: {{ hellmon_log_dir }}"
           - "MCP: claude mcp add --scope user hell-mon -- '{{ hellmon_bin }}' mcp --config '{{ hellmon_config }}'"
