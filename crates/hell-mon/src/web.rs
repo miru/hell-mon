@@ -30,7 +30,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::auth::{Auth, SESSION_COOKIE, SESSION_SECONDS};
 use crate::filter::{self, Column, Field, Filter};
-use crate::geo::{Geo, GeoMap, Home, Place};
+use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Place};
 use crate::mcp::{self, HellMonMcp};
 use crate::query::{
     attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, Invalid,
@@ -351,7 +351,8 @@ impl Params {
     fn filter(&mut self) -> Result<Filter, ApiError> {
         let mut filter = Filter::default();
         for name in [
-            "kind", "action", "src_ip", "dst_port", "proto", "severity", "dst_ip",
+            "kind", "action", "src_ip", "dst_port", "proto", "severity", "dst_ip", "country",
+            "city",
         ] {
             if let Some(value) = self.take(name) {
                 filter = filter.and(Filter::eq(Field::parse(name)?, &value)?);
@@ -417,6 +418,10 @@ struct FilterParams {
     proto: Option<String>,
     severity: Option<String>,
     dst_ip: Option<String>,
+    /// 送信元の国。ISO 3166-1 の 2 文字 (`JP`、`US` など)。GeoIP のデータベースが要る
+    country: Option<String>,
+    /// 送信元の都市の名前。GeoIP のデータベースが要る
+    city: Option<String>,
     /// 生の行に含まれる文字列。ほかに `attr.<名前>=値` (例: `attr.status=404`) も使える
     q: Option<String>,
 }
@@ -428,7 +433,7 @@ struct AggregateParams {
     /// `count` (件数。既定) か `unique_src_ips` (送信元アドレスの種類の数)
     metric: Option<String>,
     /// 切り口。カンマ区切りで 3 つまで: `kind` `action` `src_ip` `dst_port` `proto` `severity`
-    /// `dst_ip` `attr.<名前>`
+    /// `dst_ip` `attr.<名前>` `country` `city` (国と都市は送信元を GeoIP で引く。国は 2 文字のコード)
     group_by: Option<String>,
     /// 付けると時系列になる。`auto` か、区間の長さ (秒)
     bucket: Option<String>,
@@ -558,26 +563,13 @@ async fn geo_map(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<GeoMap> {
-    /// 1 回に数える送信元と種類の組の上限
-    const ROWS: i64 = 20_000;
     let mut params = Params(params);
     let range = params.range()?;
     let filter = params.filter()?;
     let limit = params.take_int("limit")?.unwrap_or(300).clamp(1, 2000) as usize;
     params.finish()?;
-    if state.geo.info().is_none() {
-        return Ok(Json(state.geo.map(range, &[], limit)));
-    }
-    let query = Aggregate {
-        group_by: vec![Dim::SrcIp, Dim::Kind, Dim::Action],
-        filter,
-        limit: ROWS,
-        ..Aggregate::default()
-    };
-    let rows = state.queries.aggregate(range, &query).await?.rows;
-    let mut map = state.geo.map(range, &rows, limit);
-    map.truncated = rows.len() as i64 >= ROWS;
-    if map.home.is_none() {
+    let mut map = state.queries.geo_map(range, &filter, limit).await?;
+    if map.available && map.home.is_none() {
         map.home = match state.geo.detected_home() {
             Some(home) => home,
             None => {
@@ -783,6 +775,8 @@ pub(crate) struct Sources {
     /// どのログにも共通の列。絞り込みの式で使える
     #[schema(value_type = Vec<Column>)]
     columns: &'static [Column],
+    /// 読んでいる GeoIP のデータベース。無ければ null で、`country` と `city` は使えない
+    geoip: Option<DatabaseInfo>,
     parsers: Vec<ParserInfo>,
     pipelines: Vec<PipelineStatus>,
     parse_errors: ParseErrors,
@@ -830,6 +824,7 @@ pub(crate) async fn describe_sources(
     let (total, recent) = queries.parse_errors(20).await?;
     Ok(Sources {
         columns: filter::COLUMNS,
+        geoip: queries.geo().info(),
         parsers,
         pipelines: queries.pipelines().await?,
         parse_errors: ParseErrors { total, recent },

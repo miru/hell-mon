@@ -187,6 +187,7 @@ async fn ip_profile_and_sources() {
     assert_eq!(ids, ["firewall", "sshd", "sudo", "nginx_access"]);
     assert_eq!(sources["pipelines"][0]["pipeline"], "helium");
     assert_eq!(sources["pipelines"][0]["files"], 4);
+    assert_eq!(sources["geoip"]["kind"], "table");
 }
 
 #[tokio::test]
@@ -534,4 +535,127 @@ async fn geo_lookup_returns_null_for_unknown_addresses() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = get_from(&app, "127.0.0.1:8317", "/api/v1/geo/lookup").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn country_and_city_work_as_filter_and_group() {
+    let (_dir, app) = app().await;
+    let rows = |body: &Value| -> Vec<(Value, i64)> {
+        body["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["keys"].clone(), r["value"].as_i64().unwrap()))
+            .collect()
+    };
+    let j = |v: Value| v;
+    use serde_json::json;
+
+    // 場所が分からない送信元と、送信元の無いイベントは null にまとまる
+    let body = get(&app, &format!("/api/v1/aggregate?{RANGE}&group_by=country")).await;
+    assert_eq!(body["table"], "rollup_1m");
+    assert_eq!(
+        rows(&body),
+        [
+            (j(json!(["NL"])), 4),
+            (j(json!([null])), 2),
+            (j(json!(["BR"])), 1),
+            (j(json!(["US"])), 1),
+        ]
+    );
+    let body = get(
+        &app,
+        &format!("/api/v1/aggregate?{RANGE}&group_by=country&metric=unique_src_ips"),
+    )
+    .await;
+    assert_eq!(rows(&body)[0], (json!(["NL"]), 2));
+    assert_eq!(rows(&body).iter().map(|r| r.1).sum::<i64>(), 5);
+
+    // ほかの切り口と混ぜられる。順は group_by のとおり
+    let body = get(
+        &app,
+        &format!("/api/v1/aggregate?{RANGE}&group_by=kind,country,city&filter=NOT%20kind:nginx_access&limit=2"),
+    )
+    .await;
+    assert_eq!(
+        rows(&body),
+        [
+            (json!(["firewall", "NL", "Amsterdam"]), 2),
+            (json!(["sshd", "NL", "Amsterdam"]), 2),
+        ]
+    );
+    // 時系列
+    let body = get(
+        &app,
+        &format!("/api/v1/aggregate?{RANGE}&group_by=country&bucket=3600&country=NL"),
+    )
+    .await;
+    let points: Vec<(i64, i64)> = body["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["t"].as_i64().unwrap(), r["value"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(points, [(1_796_148_000, 2), (1_796_169_600, 2)]);
+
+    // 絞り込み。事前集計の表でも events でも同じ行が残る
+    for (filter, count) in [
+        ("country:NL", 4),
+        ("country:nl", 4),
+        ("country:!NL", 4),
+        ("NOT country:NL", 4),
+        ("country:NL OR country:BR", 5),
+        ("country:NL kind:sshd", 2),
+        ("country:JP", 0),
+        ("city:Amsterdam", 4),
+        ("city:Ash*", 1),
+        ("country:NL city:!Amsterdam", 0),
+    ] {
+        let q = filter.replace(' ', "%20");
+        let summary = get(&app, &format!("/api/v1/summary?{RANGE}&filter={q}")).await;
+        assert_eq!(summary["total"], count, "{filter}");
+        let events = get(&app, &format!("/api/v1/events?{RANGE}&filter={q}")).await;
+        assert_eq!(
+            events["events"].as_array().unwrap().len() as i64,
+            count,
+            "{filter}"
+        );
+    }
+    let map = get(&app, &format!("/api/v1/geo/map?{RANGE}&country=BR")).await;
+    assert_eq!(map["countries"].as_array().unwrap().len(), 1);
+    assert_eq!(map["total"], 1);
+
+    for bad in [
+        "filter=country:Japan",
+        "country=JPN",
+        "filter=country:%3EJP",
+    ] {
+        let (status, _) = get_from(
+            &app,
+            "127.0.0.1:8317",
+            &format!("/api/v1/summary?{RANGE}&{bad}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn country_needs_a_geoip_database() {
+    let (_dir, state) =
+        common::state_with_geo(Auth::disabled(), hell_mon::geo::Geo::disabled()).await;
+    let app = router(state);
+    for query in ["group_by=country", "filter=city:Tokyo"] {
+        let (status, body) = get_from(
+            &app,
+            "127.0.0.1:8317",
+            &format!("/api/v1/aggregate?{RANGE}&{query}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert!(body.to_string().contains("GeoIP"), "{body}");
+    }
+    let map = get(&app, &format!("/api/v1/geo/map?{RANGE}&country=NL")).await;
+    assert_eq!(map["available"], false);
+    assert!(get(&app, "/api/v1/sources").await["geoip"].is_null());
 }

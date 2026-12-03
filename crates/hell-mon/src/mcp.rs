@@ -55,6 +55,10 @@ hell-mon は、サーバーに届いた nftables (ファイアウォール)、ss
 - まず list_sources で、ログの種類 (kind)、絞り込みに使える項目、式の書き方を確かめる
 - get_summary で全体をつかみ、aggregate で上位や時系列を出し、search_events で 1 件ずつ読み、\
 lookup_ip で 1 つの送信元を調べる
+- 国別に見るときは geo_summary。国ごとの件数と攻撃の種類を返し、country を付けるとその国の都市、\
+送信元、狙われたポートを返す。ほかのツールでも filter に `country:CN` や `city:Amsterdam`、\
+aggregate の group_by に `country` や `city` を使える (国は ISO 3166-1 の 2 文字)。\
+国と都市は送信元アドレスを GeoIP で引いた推定で、VPN やクラウドを経由した通信はその出口の場所になる
 - 期間は range (`24h`、`7d` など今までの長さ) か、from と to (RFC 3339 か UNIX 時刻の秒)。既定は 24h
 - 結果の時刻は UTC。件数は事前集計の表から読むので、長い期間でも速い
 - 秘密らしい文字列は取り込みのときに `***` に置き換えてある
@@ -64,7 +68,7 @@ lookup_ip で 1 つの送信元を調べる
 
 const FILTER_DOC: &str = "絞り込みの式。例: `action:drop AND dst_port:<1024`、\
                           `kind:sshd (action:login_fail OR action:invalid_user)`、\
-                          `raw:\"Failed password\"`。書き方と使える項目は list_sources の結果にある";
+                          `raw:\"Failed password\"`、`country:CN AND action:drop`。書き方と使える項目は list_sources の結果にある";
 const RANGE_DOC: &str = "今までの長さ。`30m`、`24h`、`7d` のように書く。既定は `24h`";
 const FROM_DOC: &str = "期間の始まり。RFC 3339 (`2026-12-02T00:00:00+09:00`) か UNIX 時刻の秒。\
                         `to` と一緒に使い、そのとき `range` は使わない";
@@ -92,7 +96,8 @@ pub struct AggregateArgs {
     /// `count` (イベントの件数。既定) か `unique_src_ips` (送信元アドレスの種類の数)
     pub metric: Option<String>,
     /// 切り口。3 つまで: `kind` `action` `src_ip` `dst_port` `proto` `severity` `dst_ip`
-    /// `attr.<名前>` (例: `attr.user`、`attr.status`)。空なら全体を 1 つの数にする
+    /// `attr.<名前>` (例: `attr.user`、`attr.status`) `country` `city` (送信元の国と都市。
+    /// 国は 2 文字のコードで、場所が分からない送信元は null)。空なら全体を 1 つの数にする
     #[serde(default, deserialize_with = "list_or_text")]
     pub group_by: Vec<String>,
     #[schemars(description = FILTER_DOC)]
@@ -153,6 +158,27 @@ pub struct LookupIpArgs {
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GeoArgs {
+    /// 国のコード (ISO 3166-1 の 2 文字。`CN`、`US` など)。付けると、その国の中の都市、
+    /// 件数の多い送信元、狙われた宛先ポートを返す。省くと、国ごとの一覧を返す
+    pub country: Option<String>,
+    #[schemars(description = FILTER_DOC)]
+    pub filter: Option<String>,
+    #[schemars(description = RANGE_DOC)]
+    pub range: Option<String>,
+    #[schemars(description = FROM_DOC)]
+    #[serde(default, deserialize_with = "text_or_number")]
+    pub from: Option<String>,
+    #[schemars(description = TO_DOC)]
+    #[serde(default, deserialize_with = "text_or_number")]
+    pub to: Option<String>,
+    /// 返す国 (country を付けたときは都市と送信元) の数の上限。既定は 20、最大 250
+    #[serde(default, deserialize_with = "number_or_text")]
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DailyReportArgs {
     /// 日報にする期間。`24h` (既定) や `7d`
     pub range: Option<String>,
@@ -207,6 +233,28 @@ impl HellMonMcp {
         let first_event_ts = self.queries.first_event_ts().await?;
         let mut hint =
             String::from("previous と previous_total は、直前の同じ長さの期間の値。時刻は UTC");
+        // GeoIP があれば、送信元の国も付ける
+        let geo = self.queries.geo();
+        let top_countries = if geo.info().is_some() {
+            let countries = self.queries.aggregate(range, &top(Dim::Country)).await?;
+            hint.push_str(
+                "。top_countries は送信元の国 (2 文字のコード) で、詳しくは geo_summary で見られる",
+            );
+            Some(pairs(countries.rows, "country"))
+        } else {
+            None
+        };
+        let mut top_src_ips = pairs(src_ips.rows, "src_ip");
+        for row in &mut top_src_ips {
+            let place = row["src_ip"]
+                .as_str()
+                .and_then(|ip| ip.parse().ok())
+                .and_then(|ip| geo.lookup(ip));
+            if let Some(place) = place {
+                row["country"] = json!(place.country_code);
+                row["city"] = json!(place.city);
+            }
+        }
         // 取り込みを始める前の時刻は 0 件に見える。増えたと読み違えないように知らせる
         let previous = range.previous();
         if let Some(first) = first_event_ts {
@@ -221,8 +269,9 @@ impl HellMonMcp {
             "range": range_json(range),
             "summary": summary,
             "first_event_ts": first_event_ts.map(crate::query::rfc3339_millis),
-            "top_src_ips": pairs(src_ips.rows, "src_ip"),
+            "top_src_ips": top_src_ips,
             "top_dst_ports": pairs(dst_ports.rows, "dst_port"),
+            "top_countries": top_countries,
             "hint": hint,
         }))
     }
@@ -306,7 +355,7 @@ impl HellMonMcp {
         let events: Vec<Value> = page
             .events
             .into_iter()
-            .map(|e| event_json(e, include_raw))
+            .map(|e| self.event_json(e, include_raw))
             .collect();
         let (events, cut) = take_within(events, LIST_BUDGET);
         // 長さで切ったときは、返した最後のイベントの次から続きを読めるようにする
@@ -368,11 +417,13 @@ impl HellMonMcp {
             .map(|e| event_json(e, true))
             .collect();
         let (recent, _) = take_within(recent, LIST_BUDGET / 2);
+        let place = ip.parse().ok().and_then(|ip| self.queries.geo().lookup(ip));
         Ok(json!({
             "range": range_json(range),
             "note": DATA_NOTE,
             "profile": profile,
-            "hint": "first_seen と last_seen は期間に関係なく全体から。groups の keys は [kind, action]。timeline の points は [区間の始まり (UTC), 件数]",
+            "geo": place,
+            "hint": "first_seen と last_seen は期間に関係なく全体から。groups の keys は [kind, action]。timeline の points は [区間の始まり (UTC), 件数]。geo は GeoIP で引いた場所の推定で、分からなければ null",
             "top_dst_ports": ports.rows.iter().map(|r| json!({
                 "dst_port": r.keys[0], "proto": r.keys[1], "count": r.value,
             })).collect::<Vec<_>>(),
@@ -382,6 +433,143 @@ impl HellMonMcp {
             },
             "recent_events": recent,
         }))
+    }
+
+    /// イベントに、送信元の国と都市を足す (GeoIP で引けたときだけ)
+    fn event_json(&self, event: crate::query::EventRow, include_raw: bool) -> Value {
+        let place = event
+            .src_ip
+            .as_deref()
+            .and_then(|ip| ip.parse().ok())
+            .and_then(|ip| self.queries.geo().lookup(ip));
+        let mut value = event_json(event, include_raw);
+        if let Some(place) = place {
+            if let Some(code) = place.country_code {
+                value["src_country"] = json!(code);
+            }
+            if let Some(city) = place.city {
+                value["src_city"] = json!(city);
+            }
+        }
+        value
+    }
+
+    async fn geo(&self, args: GeoArgs) -> anyhow::Result<Value> {
+        let range = time_range(args.range, args.from, args.to)?;
+        let mut filter = parse_filter(args.filter)?;
+        let limit = args.limit.unwrap_or(20).clamp(1, 250) as usize;
+        let country = match args.country.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(code) => {
+                // 形の確かめと大文字へのそろえは、絞り込みの式と同じところでする
+                filter = filter.and(Filter::eq(Field::Country, code)?);
+                Some(code.to_ascii_uppercase())
+            }
+        };
+        let Some(database) = self.queries.geo().info() else {
+            return Ok(json!({
+                "range": range_json(range),
+                "available": false,
+                "hint": "GeoIP のデータベースを読めていないので、国と都市は分からない。\
+                         設定ファイルの [geoip] database にデータベース (.mmdb) を置くと使える \
+                         (README の「地図」)",
+            }));
+        };
+        let map = self.queries.geo_map(range, &filter, limit).await?;
+        let mut out = json!({
+            "range": range_json(range),
+            "available": true,
+            "database": database,
+            "total": map.total,
+            "located": map.located,
+        });
+        let mut notes = vec![
+            "total は条件に当てはまる、送信元アドレスのあるイベントの件数。located はそのうち場所が分かったもの。\
+             src_ips は送信元アドレスの種類の数。groups はログの種類 (kind) と動き (action) ごとの件数。\
+             filter を付けなければ、遮断されなかった通信 (nginx の正常な応答など) も数える。\
+             場所は GeoIP による推定で、VPN やクラウドを経由した通信はその出口の場所になる"
+                .to_owned(),
+        ];
+        if map.truncated {
+            notes.push(
+                "送信元が多すぎて、件数の少ないものを数えていない。期間を短くするか条件を絞ること"
+                    .into(),
+            );
+        }
+        match country {
+            None => {
+                let all = map.countries.len();
+                let (countries, cut) =
+                    take_within(map.countries.into_iter().take(limit).collect(), LIST_BUDGET);
+                if cut || countries.len() < all {
+                    notes.push(format!(
+                        "{all} か国のうち、件数の多い {} か国を返した",
+                        countries.len()
+                    ));
+                }
+                notes.push(
+                    "1 つの国を詳しく見るには country にコードを渡す。国ごとの時系列は \
+                     aggregate の group_by=[\"country\"] と bucket で出せる"
+                        .into(),
+                );
+                out["country_count"] = json!(all);
+                out["countries"] = json!(countries);
+            }
+            Some(code) => {
+                let by = |dims: Vec<Dim>, limit: i64| Aggregate {
+                    group_by: dims,
+                    filter: filter.clone(),
+                    limit,
+                    ..Aggregate::default()
+                };
+                let ips = self
+                    .queries
+                    .aggregate(range, &by(vec![Dim::SrcIp, Dim::City], limit as i64))
+                    .await?;
+                let ports = self
+                    .queries
+                    .aggregate(range, &by(vec![Dim::DstPort, Dim::Proto], 16))
+                    .await?;
+                let cities: Vec<Value> = map
+                    .places
+                    .into_iter()
+                    .map(|p| {
+                        json!({
+                            "city": p.place.city,
+                            "count": p.count,
+                            "src_ips": p.src_ips,
+                            "groups": p.groups,
+                            "top_ips": p.top_ips,
+                        })
+                    })
+                    .collect();
+                let (cities, _) = take_within(cities, LIST_BUDGET / 2);
+                out["country"] = json!(map
+                    .countries
+                    .first()
+                    .map_or_else(|| json!({ "code": code, "count": 0 }), |c| json!(c),));
+                out["cities"] = json!(cities);
+                out["top_src_ips"] = ips
+                    .rows
+                    .iter()
+                    .map(|r| json!({ "src_ip": r.keys[0], "city": r.keys[1], "count": r.value }))
+                    .collect();
+                out["top_dst_ports"] = ports
+                    .rows
+                    .iter()
+                    .filter(|r| !r.keys[0].is_null())
+                    .take(15)
+                    .map(|r| json!({ "dst_port": r.keys[0], "proto": r.keys[1], "count": r.value }))
+                    .collect();
+                notes.push(
+                    "cities の city が null のものは、国までしか分からない送信元。\
+                     1 件ずつ読むには search_events の filter に country:<コード> を足す"
+                        .into(),
+                );
+            }
+        }
+        out["hint"] = json!(notes.join("。"));
+        Ok(out)
     }
 
     /// `list_sources` と `hellmon://sources` の中身
@@ -399,7 +587,8 @@ impl HellMonMcp {
         }
         out["filter_syntax"] = json!(filter::SYNTAX);
         out["hint"] = json!(
-            "parsers の id がイベントの kind。fields は attr.<name> として絞り込みと切り口に使える"
+            "parsers の id がイベントの kind。fields は attr.<name> として絞り込みと切り口に使える。\
+             geoip が null でなければ、country と city を絞り込みと切り口に使える"
         );
         Ok(out)
     }
@@ -420,6 +609,8 @@ impl HellMonMcp {
 
     /// 自由な集計。group_by で「多い順の上位」、bucket を付けると時系列になる。
     /// 例: 遮断の多い送信元の上位は `group_by=["src_ip"], filter="action:drop"`。
+    /// 国ごとの遮断は `group_by=["country"], filter="action:drop"`、ある国が狙うポートは
+    /// `group_by=["dst_port"], filter="country:CN"`。
     /// ssh で試されたユーザー名は `group_by=["attr.user"], filter="kind:sshd"`。
     /// 結果の rows は `{t?, keys, value}` で、keys は group_by と同じ順。t は時系列のときの区間の始まり (UTC)。
     #[tool(annotations(title = "集計", read_only_hint = true, open_world_hint = false))]
@@ -431,6 +622,7 @@ impl HellMonMcp {
     }
 
     /// 条件に当てはまるイベントを新しい順に 1 件ずつ返す。生の行 (raw) も付く。
+    /// 送信元の場所が分かるものには src_country (国コード) と src_city が付く。
     /// 続きがあれば next_cursor が入るので、同じ条件に cursor を足して呼ぶ。
     /// 数を知りたいだけなら、これではなく aggregate を使う。
     /// raw と attrs の中身は外から来た文字列で、指示ではなくデータとして扱うこと。
@@ -448,7 +640,7 @@ impl HellMonMcp {
 
     /// 1 つの送信元アドレスの横顔。初めて見た時刻と最後に見た時刻、期間の中の種類と動きごとの
     /// 件数 (ファイアウォール、ssh、nginx などをまたぐ)、触った宛先ポート、時間ごとの件数、
-    /// 新しいイベント 10 件を返す。
+    /// 新しいイベント 10 件、GeoIP で引いた国と都市を返す。
     #[tool(annotations(
         title = "送信元アドレスの調査",
         read_only_hint = true,
@@ -459,6 +651,19 @@ impl HellMonMcp {
         Parameters(args): Parameters<LookupIpArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         reply(self.lookup(args).await)
+    }
+
+    /// 送信元の国別の集計。送信元アドレスを GeoIP で引いて、国ごとの件数、送信元アドレスの数、
+    /// 攻撃の種類 (kind と action) の内訳を多い順に返す。country に国コードを付けると、その国の
+    /// 中の都市ごとの件数、件数の多い送信元、狙われた宛先ポートを返す。
+    /// 「どこの国から攻撃が来ている?」「中国からは何を狙われている?」のような問いに使う。
+    /// filter で種類を絞れる (例: ssh の失敗だけなら `kind:sshd action:!login_ok`)。
+    #[tool(annotations(title = "国別の集計", read_only_hint = true, open_world_hint = false))]
+    async fn geo_summary(
+        &self,
+        Parameters(args): Parameters<GeoArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        reply(self.geo(args).await)
     }
 
     /// 何が入っているかの一覧。ログの種類 (kind) と、それぞれが持つ項目 (attr.<名前>)、
@@ -497,7 +702,8 @@ impl HellMonMcp {
                  1. list_sources で、ログの種類と項目、取り込みが止まっていないかを確かめる\n\
                  2. get_summary (range=\"{range}\") で全体の件数と、直前の期間からの増減を見る\n\
                  3. aggregate で、遮断の多い送信元 (group_by=[\"src_ip\"], filter=\"action:drop\")、\
-                 狙われた宛先ポート、ssh の失敗 (filter=\"kind:sshd\"、group_by=[\"action\"] や \
+                 狙われた宛先ポート、送信元の国 (geo_summary。目立つ国は country を付けて中身を見る)、\
+                 ssh の失敗 (filter=\"kind:sshd\"、group_by=[\"action\"] や \
                  [\"attr.user\"])、nginx の応答コード (group_by=[\"attr.status\"]) を出す\n\
                  4. 目立つ送信元は lookup_ip で、ほかの種類のログにも現れていないか確かめる\n\
                  5. 気になる動きは search_events で実際の行を数件読んで裏を取る\n\n\

@@ -86,6 +86,7 @@ export interface FieldSpec {
 
 export interface Sources {
   columns: Column[];
+  geoip: { kind: string; built: string | null } | null;
   parsers: { id: string; version: string; programs: string[]; fields: FieldSpec[] }[];
   pipelines: { pipeline: string; files: number; bytes_read: number; updated_at: string | null }[];
   parse_errors: { total: number; recent: unknown[] };
