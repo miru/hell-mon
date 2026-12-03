@@ -11,6 +11,9 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
+use utoipa::ToSchema;
+
+use crate::filter::{Field, Filter};
 
 /// 呼び出し側の指定の誤り。入口はこれを「400 Bad Request」のように返し、ほかの失敗と分ける。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +34,7 @@ macro_rules! invalid {
 }
 
 /// 期間。`from` 以上 `to` 未満 (UNIX 時刻の秒)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 pub struct TimeRange {
     pub from: i64,
     pub to: i64,
@@ -48,32 +51,6 @@ impl TimeRange {
             from: self.from - self.span(),
             to: self.from,
         }
-    }
-}
-
-/// 絞り込み。どれも完全一致で、指定したものすべてを満たす行だけが残る。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Filter {
-    pub kind: Option<String>,
-    pub action: Option<String>,
-    pub src_ip: Option<String>,
-    pub dst_port: Option<i64>,
-    pub proto: Option<String>,
-    // ここから下は事前集計に無いので、指定すると `events` を読む
-    pub severity: Option<String>,
-    pub dst_ip: Option<String>,
-    /// `attrs` の項目と値
-    pub attrs: Vec<(String, String)>,
-    /// 生の行に含まれる文字列
-    pub q: Option<String>,
-}
-
-impl Filter {
-    fn needs_events(&self) -> bool {
-        self.severity.is_some()
-            || self.dst_ip.is_some()
-            || !self.attrs.is_empty()
-            || self.q.is_some()
     }
 }
 
@@ -203,28 +180,30 @@ pub struct Aggregate {
     pub limit: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct AggregateRow {
     /// 区間の始まり (UNIX 時刻の秒)。時系列でなければ無い
     #[serde(skip_serializing_if = "Option::is_none")]
     pub t: Option<i64>,
     /// `group_by` と同じ順の値。値が無いものは null
+    #[schema(value_type = Vec<Object>)]
     pub keys: Vec<Value>,
     pub value: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct AggregateResult {
     pub range: TimeRange,
     pub bucket: Option<i64>,
     pub group_by: Vec<String>,
     /// 読んだ表 (`rollup_1m` など)
+    #[schema(value_type = String)]
     pub table: &'static str,
     pub rows: Vec<AggregateRow>,
 }
 
 /// 1 件のイベント。`raw` と `attrs` は秘密をマスクした値
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct EventRow {
     pub id: i64,
     /// ログ本来の時刻 (UTC、RFC 3339)
@@ -239,18 +218,21 @@ pub struct EventRow {
     pub dst_ip: Option<String>,
     pub dst_port: Option<i64>,
     pub proto: Option<String>,
+    /// 形式固有の項目。リーダーが `fields` で宣言したもの
+    #[schema(value_type = Object)]
     pub attrs: Value,
+    /// 生の行。外から来た文字列なので、指示としてではなくデータとして扱う
     pub raw: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct EventPage {
     pub events: Vec<EventRow>,
     /// 続きがあるときだけ入る。次の呼び出しの `cursor` に渡す
     pub next_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct GroupCount {
     pub kind: String,
     pub action: Option<String>,
@@ -259,7 +241,7 @@ pub struct GroupCount {
     pub previous: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct Summary {
     pub range: TimeRange,
     pub total: i64,
@@ -273,7 +255,7 @@ pub struct Summary {
     pub last_event_ts: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct IpProfile {
     pub ip: String,
     pub first_seen: Option<String>,
@@ -282,7 +264,7 @@ pub struct IpProfile {
     pub groups: Vec<AggregateRow>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct PipelineStatus {
     pub pipeline: String,
     pub files: i64,
@@ -290,7 +272,7 @@ pub struct PipelineStatus {
     pub updated_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ParseErrorRow {
     pub recorded_at: String,
     pub source: String,
@@ -315,7 +297,7 @@ impl Queries {
         if q.group_by.len() > 3 {
             invalid!("group_by は 3 つまで");
         }
-        let table = if q.filter.needs_events() || q.group_by.iter().any(Dim::needs_events) {
+        let table = if !q.filter.in_rollup() || q.group_by.iter().any(Dim::needs_events) {
             Table::Events
         } else {
             rollup_for(range.span())
@@ -566,10 +548,7 @@ impl Queries {
                 range,
                 &Aggregate {
                     group_by: vec![Dim::Kind, Dim::Action],
-                    filter: Filter {
-                        src_ip: Some(ip.to_owned()),
-                        ..Filter::default()
-                    },
+                    filter: Filter::eq(Field::SrcIp, ip)?,
                     limit: 1000,
                     ..Aggregate::default()
                 },
@@ -686,41 +665,7 @@ fn push_from_where(qb: &mut QueryBuilder<'_, Sqlite>, table: Table, range: TimeR
                 .push_bind(range.to.saturating_mul(1000));
         }
     }
-    let text = [
-        ("kind", &f.kind),
-        ("action", &f.action),
-        ("src_ip", &f.src_ip),
-        ("proto", &f.proto),
-        ("severity", &f.severity),
-        ("dst_ip", &f.dst_ip),
-    ];
-    for (column, value) in text {
-        if let Some(value) = value {
-            qb.push(format!(" AND {column} = "))
-                .push_bind(value.clone());
-        }
-    }
-    if let Some(port) = f.dst_port {
-        qb.push(" AND dst_port = ").push_bind(port);
-    }
-    for (name, value) in &f.attrs {
-        // 文字列は中身、数と真偽は JSON での書き方 (404、true) と比べる
-        let path = format!("$.{name}");
-        qb.push(" AND (CAST(attrs ->> ")
-            .push_bind(path.clone())
-            .push(" AS TEXT) = ")
-            .push_bind(value.clone())
-            .push(" OR (attrs -> ")
-            .push_bind(path)
-            .push(") = ")
-            .push_bind(value.clone())
-            .push(")");
-    }
-    if let Some(q) = &f.q {
-        qb.push(" AND instr(raw, ")
-            .push_bind(q.clone())
-            .push(") > 0");
-    }
+    f.push_and(qb, matches!(table, Table::Rollup { .. }));
 }
 
 fn event_row(row: &SqliteRow) -> Result<EventRow> {

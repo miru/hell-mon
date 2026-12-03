@@ -4,10 +4,14 @@
 //! - [`source`] — Mac の日ごとのフォルダからログファイルを見つけて読む
 //! - [`store`] — 保存先 ([`store::EventStore`] trait と SQLite の実装)
 //! - [`ingest`] — 読む・解析する・保存するをつなぐ
+//! - [`filter`] — 絞り込みの式 (`action:drop AND dst_port:22`)
+//! - [`auth`] — API のトークンと、画面のログイン
 //! - [`query`] — 集計と検索の問い合わせ (画面、API、MCP が共通で使う)
-//! - [`web`] — 画面と読み取り専用の API を配る HTTP サーバー
+//! - [`web`] — 画面と REST API を配る HTTP サーバー
 
+pub mod auth;
 pub mod config;
+pub mod filter;
 pub mod ingest;
 pub mod query;
 pub mod source;

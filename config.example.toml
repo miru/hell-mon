@@ -11,5 +11,7 @@ root = "/Volumes/Data/helium-logs"
 
 # 画面と API を配るサーバー (hell-mon serve)。書かなければ下の既定で動く
 # [server]
-# listen = "127.0.0.1:8317"   # 認証はまだ無い。外に向けるのは Tailscale などの閉じた経路だけにする
+# listen = "127.0.0.1:8317"   # 127.0.0.1 以外で待ち受けるには、先に hell-mon token add でトークンを作る。
+#                             # 平文の HTTP なので、外に向けるのは Tailscale などの閉じた経路だけにする
 # allowed_hosts = []          # アドレスでなく名前で開くとき、その名前を書く
+# token_file = "~/Library/Application Support/hell-mon/tokens"   # 既定はデータベースと同じフォルダの tokens

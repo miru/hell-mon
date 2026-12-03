@@ -1,3 +1,4 @@
+import { logout, useAuth } from "../auth";
 import { fieldLabel, fmtMinute, valueLabel } from "../labels";
 import { setLive, useLive } from "../live";
 import { filtersOf, href, PRESETS, useLoc } from "../nav";
@@ -7,6 +8,7 @@ import { A } from "./ui";
 export function FilterBar() {
   const { path, params } = useLoc();
   const live = useLive();
+  const auth = useAuth();
   const filters = filtersOf(params);
   const custom = params.from && params.to;
   const current = custom ? null : (params.range ?? "24h");
@@ -65,6 +67,11 @@ export function FilterBar() {
         <span className={`live-lamp ${live.on && live.connected ? "is-beating" : ""}`} aria-hidden="true" />
         {live.on ? (live.connected ? "ライブ" : "接続しています") : "一時停止中"}
       </button>
+      {auth === "in" && (
+        <button type="button" className="logout" onClick={() => void logout()}>
+          ログアウト
+        </button>
+      )}
     </div>
   );
 }
