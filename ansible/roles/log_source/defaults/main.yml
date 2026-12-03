@@ -1,0 +1,27 @@
+# ログを送るサーバーの設定。共通のものは group_vars/sources.yml、サーバーごとのものは host_vars/<名前>.yml で上書きする。
+
+# present: 転送を入れる。absent: 外す
+logsource_state: present
+
+# 送り先 (hell-mon が読むログを受ける rsyslog) のアドレスとポート。アドレスは必ず決める
+logsource_target: ""
+logsource_port: 10514
+
+# 置く設定ファイルの名前 (/etc/rsyslog.d/ の中)。50-default.conf より先に読ませるため 10- で始める
+logsource_conf_name: 10-hellmon-forward.conf
+# 送り先が止まっているあいだ、ためておくキューの名前 (/var/spool/rsyslog/<名前>*) と、ためる上限
+logsource_queue_name: hellmon_forward
+logsource_queue_max_disk: 2g
+
+# ファイルにしか出ないログ (nginx など)。path と tag は必ず書く。facility の既定は local5、severity の既定は info。
+# tag が Mac でのファイル名になる (nginx-access なら nginx-access.log)
+#   - path: /var/log/nginx/access.log
+#     tag: nginx-access
+logsource_files: []
+
+# true にすると、auditd のレコードも送る (syslog プラグインを local6 で有効にする)。
+# そのサーバーの /var/log/syslog には書かない (audit.log と二重になるため)
+logsource_auditd: false
+logsource_auditd_plugin: /etc/audit/plugins.d/syslog.conf
+# プラグインの元の設定の控え。外すときにここから戻す
+logsource_auditd_backup: /root/audit-plugins-syslog.conf.orig

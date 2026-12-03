@@ -1,0 +1,13 @@
+- name: rsyslog を起動し直す
+  ansible.builtin.systemd_service:
+    name: rsyslog
+    state: restarted
+
+# auditd は HUP で設定 (プラグインを含む) を読み直す。systemctl restart は auditd の unit が拒む
+- name: auditd に設定を読み直させる
+  ansible.builtin.command:
+    argv: [pkill, -HUP, -x, auditd]
+
+- name: テストの行を出す
+  ansible.builtin.command:
+    argv: [logger, -t, hellmon-forward, -p, user.notice, "test message from {{ inventory_hostname }}"]

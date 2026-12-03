@@ -1,4 +1,4 @@
-# hell-mon の入れ方の設定。変えるときはここを書き換えるか、
+# hell-mon 本体を入れるマシン (hellmon) に共通の設定。変えるときはここを書き換えるか、
 # 実行のときに -e hellmon_log_root=/path/to/logs のように渡す。
 
 # hell-mon のリポジトリ (ビルドする場所)。既定はこの playbook があるリポジトリ
