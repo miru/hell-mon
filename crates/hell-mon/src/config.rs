@@ -116,9 +116,11 @@ pub struct HomeConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Server {
-    /// 待ち受けるアドレス。既定はこのマシンの中からだけ届く 127.0.0.1。
+    /// 待ち受けるアドレス。1 つなら文字列、いくつもあるなら配列で書く
+    /// (`["127.0.0.1:8317", "100.64.0.1:8317"]`)。既定はこのマシンの中からだけ届く 127.0.0.1。
     /// ほかのアドレスで待ち受けるには、トークンを 1 つは作っておく (`hell-mon token add`)
-    pub listen: SocketAddr,
+    #[serde(deserialize_with = "one_or_many")]
+    pub listen: Vec<SocketAddr>,
     /// アドレスの代わりに名前で開くとき、その名前 (`mac.example.ts.net` など)。
     /// アドレスそのものと localhost は書かなくても通る
     pub allowed_hosts: Vec<String>,
@@ -130,10 +132,33 @@ pub struct Server {
 impl Default for Server {
     fn default() -> Self {
         Server {
-            listen: SocketAddr::from(([127, 0, 0, 1], 8317)),
+            listen: vec![SocketAddr::from(([127, 0, 0, 1], 8317))],
             allowed_hosts: Vec::new(),
             token_file: None,
         }
+    }
+}
+
+/// `listen` を、1 つの文字列でも配列でも読む。空の配列は断る
+fn one_or_many<'de, D>(de: D) -> Result<Vec<SocketAddr>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(SocketAddr),
+        Many(Vec<SocketAddr>),
+    }
+    match OneOrMany::deserialize(de) {
+        Ok(OneOrMany::One(addr)) => Ok(vec![addr]),
+        Ok(OneOrMany::Many(addrs)) if !addrs.is_empty() => Ok(addrs),
+        Ok(OneOrMany::Many(_)) => Err(serde::de::Error::custom(
+            "listen が空。待ち受けるアドレスを 1 つは書く",
+        )),
+        Err(_) => Err(serde::de::Error::custom(
+            "listen は \"127.0.0.1:8317\" のようなアドレスとポートか、その配列で書く",
+        )),
     }
 }
 
@@ -259,11 +284,27 @@ mod tests {
         assert_eq!(config.pipelines.len(), 1);
         assert_eq!(config.pipelines[0].name, "helium");
         assert!(!config.database.starts_with("~"));
-        assert!(config.server.listen.ip().is_loopback());
+        assert_eq!(config.server.listen.len(), 1);
+        assert!(config.server.listen[0].ip().is_loopback());
         assert_eq!(
             config.token_file(),
             config.database.parent().unwrap().join("tokens")
         );
+    }
+
+    #[test]
+    fn listen_takes_one_address_or_a_list() {
+        let base = "database = 'a.db'\n[[pipeline]]\nname = 'x'\nroot = '/a'\n[server]\n";
+        let one = Config::parse(&format!("{base}listen = '100.64.0.1:8317'\n")).unwrap();
+        assert_eq!(one.server.listen, ["100.64.0.1:8317".parse().unwrap()]);
+        let many = Config::parse(&format!(
+            "{base}listen = ['127.0.0.1:8317', '[::1]:8317', '0.0.0.0:9000']\n"
+        ))
+        .unwrap();
+        assert_eq!(many.server.listen.len(), 3);
+        assert_eq!(many.server.listen[2].port(), 9000);
+        assert!(Config::parse(&format!("{base}listen = []\n")).is_err());
+        assert!(Config::parse(&format!("{base}listen = '100.64.0.1'\n")).is_err());
     }
 
     #[test]
