@@ -127,25 +127,126 @@ pub struct HomeConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Server {
-    /// 待ち受けるアドレス。既定はこのマシンの中からだけ届く 127.0.0.1。
+    /// 待ち受けるアドレス。1 つなら文字列、いくつもあるなら配列で書く
+    /// (`["127.0.0.1:8317", "https://100.64.0.1:8317"]`)。先頭に `https://` を付けたものは
+    /// HTTPS で待ち受ける (`[server.tls]` が要る)。付けないか `http://` なら HTTP。
+    /// 既定はこのマシンの中からだけ届く 127.0.0.1。
     /// ほかのアドレスで待ち受けるには、トークンを 1 つは作っておく (`hell-mon token add`)
-    pub listen: SocketAddr,
+    #[serde(deserialize_with = "one_or_many")]
+    pub listen: Vec<Listen>,
     /// アドレスの代わりに名前で開くとき、その名前 (`mac.example.ts.net` など)。
     /// アドレスそのものと localhost は書かなくても通る
     pub allowed_hosts: Vec<String>,
     /// API のトークン (のハッシュ) を置くファイル。書かなければデータベースと同じフォルダの
     /// `tokens`。先頭の `~/` はホームに置き換える
     pub token_file: Option<PathBuf>,
+    /// HTTPS の証明書と秘密鍵。`listen` に `https://` のアドレスがあるときに要る
+    pub tls: Option<Tls>,
+}
+
+/// HTTPS の証明書と秘密鍵 (PEM)。先頭の `~/` はホームに置き換える
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tls {
+    /// 証明書。中間の証明書があれば、続けて同じファイルに入れる
+    pub cert: PathBuf,
+    /// 秘密鍵。持ち主だけが読めるようにしておく (chmod 600)
+    pub key: PathBuf,
+}
+
+/// 待ち受けるアドレスと、HTTP か HTTPS か
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listen {
+    pub addr: SocketAddr,
+    pub tls: bool,
+}
+
+impl Listen {
+    pub fn scheme(&self) -> &'static str {
+        if self.tls {
+            "https"
+        } else {
+            "http"
+        }
+    }
+}
+
+impl std::fmt::Display for Listen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}://{}", self.scheme(), self.addr)
+    }
+}
+
+impl std::str::FromStr for Listen {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (tls, rest) = match text.split_once("://") {
+            Some(("https", rest)) => (true, rest),
+            Some(("http", rest)) => (false, rest),
+            Some(_) => return Err(format!("{text}: 先頭は http:// か https://")),
+            None => (false, text),
+        };
+        let addr = rest.trim_end_matches('/').parse().map_err(|_| {
+            format!(
+                "{text}: 127.0.0.1:8317 か https://127.0.0.1:8317 のように、アドレスとポートで書く"
+            )
+        })?;
+        Ok(Listen { addr, tls })
+    }
+}
+
+impl<'de> Deserialize<'de> for Listen {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        String::deserialize(de)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 impl Default for Server {
     fn default() -> Self {
         Server {
-            listen: SocketAddr::from(([127, 0, 0, 1], 8317)),
+            listen: vec![Listen {
+                addr: SocketAddr::from(([127, 0, 0, 1], 8317)),
+                tls: false,
+            }],
             allowed_hosts: Vec::new(),
             token_file: None,
+            tls: None,
         }
     }
+}
+
+/// `listen` を、1 つの文字列でも配列でも読む。空の配列は断る
+fn one_or_many<'de, D>(de: D) -> Result<Vec<Listen>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    let texts = match OneOrMany::deserialize(de) {
+        Ok(OneOrMany::One(text)) => vec![text],
+        Ok(OneOrMany::Many(texts)) => texts,
+        Err(_) => {
+            return Err(serde::de::Error::custom(
+                "listen は \"127.0.0.1:8317\" のような文字列か、その配列で書く",
+            ))
+        }
+    };
+    if texts.is_empty() {
+        return Err(serde::de::Error::custom(
+            "listen が空。待ち受けるアドレスを 1 つは書く",
+        ));
+    }
+    texts
+        .iter()
+        .map(|t| t.parse().map_err(serde::de::Error::custom))
+        .collect()
 }
 
 /// 1 つのログの置き場と、その読み方
@@ -199,6 +300,10 @@ impl Config {
         if let Some(path) = &mut config.server.token_file {
             *path = expand_home(path);
         }
+        if let Some(tls) = &mut config.server.tls {
+            tls.cert = expand_home(&tls.cert);
+            tls.key = expand_home(&tls.key);
+        }
         if let Some(path) = &mut config.geoip.database {
             *path = expand_home(path);
         }
@@ -249,6 +354,23 @@ impl Config {
     }
 }
 
+impl Config {
+    /// 証明書と秘密鍵の場所。`[server.tls]` に書いていなければ、データベースと同じフォルダの
+    /// `tls/cert.pem` と `tls/key.pem` (`hell-mon tls generate` が書く先)
+    pub fn tls_files(&self) -> crate::tls::TlsFiles {
+        match &self.server.tls {
+            Some(tls) => crate::tls::TlsFiles {
+                cert: tls.cert.clone(),
+                key: tls.key.clone(),
+            },
+            None => crate::tls::TlsFiles {
+                cert: self.database.with_file_name("tls").join("cert.pem"),
+                key: self.database.with_file_name("tls").join("key.pem"),
+            },
+        }
+    }
+}
+
 fn expand_home(path: &Path) -> PathBuf {
     match (path.strip_prefix("~"), std::env::var_os("HOME")) {
         (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
@@ -277,11 +399,46 @@ mod tests {
         assert_eq!(config.pipelines.len(), 1);
         assert_eq!(config.pipelines[0].name, "helium");
         assert!(!config.database.starts_with("~"));
-        assert!(config.server.listen.ip().is_loopback());
+        assert_eq!(config.server.listen.len(), 1);
+        assert!(config.server.listen[0].addr.ip().is_loopback());
+        assert!(!config.server.listen[0].tls && config.server.tls.is_none());
         assert_eq!(
             config.token_file(),
             config.database.parent().unwrap().join("tokens")
         );
+    }
+
+    #[test]
+    fn listen_takes_one_address_or_a_list() {
+        let base = "database = '/d/a.db'\n[[pipeline]]\nname = 'x'\nroot = '/a'\n[server]\n";
+        let one = Config::parse(&format!("{base}listen = '100.64.0.1:8317'\n")).unwrap();
+        assert_eq!(one.server.listen.len(), 1);
+        assert_eq!(one.server.listen[0].to_string(), "http://100.64.0.1:8317");
+        let many = Config::parse(&format!(
+            "{base}listen = ['127.0.0.1:8317', 'http://[::1]:8317', 'https://0.0.0.0:9000/']\n"
+        ))
+        .unwrap();
+        let shown: Vec<_> = many.server.listen.iter().map(Listen::to_string).collect();
+        assert_eq!(
+            shown,
+            [
+                "http://127.0.0.1:8317",
+                "http://[::1]:8317",
+                "https://0.0.0.0:9000"
+            ]
+        );
+        // 書いていなければ、証明書と鍵はデータベースと同じフォルダの tls に置く
+        assert_eq!(many.tls_files().key, PathBuf::from("/d/tls/key.pem"));
+        assert!(Config::parse(&format!("{base}listen = []\n")).is_err());
+        assert!(Config::parse(&format!("{base}listen = '100.64.0.1'\n")).is_err());
+        assert!(Config::parse(&format!("{base}listen = 'ftp://100.64.0.1:21'\n")).is_err());
+
+        let tls = Config::parse(&format!(
+            "{base}listen = 'https://100.64.0.1:8317'\n[server.tls]\ncert = '/c/cert.pem'\nkey = '~/key.pem'\n"
+        ))
+        .unwrap();
+        assert_eq!(tls.tls_files().cert, PathBuf::from("/c/cert.pem"));
+        assert!(!tls.tls_files().key.starts_with("~"));
     }
 
     #[test]

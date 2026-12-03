@@ -1,18 +1,85 @@
 # hell-mon
 
-nftables などのログを集計して、Web の画面で見るためのアプリ。ログの読み込みはリーダー（パーサー）に分けてあり、新しい形式はリーダーを足すだけで対応できる。
-
-今あるのは **取り込み**、**画面（ダッシュボード）**、**攻撃元の地図**、**REST API**、**MCP サーバー**: Mac に届いた helium のログを読み、正規化して SQLite に保存し、ブラウザで要約から 1 件の生の行まで掘り下げて見られる。送信元の国と都市を GeoIP で引いて、世界地図にも出す。同じ集計を、トークンで認証する REST API からスクリプトでも、MCP サーバーから AI（Claude など）でも取れる（国別の集計も含む）。
+サーバーに届く攻撃や不審なアクセスのログを集めて数え、「いま何が起きているか」をブラウザと AI から確かめるためのソフトウェア。
 
 ![概観の画面](docs/screenshots/overview.png)
 
+## 何のためのものか
+
+ファイアウォールが止めた通信、SSH のログインの試み、Web サーバーへのアクセスは、それぞれ別のログに、1 日に何千行も書かれる。行のまま読んでも、どこから何がどれだけ来ているのか、いつもと違うのかは分からない。hell-mon はこれらのログを 1 つにまとめて数え、全体の様子から 1 件の生の行まで、たどって見られるようにする。
+
+- 自分でサーバーを運用している人が、手元のマシン（今は Mac）で動かすためのもの
+- ログは外のサービスに預けない。手元の SQLite に置き、元のログファイルは読むだけで書き換えない
+- 人が画面で見るだけでなく、スクリプトや AI（Claude など）が同じ数字を取り出せる
+
+## できること
+
+| | |
+|---|---|
+| 全体を見る | ダッシュボードに、いま届いているログの流れ、種類ごとの件数と前の期間との比較、件数の移り変わり、多い送信元、狙われたポート、曜日と時刻の傾向を出す（[画面](#画面)） |
+| 掘り下げる | 種類、ポート、送信元を押して絞り込み、1 つの送信元の横顔、1 件のイベントの生の行まで進める |
+| どこから来たかを見る | 送信元の国と都市を GeoIP で引き、世界地図にサーバーへ飛ぶ光で出す。アドレスの横にも国が出る（[地図](#地図)） |
+| 送信元の評判を見る | アドレスの横に VirusTotal の評判を赤・黄・緑で出し、押すと VirusTotal のページが開く（[送信元の評判](#送信元の評判virustotal)） |
+| スクリプトから使う | 読み取り専用の REST API。絞り込みの式（`kind:sshd AND country:!JP` など）と、OpenAPI の文書つき（[REST API](#rest-api)） |
+| AI に聞く | MCP サーバー。「今日は何が起きた?」「この IP は何をした?」「どこの国から来ている?」と聞くと、AI が自分で集計して答える（[MCP サーバー](#mcp-サーバー)） |
+| いろいろなログを読む | 今読めるのは、ファイアウォール（ufw と nftables の遮断）、SSH のログインと sudo、nginx のアクセスログ。読み込みはリーダーに分けてあり、新しい形式はリーダーを足して対応する（[リーダーを足す](#リーダーを足す)） |
+| 秘密を残さない | ログに混じったパスワード、トークン、API キーらしい文字列は、取り込むときに `***` に置き換える（[秘密のマスク](#秘密のマスク)） |
+| 簡単に入れる | Ansible の playbook で、本体のビルドから常駐まで、ログを送るサーバーの側の設定までを入れる（[インストール](#インストール)、[ログを送るサーバー](#ログを送るサーバー)） |
+| 閉じた経路で外から開く | 待ち受けるアドレスを選べ（いくつでも）、トークンで認証する。既定はそのマシンの中からだけ（[外から開くとき](#外から開くとき)、[認証](#認証)） |
+
+まだ無いもの: 利用者ごとのログイン（今は共通のトークン）、グループと権限、利用者ごとの画面の調整、複数のサーバーをまとめて見ること、古いイベントの削除（保持期間）、HTTPS（通信は平文の HTTP なので、Tailscale のような閉じた経路で使う）。
+
 ## 全体像
 
-![helium の rsyslog が Mac の外付け SSD に書いたログを hell-mon ingest が読み取り専用で開き、リーダーで正規化して SQLite に保存する。hell-mon serve はそれを読んで画面、REST API、MCP (/mcp) に答え、hell-mon mcp は同じ Mac の AI と標準入出力でつながる。国と都市は GeoIP のデータベースから集計のときに引く](docs/images/overview.svg)
+![helium の rsyslog が Mac の外付け SSD に書いたログを hell-mon ingest が読み取り専用で開き、リーダーで正規化して SQLite に保存する。hell-mon serve はそれを読んで画面、REST API、MCP (/mcp) に答え、hell-mon mcp は同じ Mac の AI と標準入出力でつながる。国と都市は GeoIP のデータベースから集計のときに引く。送信元の評判は serve と mcp が VirusTotal に問い合わせ、結果を SQLite に覚える](docs/images/overview.svg)
 
 図の元は [docs/images/overview.svg](docs/images/overview.svg)（手書きの SVG。ダークモードの色も中に書いてある）。構成が変わったら合わせて直す。
 
-## 構成
+## ソフトウェアの構成
+
+上の図が「何と何がつながっているか」、次の図が「中がどう分かれているか」。
+
+![ログを送るサーバーの rsyslog から届いた行を、取り込み (source.rs、core の envelope と redact、readers、store.rs) が SQLite に保存し、問い合わせ (query.rs と filter.rs、geo.rs、reputation.rs) がそれを読んで、web.rs と mcp.rs がブラウザ、スクリプト、AI に答える](docs/images/architecture.svg)
+
+hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3 つの役割になる。データベースは SQLite のファイル 1 つで、ほかに常駐させるものは無い。
+
+| 起動のしかた | 役割 |
+|---|---|
+| `hell-mon ingest --follow` | 取り込み。ログのファイルを追いかけて読み、SQLite に書く |
+| `hell-mon serve` | 画面、REST API、MCP（HTTP の `/mcp`）を配る |
+| `hell-mon mcp` | AI のクライアントが起動する MCP サーバー（標準入出力） |
+
+**1 行のログがたどる道**
+
+1. ログを送るサーバーの rsyslog が、行を hell-mon のマシンの rsyslog に送る。受け口はそれを `<root>/YYYY/MM/DD/<プログラム名>.log` に追記する。ここまでは hell-mon の外で、hell-mon はこのファイルを読むだけ
+2. `source.rs` が新しいファイルと、前に読んだ続きを見つける。どこまで読んだかはファイルごとに SQLite に覚えている
+3. `crates/core` の `envelope` が、行を「時刻、facility.severity、タグ、本文」に分ける。この外枠はどのログも同じ
+4. 同じく `redact` が、パスワードやトークンらしい部分を `***` に置き換える。これより後ろは、置き換えたあとの行しか見ない
+5. プログラム名に合うリーダー（`readers/firewall`、`auth`、`nginx`）が、本文を正規化イベント `LogEvent` にする。どのログにもある項目（種類、動き、送信元、宛先、ポートなど）は列に、そのログだけの項目（SSH のユーザー名、nginx のパスなど）は `attrs`（JSON）に入れる
+6. `store.rs` が、イベント、事前集計（1 分・1 時間・1 日ごとの件数）、読んだ位置を、1 つのトランザクションで SQLite に書く。途中で止めても、二重に入ったり抜けたりしない
+
+**問い合わせの側**
+
+- 画面も REST API も MCP も、`query.rs` の同じ問い合わせを通る。入口が違うだけなので、同じ条件なら同じ数字になる
+- 件数は事前集計の表から読むので、期間が長くても速い。`events` を読むのは、1 件ずつの一覧と、事前集計に無い項目で絞るときだけ
+- 絞り込みの式（`kind:sshd AND country:!JP`）は `filter.rs` が SQL の条件にする。値はすべてバインドして渡す
+- 国と都市（`geo.rs`）はイベントに保存せず、問い合わせのたびに GeoIP のデータベースから引く。データベースを入れ替えれば、過去のイベントも引き直される
+- 送信元の評判（`reputation.rs`）は VirusTotal に聞いた結果を SQLite に覚え、回数の上限を守りながら少しずつ引く
+- 画面（`web/`、React + Vite + ECharts、地図は d3-geo）はビルドした結果をバイナリに埋め込むので、動かすときに Node.js は要らない
+
+**設計で決めていること**
+
+- 元のログは読むだけ。書き込みも、名前の変更も、削除もしない
+- 秘密は入口で消す。保存する前にマスクするので、データベースにも画面にも AI にも渡らない
+- ログの中の文字列は外から来たもの（攻撃者が書ける）として扱う。画面では必ず文字として出し、AI には指示ではなくデータとして渡す
+- 新しい形式のログは、リーダーを 1 つ足すだけで読める。ファイルの追従や保存は本体が受け持ち、リーダーは「1 行を受け取ってイベントを返す」だけの変換にしてある
+- 既定では外に開かない。待ち受けは 127.0.0.1 で、ほかのアドレスで待ち受けるにはトークンが要る
+
+使っているもの: Rust（tokio、axum、sqlx と SQLite、rmcp、utoipa、maxminddb、reqwest）、React、Vite、ECharts、d3-geo、Ansible。
+
+図の元は [docs/images/architecture.svg](docs/images/architecture.svg)。モジュールの分け方が変わったら合わせて直す。
+
+## フォルダの構成
 
 | 場所 | 中身 |
 |---|---|
@@ -23,11 +90,11 @@ nftables などのログを集計して、Web の画面で見るためのアプ�
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
-| `ansible` | インストールの playbook（ビルド、配置、設定、GeoIP、launchd への登録）。下の「インストール」 |
+| `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd への登録）と、ログを送ってくるサーバーの側（rsyslog の転送）。下の「インストール」と「ログを送るサーバー」 |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
-| `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログで撮ってある |
+| `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログと例示用のアドレスで撮ってあり、評判のアイコンも作りものの値（VirusTotal は呼んでいない） |
 
 ログは helium-audit の rsyslog が Mac の `/Volumes/Data/helium-logs/YYYY/MM/DD/<プログラム名>.log` に書いている。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。hell-mon はこのフォルダを読むだけで、書き換えない。
 
@@ -51,17 +118,52 @@ ansible-playbook install.yml
 | したいこと | コマンド（`ansible` フォルダで） |
 |---|---|
 | ログのフォルダを変えて入れる | `ansible-playbook install.yml -e hellmon_log_root=/path/to/logs`（設定ファイルを新しく作るときだけ効く） |
+| ほかの端末からも開けるようにして入れる | `ansible-playbook install.yml -e '{"hellmon_listen": ["127.0.0.1:8317", "100.64.0.1:8317"]}'`（設定ファイルを新しく作るときだけ効く。すでにあるなら `config.toml` の `[server] listen` を書き換えて、下の行で起動し直す。「外から開くとき」を参照） |
+| 自己署名の証明書も作って入れる（HTTPS） | `ansible-playbook install.yml -e hellmon_tls=true -e '{"hellmon_listen": ["127.0.0.1:8317", "https://100.64.0.1:8317"]}'`（証明書と秘密鍵が無ければ作り、設定に `[server.tls]` が無ければ足す。`listen` は設定ファイルを新しく作るときだけ効くので、すでにあるなら手で `https://` を付ける。「HTTPS」を参照） |
 | 設定ファイルやトークンを変えたあと、起動し直す | `ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false` |
 | Claude Code への MCP の登録もする | `ansible-playbook install.yml -e hellmon_register_mcp=true` |
 | ログインしていなくても動かす（LaunchDaemon） | `ansible-playbook install.yml -e hellmon_launchd_scope=system -K` |
 | 外す（設定とデータは残す） | `ansible-playbook uninstall.yml` |
 
-- 設定できる項目は `ansible/group_vars/all.yml` にまとめてある。いつも同じ値を使うなら、`-e` で渡す代わりにそこを書き換える
+- 設定できる項目は `ansible/group_vars/hellmon.yml` にまとめてある。いつも同じ値を使うなら、`-e` で渡す代わりにそこを書き換える
 - 既定では LaunchAgent として登録するので、そのユーザーが画面にログインしている間だけ動く。SSH だけで使うユーザーや、再起動のあと誰もログインしなくても動かしたいときは `hellmon_launchd_scope=system` にする（sudo のパスワードを聞かれる。プロセスは root ではなく、実行したユーザーで動く）。途中で切り替えるときは、先に前の形で `uninstall.yml` を実行する
 - 動いているかは `launchctl print gui/$(id -u)/com.github.miru.hell-mon.serve`（`system` なら `launchctl print system/com.github.miru.hell-mon.serve`）で見られる。hell-mon 自身のログは `~/Library/Logs/hell-mon/` の `ingest.log`、`serve.log`、`geoip.log`
 - 設定ファイルを既定の場所に置くので、`hell-mon token add script` のように `--config` なしで使える（いまのフォルダに `config.toml` があれば、そちらを先に使う）
-- ほかの Mac に SSH 越しで入れるときは `ansible/inventory.yml` に書く。ビルドは入れる先のマシンでするので、そこにリポジトリと Rust、Node.js が要る
+- ほかの Mac に SSH 越しで入れるときは `ansible/inventory.yml` の `hellmon` に書く。ビルドは入れる先のマシンでするので、そこにリポジトリと Rust、Node.js が要る
 - 読むログのフォルダには何も書かない
+
+## ログを送るサーバー
+
+ログを送ってくるサーバーの側（rsyslog の転送）も、同じ `ansible` フォルダの playbook で入れる。対象は `ansible/inventory.yml` の `sources` に並べたサーバーで、いまは helium の 1 台。Mac から SSH で入り、sudo で設定する。
+
+```
+cd ansible
+ansible-playbook sources.yml --check --diff   # 何が変わるかを見るだけ。サーバーには何も書かない
+ansible-playbook sources.yml                  # 入れる
+```
+
+1. rsyslog が無ければ入れる
+2. 転送の設定を `/etc/rsyslog.d/` に置く。journal とカーネルのログ（ufw・nft の遮断）のすべてと、設定に書いたファイル（nginx など）を、Mac の rsyslog へ TCP で送る。Mac が止まっているあいだはサーバーのディスクにためて、戻ったら順に送る
+3. 置いた設定を `rsyslogd -N1` で確かめてから、rsyslog を起動し直す。誤りがあれば元に戻して止まり、起動し直さない
+4. `logsource_auditd: true` のサーバーでは、auditd の syslog プラグインを有効にする（元の設定は控えておく）
+5. テストの行（タグ `hellmon-forward`）を出し、Mac の受け口に届くかを見る
+
+| したいこと | コマンド（`ansible` フォルダで） |
+|---|---|
+| 1 台だけ | `ansible-playbook sources.yml --limit helium` |
+| 外す（元に戻す） | `ansible-playbook sources.yml -e logsource_state=absent --limit helium` |
+| sudo にパスワードが要るサーバー | `-K` を付ける |
+
+サーバーを増やすときは、次の 3 つをする。
+
+1. `ansible/inventory.yml` の `sources` にそのサーバーを足す（名前、アドレス、SSH のユーザー）
+2. ファイルにしか出ないログや auditd を送るなら、`ansible/host_vars/<名前>.yml` に書く（[helium の例](ansible/host_vars/helium.yml)。項目の一覧は [roles/log_source/defaults/main.yml](ansible/roles/log_source/defaults/main.yml)）
+3. `ansible-playbook sources.yml --limit <名前>`
+
+- 送り先（Mac のアドレスとポート）は `ansible/group_vars/sources.yml` にある
+- helium は、helium-audit の `server/logforward/apply.sh` で手で入れたものと同じ内容になる。設定ファイルとキューの名前もそのまま使う（`host_vars/helium.yml`）
+- Mac の受け口（helium-audit の `mac/logs`）は、まだこの playbook の外にある。いまは helium からだけ受け付け、サーバーの名前で分けずに保存するので、2 台目を足すときは受け口の側も直す必要がある
+- サーバーのログのファイルは読むだけで、書き換えない
 
 ## 手で動かす
 
@@ -87,7 +189,7 @@ cd web && npm ci && npm run build && cd ..
 cargo build --release        # web/dist をバイナリに埋め込む
 ```
 
-`ingest --follow` と `serve` は別々のプロセスで動かす。`serve` はデータベースを読むだけで、何も書かない。
+`ingest --follow` と `serve` は別々のプロセスで動かす。`serve` はイベントと集計を読むだけで、データベースに書くのは VirusTotal で引いた評判の控えだけ（下の「送信元の評判」。API キーが無ければ何も書かない）。
 
 - どこまで読んだかはファイルごとに SQLite に覚えていて、次は続きから読む。イベント、集計、読んだ位置は 1 つのトランザクションで書くので、途中で止めても二重に入らない
 - リーダーが無いファイル（`audispd.log` など）は開かない。リーダーを足したあとで読ませれば、過去の分も先頭から取り込まれる
@@ -188,17 +290,83 @@ api_key = "…"          # 環境変数 HELL_MON_VIRUSTOTAL_API_KEY があれば
 
 ### 外から開くとき
 
-既定ではこのマシンの中（127.0.0.1）からだけ開ける。Tailscale などの閉じた経路で別の端末から開くなら、先にトークンを作り（下の「認証」）、`config.toml` に書く:
+既定ではこのマシンの中（127.0.0.1）からだけ開ける。別の端末から開くなら、先にトークンを作り（下の「認証」）、待ち受けるアドレスを `config.toml` に書いて、`serve` を起動し直す:
 
 ```toml
 [server]
-listen = "100.64.0.1:8317"              # 待ち受けるアドレス
-allowed_hosts = ["mac.example.ts.net"]  # アドレスでなく名前で開くときだけ要る
+listen = ["127.0.0.1:8317", "100.64.0.1:8317"]  # 待ち受けるアドレスとポート。1 つなら listen = "100.64.0.1:8317" でもよい
+allowed_hosts = ["mac.example.ts.net"]          # アドレスでなく名前で開くときだけ要る
 ```
 
+| `listen` に書くもの | 届く範囲 |
+|---|---|
+| `127.0.0.1:8317`（既定） | このマシンの中だけ |
+| `100.64.0.1:8317` のような、このマシンのアドレス | そのアドレスに届く相手だけ（Tailscale のアドレスなら tailnet の中だけ） |
+| `0.0.0.0:8317`（IPv6 は `[::]:8317`） | このマシンのすべてのアドレス。LAN も含む |
+
+アドレスの先頭に `https://` を付けると、そのアドレスは HTTPS で待ち受ける（下の「HTTPS」）。付けないか `http://` なら平文の HTTP。
+
+- 外向けのアドレスだけを書くと 127.0.0.1 では開けなくなる。この文書の例や手元のスクリプトをそのまま使うなら、上のように 127.0.0.1 も並べておく
+- 1 回だけ試すなら `hell-mon serve --listen 127.0.0.1:8317 --listen 100.64.0.1:8317`（設定ファイルより優先する）
 - トークンが 1 つも無いまま 127.0.0.1 以外で待ち受けようとすると、`serve` は起動しない
+- 書いたアドレスのどれかで待ち受けられないと、`serve` は起動しない。Mac の起動のすぐあとは Tailscale のアドレスがまだ無いことがあるが、launchd が 10 秒おきに起動し直すので、アドレスが付いたところで動き出す
 - `Host` ヘッダーがアドレスそのもの、`localhost`、`allowed_hosts` の名前のどれでもない要求は断る（悪意のあるページがブラウザ越しに読むのを防ぐため）
-- 通信は平文の HTTP なので、インターネットに直接は出さないこと
+- macOS のファイアウォールを入れていると、最初に外から届いたときに許可を聞かれることがある
+
+外から届くようにしたとき、何が守られているか:
+
+| 入口 | 認証 |
+|---|---|
+| データを返す API（`/api/v1/…`）と MCP（`/mcp`） | トークンが要る |
+| 画面 | 画面そのもの（HTML と JavaScript）は誰でも取れるが、ログの中身は入っていない。データは API から取るので、トークンを入れるまで何も出ない |
+| API の文書（`/api/docs/`、`/api/v1/openapi.json`） | 認証なし。どんな API があるかは読めるが、データは返さない |
+
+- **平文の HTTP では、途中の経路を見られる相手にトークンもログの中身もそのまま読める**。HTTP のまま外に向けるのは、Tailscale（WireGuard で暗号化される）のような閉じた経路か、信用できる LAN の中だけにする。それ以外は HTTPS にする。127.0.0.1 以外を HTTP で待ち受けると、`serve` は起動のときに警告をログに出す
+- トークンは 256 ビットの乱数なので、総当たりで当てられる心配はない。漏れたと思ったら `hell-mon token remove` で消して作り直す
+
+### HTTPS
+
+HTTP か HTTPS かは、`listen` のアドレスごとに決める。`https://` を付けたアドレスが 1 つでもあれば、証明書と秘密鍵（PEM のファイル）の場所を `[server.tls]` に書く:
+
+```toml
+[server]
+listen = ["127.0.0.1:8317", "https://100.64.0.1:8317"]   # 手元は HTTP のまま、外向けは HTTPS
+
+[server.tls]
+cert = "~/Library/Application Support/hell-mon/tls/cert.pem"   # 証明書。中間の証明書があれば続けて同じファイルに入れる
+key = "~/Library/Application Support/hell-mon/tls/key.pem"     # 秘密鍵
+```
+
+証明書の用意のしかたは 3 つある。どれも置くのはファイル 2 つで、hell-mon から見た扱いは同じ。
+
+| 証明書 | 用意のしかた | 向いている場面 |
+|---|---|---|
+| 自己署名 | `hell-mon tls generate`（下） | LAN やアドレスで開くとき。ブラウザは最初に警告を出す |
+| Tailscale | `tailscale cert --cert-file cert.pem --key-file key.pem mac.example.ts.net`（tailnet で HTTPS を有効にしておく） | Tailscale の名前で開くとき。Let's Encrypt の証明書なので警告は出ない。`allowed_hosts` にその名前を足す |
+| 自分で用意したもの | Let's Encrypt や自分の認証局で作った PEM を置く | 自分のドメインで開くとき |
+
+自己署名の証明書は hell-mon が作れる:
+
+```
+hell-mon tls generate                          # 証明書と秘密鍵を作る。置く先は [server.tls] の cert と key、
+                                               # 書いていなければデータベースと同じフォルダの tls/cert.pem と tls/key.pem
+hell-mon tls generate --name mac.local         # 開くときに使う名前やアドレスを足す（何度も書ける）
+hell-mon tls generate --force                  # 作り直す（期限が近づいたとき）
+hell-mon tls check                             # いまの証明書と秘密鍵を読めるか確かめ、フィンガープリントを表示する
+```
+
+- 証明書には `localhost`、`127.0.0.1`、`::1`、設定の `listen` のアドレス、`allowed_hosts` の名前が入る。`0.0.0.0` で待ち受けるときは、開くときに使うアドレスを `--name` で足す。先に `listen` と `allowed_hosts` を書いてから作るとよい
+- 有効な期間は 825 日（`--days` で短くできる。これより長い証明書は macOS や iOS が受け付けない）
+- 自己署名なので、ブラウザは最初に「安全ではない」と警告する。`generate` が表示する SHA-256 と、ブラウザが出す証明書のフィンガープリントが同じことを確かめてから進むか、`cert.pem` を端末に信頼させる（Mac ならキーチェーンアクセスに入れて「常に信頼」）。`cert.pem` は秘密ではないので、ほかの端末に写してよい
+- スクリプトからは `curl --cacert cert.pem https://…`、Claude Code から `/mcp` につなぐときは環境変数 `NODE_EXTRA_CA_CERTS=/path/to/cert.pem` で、自己署名の証明書を信頼させる
+
+秘密鍵の扱い:
+
+- 秘密鍵のファイルは持ち主だけが読めるようにする（`chmod 600`）。ほかの人にも読める置き方だと、`serve` は起動しない。`generate` は最初からそう作る
+- 秘密鍵はリポジトリに入れない。hell-mon は秘密鍵の中身を画面にもログにも出さない（出すのはファイルの場所と、証明書のフィンガープリントだけ）
+- 証明書と秘密鍵のファイルが新しくなると、`serve` は 30 秒以内に読み直す。起動し直さなくてよいので、`tailscale cert` や certbot の更新を定期的に動かしておくだけで済む。読み直せなかったとき（鍵と証明書が対になっていないなど）は、前の証明書のまま動き続け、ログにエラーを出す
+- HTTPS で開いた画面のセッションのクッキーには `Secure` が付き、平文の HTTP には送られない
+- 使えるのは TLS 1.2 と 1.3。HTTP から HTTPS への自動の転送はしない（HTTPS のポートに HTTP でつなぐと、つながらない）
 
 ## 認証
 
@@ -295,7 +463,7 @@ curl -G http://127.0.0.1:8317/api/v1/aggregate --data-urlencode 'range=7d' \
 
 ## MCP サーバー
 
-AI（Claude など）が、画面や REST API と同じ集計を自分で問い合わせるための入口。「今日は何が起きた?」「この IP は何をした?」のように聞くと、AI がツールを呼んで調べる。ツールはどれも読むだけで、データベースにもログにも書かない。
+AI（Claude など）が、画面や REST API と同じ集計を自分で問い合わせるための入口。「今日は何が起きた?」「この IP は何をした?」のように聞くと、AI がツールを呼んで調べる。ツールはどれも読むだけで、ログにもイベントにも書かない（データベースに書くのは、`lookup_ip` などが VirusTotal で引いた評判の控えだけ）。
 
 つなぎ方は 2 つある。中身は同じ。
 
@@ -347,7 +515,7 @@ claude mcp add --transport http hell-mon http://<アドレス>:8317/mcp \
   --header "Authorization: Bearer hellmon_…"
 ```
 
-通信は平文の HTTP なので、Tailscale のような閉じた経路でだけ使うこと。
+平文の HTTP は Tailscale のような閉じた経路でだけ使うこと。それ以外は HTTPS で待ち受けて `https://` でつなぐ（上の「HTTPS」）。
 
 ### Claude Desktop から使う
 
@@ -401,6 +569,8 @@ curl -s http://127.0.0.1:8317/mcp \
 | `rollup_1m` / `rollup_1h` / `rollup_1d` | `(区間, kind, action, src_ip, dst_port, proto)` ごとの件数 |
 | `parse_errors` | 読めなかった行と理由 |
 | `checkpoints` | ファイルごとの読み終えた位置 |
+| `ip_reputation` | VirusTotal で引いた送信元アドレスの評判（`red` / `yellow` / `green` か、記録なし）と、引いた時刻 |
+| `vt_requests` | VirusTotal に問い合わせた時刻。1 分と 1 日の回数の上限を守るために数える |
 
 `kind` と `action`:
 

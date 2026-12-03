@@ -36,6 +36,13 @@ schemars = "1"
 maxminddb = "0.33.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 
+# HTTPS で待ち受ける。暗号の実装は reqwest と同じ aws-lc-rs
+axum-server = { version = "0.9.2", features = ["tls-rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+rustls-pki-types = "1"
+# 自己署名の証明書を作る (hell-mon tls generate)
+rcgen = { version = "0.14.10", default-features = false, features = ["pem", "aws_lc_rs"] }
+
 [dev-dependencies]
 http-body-util = "0.1.5"
 tempfile.workspace = true

@@ -461,6 +461,20 @@ async fn http_needs_a_token_once_one_exists_and_checks_the_host() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = post(&app, "evil.example", Some(&token), list).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // HTTP/2 (HTTPS) は Host ヘッダーの代わりに URL に名前が入る。同じように確かめる
+    for (uri, expected) in [
+        ("https://127.0.0.1:8317/api/v1/openapi.json", StatusCode::OK),
+        ("https://mac.example/api/v1/openapi.json", StatusCode::OK),
+        (
+            "https://evil.example/api/v1/openapi.json",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let req = Request::get(uri).body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), expected, "{uri}");
+    }
 }
 
 #[tokio::test]

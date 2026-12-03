@@ -1,5 +1,4 @@
 use std::io::IsTerminal as _;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,7 +6,7 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use clap::{Parser as _, Subcommand};
 use hell_mon::auth::{Auth, TokenFile};
-use hell_mon::config::Config;
+use hell_mon::config::{Config, Listen};
 use hell_mon::ingest::{run_once, Stats};
 use hell_mon::store::SqliteStore;
 use tracing::Level;
@@ -41,9 +40,10 @@ enum Command {
         /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
         #[arg(short, long)]
         config: Option<PathBuf>,
-        /// 待ち受けるアドレス。設定ファイルの [server] listen より優先する
+        /// 待ち受けるアドレス (127.0.0.1:8317 か https://127.0.0.1:8317 の形)。何度も書ける。
+        /// 設定ファイルの [server] listen より優先する
         #[arg(short, long)]
-        listen: Option<SocketAddr>,
+        listen: Vec<Listen>,
     },
     /// AI のクライアントから起動して使う MCP サーバー (標準入出力で話す)
     Mcp {
@@ -58,6 +58,14 @@ enum Command {
         config: Option<PathBuf>,
         #[command(subcommand)]
         action: TokenAction,
+    },
+    /// HTTPS の証明書を作る、確かめる
+    Tls {
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
+        #[arg(short, long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        action: TlsAction,
     },
     /// パーサー (定義ファイルの形式も含む) と、それぞれが出す項目を表示する
     Parsers {
@@ -86,6 +94,26 @@ enum FormatsAction {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+}
+
+#[derive(Subcommand)]
+enum TlsAction {
+    /// 自己署名の証明書と秘密鍵を作る。置く先は [server.tls] の cert と key、
+    /// 書いていなければデータベースと同じフォルダの tls/cert.pem と tls/key.pem
+    Generate {
+        /// 証明書に書く名前やアドレス (開くときに使うもの)。何度も書ける。localhost と 127.0.0.1、
+        /// ::1、設定の listen のアドレスと allowed_hosts の名前は、書かなくても入る
+        #[arg(short, long)]
+        name: Vec<String>,
+        /// 有効な日数
+        #[arg(long, default_value_t = 825)]
+        days: u32,
+        /// すでにある証明書と秘密鍵を作り直す
+        #[arg(long)]
+        force: bool,
+    },
+    /// いまの証明書と秘密鍵を読めるか確かめ、証明書のフィンガープリントを表示する
+    Check,
 }
 
 #[derive(Subcommand)]
@@ -152,18 +180,43 @@ async fn main() -> Result<()> {
         Command::Serve { config, listen } => {
             let config = Config::load(&Config::locate(config))?;
             let parsers = hell_mon::parsers(&config)?;
-            let listen = listen.unwrap_or(config.server.listen);
+            let listen = if listen.is_empty() {
+                config.server.listen.clone()
+            } else {
+                listen
+            };
             let tokens = TokenFile::load(&config.token_file())?;
             if tokens.entries.is_empty() {
-                if !listen.ip().is_loopback() {
+                if let Some(open) = listen.iter().find(|l| !l.addr.ip().is_loopback()) {
                     bail!(
-                        "{listen} はこのマシンの外からも届くのに、トークンが 1 つも無い。\
+                        "{open} はこのマシンの外からも届くのに、トークンが 1 つも無い。\
                          先に `hell-mon token add <名前>` でトークンを作ること"
                     );
                 }
                 tracing::info!("トークンが無いので、認証なしで動く (このマシンの中からだけ届く)");
             } else {
                 tracing::info!("トークン {} 個で認証する", tokens.entries.len());
+            }
+            let tls = if listen.iter().any(|l| l.tls) {
+                if config.server.tls.is_none() {
+                    bail!(
+                        "https:// で待ち受けるには、設定の [server.tls] に証明書 (cert) と秘密鍵 (key) を書く。\
+                         自己署名のものは `hell-mon tls generate` で作れる"
+                    );
+                }
+                let files = config.tls_files();
+                let tls = files.load().await?;
+                tracing::info!("証明書 {} で HTTPS を使う", files.cert.display());
+                tokio::spawn(files.watch(tls.clone()));
+                Some(tls)
+            } else {
+                None
+            };
+            if let Some(open) = listen.iter().find(|l| !l.tls && !l.addr.ip().is_loopback()) {
+                tracing::warn!(
+                    "{open} は平文の HTTP。経路を見られる相手にはトークンもログも読めるので、\
+                     閉じた経路 (Tailscale など) でだけ使うこと"
+                );
             }
             let store = SqliteStore::open(&config.database).await?;
             let home = config.geoip.home.map(|h| hell_mon::geo::Home {
@@ -190,8 +243,9 @@ async fn main() -> Result<()> {
                 auth: Arc::new(Auth::new(&tokens)),
                 geo,
                 mcp_max_output_chars: config.mcp.max_output_chars,
+                secure: false,
             };
-            hell_mon::web::serve(listen, state).await?;
+            hell_mon::web::serve(&listen, tls, state).await?;
         }
         Command::Mcp { config } => {
             // 標準出力は MCP のやり取りに使うので、ログは標準エラーにだけ出す (上で設定済み)
@@ -210,6 +264,43 @@ async fn main() -> Result<()> {
             )))
             .with_max_output_chars(config.mcp.max_output_chars);
             hell_mon::mcp::serve_stdio(server).await?;
+        }
+        Command::Tls { config, action } => {
+            let config = Config::load(&Config::locate(config))?;
+            let files = config.tls_files();
+            match action {
+                TlsAction::Generate { name, days, force } => {
+                    let mut names: Vec<String> =
+                        vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+                    names.extend(config.server.listen.iter().map(|l| l.addr.ip().to_string()));
+                    names.extend(config.server.allowed_hosts.iter().cloned());
+                    names.extend(name);
+                    let made = hell_mon::tls::generate(&names, days)?;
+                    made.write(&files, force)?;
+                    println!("証明書: {}", files.cert.display());
+                    println!("秘密鍵: {} (持ち主だけが読める)", files.key.display());
+                    println!("名前: {}", made.names.join(", "));
+                    println!("有効: {} 日", made.days);
+                    println!("SHA-256: {}", made.fingerprint);
+                    if config.server.tls.is_none() {
+                        eprintln!(
+                            "\n使うには、設定ファイルに次を足し、listen のアドレスの先頭に https:// を付ける:\n\n\
+                             [server.tls]\ncert = {:?}\nkey = {:?}",
+                            files.cert, files.key
+                        );
+                    }
+                    eprintln!(
+                        "\n自己署名なので、ブラウザは最初に警告を出す。上の SHA-256 と、\
+                         ブラウザが出す証明書のフィンガープリントが同じことを確かめること"
+                    );
+                }
+                TlsAction::Check => {
+                    files.load().await?;
+                    println!("証明書: {}", files.cert.display());
+                    println!("秘密鍵: {}", files.key.display());
+                    println!("SHA-256: {}", files.fingerprint()?);
+                }
+            }
         }
         Command::Token { config, action } => {
             let path = Config::load(&Config::locate(config))?.token_file();

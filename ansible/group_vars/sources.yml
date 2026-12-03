@@ -1,0 +1,6 @@
+# ログを送ってくるサーバー (sources) に共通の設定。サーバーごとに変えるものは host_vars/<名前>.yml に書く。
+# 項目の一覧と既定の値は roles/log_source/defaults/main.yml にある。
+
+# 送り先: Mac の rsyslog (Tailscale のアドレス)。受け口は helium-audit の mac/logs
+logsource_target: 100.64.0.1
+logsource_port: 10514

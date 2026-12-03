@@ -1,0 +1,26 @@
+- name: 転送の設定を消す
+  ansible.builtin.file:
+    path: "{{ logsource_conf }}"
+    state: absent
+  notify: rsyslog を起動し直す
+
+- name: auditd のプラグインの控えがあるか見る
+  ansible.builtin.stat:
+    path: "{{ logsource_auditd_backup }}"
+  register: backup
+
+- name: auditd のプラグインを元に戻す
+  ansible.builtin.copy:
+    src: "{{ logsource_auditd_backup }}"
+    dest: "{{ logsource_auditd_plugin }}"
+    remote_src: true
+    mode: preserve
+  when: backup.stat.exists
+  notify: auditd に設定を読み直させる
+
+- name: ここまでの変更を効かせる
+  ansible.builtin.meta: flush_handlers
+
+- name: 残したもの
+  ansible.builtin.debug:
+    msg: "ためていたキュー (/var/spool/rsyslog/{{ logsource_queue_name }}*) は、残っていれば手で消す"

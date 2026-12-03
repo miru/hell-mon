@@ -5,9 +5,9 @@
 #
 # やること: 画面とバイナリのビルド、バイナリの配置、設定ファイルの用意 (あれば書き換えない)、
 # GeoIP のデータベースの取得、launchd への登録 (ingest --follow、serve、月 1 回の GeoIP の更新)。
-# 読むログのフォルダには何も書かない。設定できる項目は group_vars/all.yml にある。
+# 読むログのフォルダには何も書かない。設定できる項目は group_vars/hellmon.yml にある。
 - name: hell-mon を入れる
-  hosts: all
+  hosts: hellmon
   vars:
     hellmon_os: "{{ ansible_facts.system }}"
     hellmon_system: "{{ hellmon_launchd_scope == 'system' }}"
@@ -17,8 +17,15 @@
     hellmon_fetch_geoip: "{{ hellmon_data_dir }}/fetch-geoip.sh"
     hellmon_domain: "{{ 'system' if hellmon_system else 'gui/' ~ ansible_facts.user_uid }}"
     hellmon_plist_dir: "{{ '/Library/LaunchDaemons' if hellmon_system else ansible_facts.user_dir ~ '/Library/LaunchAgents' }}"
-    hellmon_listen: >-
-      {{ hellmon_config_text | regex_search('(?m)^\s*listen\s*=\s*"([^"]+)"', '\1') | default(['127.0.0.1:8317'], true) | first }}
+    # 設定ファイルの listen の最初のアドレス (配列でも 1 つの文字列でも)。待ち受けの確認に使う。
+    # 0.0.0.0 と [::] はすべてのアドレスという意味なので、このマシン自身のアドレスで確かめる
+    hellmon_first_listen: >-
+      {{ hellmon_config_text | regex_search('(?m)^\s*listen\s*=\s*\[?\s*["\'](?:https?://)?([^"\'/]+)/?["\']', '\1') | default(['127.0.0.1:8317'], true) | first }}
+    hellmon_first_scheme: >-
+      {{ 'https' if hellmon_config_text is search('(?m)^\s*listen\s*=\s*\[?\s*["\']https://') else 'http' }}
+    hellmon_check_host: >-
+      {{ hellmon_first_listen | regex_replace(':[0-9]+$', '') | regex_replace('^\[(.*)\]$', '\1') | regex_replace('^0\.0\.0\.0$', '127.0.0.1') | regex_replace('^::$', '::1') }}
+    hellmon_check_port: "{{ hellmon_first_listen | regex_search('[0-9]+$') }}"
     # rustup と Homebrew が入れる場所。SSH 越しだと PATH に入っていないことがある
     hellmon_tool_env:
       PATH: "{{ ansible_facts.user_dir }}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:{{ ansible_facts.env.PATH }}"
@@ -41,7 +48,10 @@
         that:
           - hellmon_os == 'Darwin'
           - hellmon_launchd_scope in ['user', 'system']
-        fail_msg: "この playbook は macOS 用。hellmon_launchd_scope は user か system"
+          - hellmon_listen is sequence and hellmon_listen is not string and hellmon_listen | length > 0
+        fail_msg: >-
+          この playbook は macOS 用。hellmon_launchd_scope は user か system。
+          hellmon_listen は ["127.0.0.1:8317"] のような配列
         quiet: true
 
     # ---- ビルド
@@ -192,6 +202,40 @@
           もう一度この playbook を実行すれば取り直す。
       when: hellmon_geoip | bool and geoip_fetch.rc | default(0) != 0
 
+    # ---- HTTPS の証明書 (自己署名)。秘密鍵の中身は表示しない
+
+    - name: 設定ファイルに [server.tls] が無ければ足す
+      ansible.builtin.blockinfile:
+        path: "{{ hellmon_config }}"
+        marker: "# {mark} ansible/install.yml が足した HTTPS の設定"
+        prepend_newline: true
+        block: |
+          [server.tls]
+          cert = {{ (hellmon_data_dir ~ '/tls/cert.pem') | to_json }}
+          key = {{ (hellmon_data_dir ~ '/tls/key.pem') | to_json }}
+      when:
+        - hellmon_tls | bool
+        - hellmon_config_text is not search('(?m)^\s*\[server\.tls\]')
+
+    - name: 自己署名の証明書と秘密鍵を作る (すでにあれば何もしない)
+      ansible.builtin.command:
+        argv: >-
+          {{ [hellmon_bin, 'tls', 'generate', '--config', hellmon_config]
+             + (hellmon_tls_names | map('regex_replace', '^', '--name=') | list) }}
+        creates: "{{ hellmon_data_dir }}/tls/key.pem"
+      register: tls_generate
+      # 使う人が自分で [server.tls] を書いた設定には手を出さない
+      when:
+        - hellmon_tls | bool
+        - >-
+          hellmon_config_text is not search('(?m)^\s*\[server\.tls\]')
+          or hellmon_config_text is search('ansible/install.yml が足した HTTPS の設定')
+
+    - name: 証明書のフィンガープリント
+      ansible.builtin.debug:
+        msg: "{{ tls_generate.stdout_lines }}"
+      when: tls_generate is changed
+
     - name: 設定ファイルを hell-mon が読めるか確かめる
       ansible.builtin.command:
         argv: ["{{ hellmon_bin }}", token, list, --config, "{{ hellmon_config }}"]
@@ -216,10 +260,12 @@
 
     - name: serve が待ち受けるまで待つ
       ansible.builtin.wait_for:
-        host: "{{ hellmon_listen | regex_replace(':[0-9]+$', '') | regex_replace('^\\[(.*)\\]$', '\\1') }}"
-        port: "{{ hellmon_listen | regex_search('[0-9]+$') }}"
+        host: "{{ hellmon_check_host }}"
+        port: "{{ hellmon_check_port }}"
         timeout: 30
-        msg: "serve が {{ hellmon_listen }} で待ち受けない。{{ hellmon_log_dir }}/serve.log を見ること"
+        msg: >-
+          serve が {{ hellmon_first_listen }} で待ち受けない。{{ hellmon_log_dir }}/serve.log を見ること
+          (127.0.0.1 以外で待ち受けるなら、先に hell-mon token add <名前> でトークンを作る)
       when: hellmon_service | bool
 
     # ---- Claude Code
@@ -242,7 +288,7 @@
     - name: 終わり
       ansible.builtin.debug:
         msg:
-          - "画面: http://{{ hellmon_listen }}"
+          - "画面: {{ hellmon_first_scheme }}://{{ '[' ~ hellmon_check_host ~ ']' if ':' in hellmon_check_host else hellmon_check_host }}:{{ hellmon_check_port }}"
           - "設定: {{ hellmon_config }}"
           - "ログ: {{ hellmon_log_dir }}"
           - "MCP: claude mcp add --scope user hell-mon -- '{{ hellmon_bin }}' mcp --config '{{ hellmon_config }}'"

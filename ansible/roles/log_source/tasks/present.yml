@@ -1,0 +1,127 @@
+- name: rsyslog が入っているか見る
+  ansible.builtin.command:
+    argv: [rsyslogd, -v]
+  register: rsyslogd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: rsyslog を入れる
+  ansible.builtin.package:
+    name: rsyslog
+    state: present
+  when: rsyslogd.rc != 0
+
+# ---- 転送の設定
+
+- name: いまの転送の設定があるか見る
+  ansible.builtin.stat:
+    path: "{{ logsource_conf }}"
+  register: old_conf
+
+- name: いまの転送の設定を覚えておく
+  ansible.builtin.slurp:
+    src: "{{ logsource_conf }}"
+  register: old_conf_body
+  when: old_conf.stat.exists
+
+# 置いたら rsyslogd -N1 で全体を確かめる。誤りがあれば元に戻して止まる (rsyslog は起動し直さない)
+- name: 転送の設定を置いて確かめる
+  block:
+    - name: 転送の設定を置く
+      ansible.builtin.template:
+        src: forward.conf.j2
+        dest: "{{ logsource_conf }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: conf
+      notify:
+        - rsyslog を起動し直す
+        - テストの行を出す
+
+    - name: rsyslog の設定を確かめる (rsyslogd -N1)
+      ansible.builtin.command:
+        argv: [rsyslogd, -N1]
+      changed_when: false
+      when: conf is changed
+  rescue:
+    - name: 転送の設定を元に戻す
+      ansible.builtin.copy:
+        content: "{{ old_conf_body.content | b64decode }}"
+        dest: "{{ logsource_conf }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when: old_conf.stat.exists
+
+    - name: 置いた転送の設定を消す
+      ansible.builtin.file:
+        path: "{{ logsource_conf }}"
+        state: absent
+      when: not old_conf.stat.exists
+
+    - name: rsyslog の設定に誤りがある
+      ansible.builtin.fail:
+        msg: "rsyslogd -N1 が通らなかったので、{{ logsource_conf }} を元に戻した。rsyslog は起動し直していない"
+
+# ---- auditd
+
+- name: auditd のレコードも送る
+  when: logsource_auditd | bool
+  block:
+    - name: auditd の syslog プラグインの設定があるか見る
+      ansible.builtin.stat:
+        path: "{{ logsource_auditd_plugin }}"
+      register: plugin
+
+    - name: プラグインの設定が無い
+      ansible.builtin.debug:
+        msg: "注意: {{ logsource_auditd_plugin }} が無い。auditd (と audispd-plugins) を入れてから、もう一度実行すること。auditd の転送は設定していない"
+      when: not plugin.stat.exists
+
+    - name: プラグインの元の設定を控える (控えがあれば上書きしない)
+      ansible.builtin.copy:
+        src: "{{ logsource_auditd_plugin }}"
+        dest: "{{ logsource_auditd_backup }}"
+        remote_src: true
+        force: false
+        mode: preserve
+      when: plugin.stat.exists
+
+    - name: プラグインを local6 で有効にする
+      ansible.builtin.lineinfile:
+        path: "{{ logsource_auditd_plugin }}"
+        regexp: "^{{ item.key }} *="
+        line: "{{ item.key }} = {{ item.value }}"
+      loop:
+        - { key: active, value: "yes" }
+        - { key: args, value: LOG_INFO LOG_LOCAL6 }
+      loop_control:
+        label: "{{ item.key }}"
+      when: plugin.stat.exists
+      notify:
+        - auditd に設定を読み直させる
+        - テストの行を出す
+
+# ---- 確かめる
+
+- name: ここまでの変更を効かせる
+  ansible.builtin.meta: flush_handlers
+
+- name: 送り先に届くか見る
+  ansible.builtin.wait_for:
+    host: "{{ logsource_target }}"
+    port: "{{ logsource_port }}"
+    timeout: 5
+  register: reach
+  failed_when: false
+  check_mode: false
+
+- name: 送り先に届かない
+  ansible.builtin.debug:
+    msg: >-
+      注意: {{ logsource_target }}:{{ logsource_port }} に届かない。受け口 (Mac の rsyslog) が動いているか、
+      そちらでこのサーバーからの接続を許しているかを見ること。
+      届くようになるまで、ログは /var/spool/rsyslog/{{ logsource_queue_name }}* にたまる
+  when: reach.state is not defined

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,7 +28,10 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
 use utoipa_swagger_ui::SwaggerUi;
 
+use axum_server::tls_rustls::RustlsConfig;
+
 use crate::auth::{Auth, SESSION_COOKIE, SESSION_SECONDS};
+use crate::config::Listen;
 use crate::filter::{self, Column, Field, Filter};
 use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Place};
 use crate::mcp::{self, HellMonMcp};
@@ -56,6 +59,8 @@ pub struct AppState {
     pub reputation: Arc<Reputation>,
     /// MCP の 1 つのツールの結果の長さの上限 (文字数)
     pub mcp_max_output_chars: usize,
+    /// HTTPS で届いた要求に答えている。セッションのクッキーに `Secure` を付ける
+    pub secure: bool,
 }
 
 /// API の文書 (OpenAPI)。`/api/v1/openapi.json` で配り、`/api/docs` で読める
@@ -151,14 +156,70 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-pub async fn serve(listen: SocketAddr, state: AppState) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    tracing::info!("http://{} で待ち受ける", listener.local_addr()?);
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(async {
+/// `listen` のアドレスすべてで待ち受ける。1 つでも開けなければ、どれも配らずに失敗する。
+/// `tls` は HTTPS のアドレスがあるときに要る
+pub async fn serve(
+    listen: &[Listen],
+    tls: Option<RustlsConfig>,
+    state: AppState,
+) -> anyhow::Result<()> {
+    let mut listeners = Vec::new();
+    for (i, entry) in listen.iter().enumerate() {
+        if listen[..i].iter().any(|l| l.addr == entry.addr) {
+            anyhow::bail!("listen に {} が 2 度ある", entry.addr);
+        }
+        if entry.tls && tls.is_none() {
+            anyhow::bail!("{entry} で待ち受けるには [server.tls] に証明書と秘密鍵を書く");
+        }
+        let listener = std::net::TcpListener::bind(entry.addr).map_err(|e| {
+            anyhow::anyhow!(
+                "{} で待ち受けられない: {e} (このマシンに無いアドレスか、ポートが使われている)",
+                entry.addr
+            )
+        })?;
+        listener.set_nonblocking(true)?;
+        tracing::info!(
+            "{}://{} で待ち受ける",
+            entry.scheme(),
+            listener.local_addr()?
+        );
+        listeners.push((listener, entry.tls));
+    }
+    anyhow::ensure!(!listeners.is_empty(), "待ち受けるアドレスが無い");
+    let plain = router(AppState {
+        secure: false,
+        ..state.clone()
+    });
+    let secure = router(AppState {
+        secure: true,
+        ..state
+    });
+    // Ctrl-C を 1 度受けたら、すべての待ち受けを止める。つながったままの相手 (SSE) は少しだけ待つ
+    let handle = axum_server::Handle::new();
+    tokio::spawn({
+        let handle = handle.clone();
+        async move {
             let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+            handle.graceful_shutdown(Some(Duration::from_secs(3)));
+        }
+    });
+    let mut servers = tokio::task::JoinSet::new();
+    for (listener, is_tls) in listeners {
+        let handle = handle.clone();
+        match (&tls, is_tls) {
+            (Some(tls), true) => {
+                let server = axum_server::from_tcp_rustls(listener, tls.clone())?.handle(handle);
+                servers.spawn(server.serve(secure.clone().into_make_service()));
+            }
+            _ => {
+                let server = axum_server::from_tcp(listener)?.handle(handle);
+                servers.spawn(server.serve(plain.clone().into_make_service()));
+            }
+        }
+    }
+    while let Some(done) = servers.join_next().await {
+        done??;
+    }
     Ok(())
 }
 
@@ -167,10 +228,12 @@ pub async fn serve(listen: SocketAddr, state: AppState) -> anyhow::Result<()> {
 /// 認証とは別に、悪意のあるページが自分のドメインをこのサーバーのアドレスに向け直して
 /// (DNS リバインディング) ブラウザ越しにログを読むのを防ぐため、`Host` を確かめる。
 async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    // HTTP/2 (HTTPS のとき) は Host ヘッダーの代わりに、URL に相手の名前が入る
     let host = req
         .headers()
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
+        .or_else(|| req.uri().authority().map(|a| a.as_str()))
         .map(host_name);
     let allowed = host.is_some_and(|h| {
         h == "localhost"
@@ -263,10 +326,11 @@ fn session_cookie(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// セッションのクッキー。スクリプトから読めず、ほかのサイトからの要求には付かない。
-/// 平文の HTTP (127.0.0.1 や Tailscale) で使うので `Secure` は付けない
-fn cookie(id: &str, max_age: i64) -> HeaderValue {
+/// HTTPS で届いた要求への答えには `Secure` を付け、平文の HTTP には送らせない
+fn cookie(id: &str, max_age: i64, secure: bool) -> HeaderValue {
+    let secure = if secure { "; Secure" } else { "" };
     HeaderValue::from_str(&format!(
-        "{SESSION_COOKIE}={id}; Path=/api; Max-Age={max_age}; HttpOnly; SameSite=Strict"
+        "{SESSION_COOKIE}={id}; Path=/api; Max-Age={max_age}; HttpOnly; SameSite=Strict{secure}"
     ))
     .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
@@ -1009,7 +1073,10 @@ async fn login(
     match state.auth.login(body.token.trim())? {
         Some(id) => Ok((
             StatusCode::NO_CONTENT,
-            [(header::SET_COOKIE, cookie(&id, SESSION_SECONDS))],
+            [(
+                header::SET_COOKIE,
+                cookie(&id, SESSION_SECONDS, state.secure),
+            )],
         )
             .into_response()),
         None => {
@@ -1034,7 +1101,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     }
     (
         StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, cookie("", 0))],
+        [(header::SET_COOKIE, cookie("", 0, state.secure))],
     )
         .into_response()
 }

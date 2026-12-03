@@ -90,6 +90,7 @@ pub async fn state_with_geo(auth: Auth, geo: Geo) -> (tempfile::TempDir, AppStat
             hell_mon::reputation::Settings::default(),
         )),
         mcp_max_output_chars: hell_mon::mcp::DEFAULT_MAX_OUTPUT_CHARS,
+        secure: false,
     };
     (dir, state)
 }

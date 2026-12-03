@@ -9,6 +9,7 @@
 //! - [`auth`] — API のトークンと、画面のログイン
 //! - [`query`] — 集計と検索の問い合わせ (画面、API、MCP が共通で使う)
 //! - [`reputation`] — 送信元アドレスの評判を VirusTotal で引いて覚える
+//! - [`tls`] — HTTPS の証明書と秘密鍵
 //! - [`web`] — 画面と REST API を配る HTTP サーバー
 //! - [`mcp`] — AI が問い合わせる MCP サーバー (stdio と `/mcp`)
 
@@ -22,6 +23,7 @@ pub mod query;
 pub mod reputation;
 pub mod source;
 pub mod store;
+pub mod tls;
 pub mod web;
 
 use anyhow::{bail, Result};
