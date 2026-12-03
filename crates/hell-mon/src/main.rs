@@ -41,9 +41,10 @@ enum Command {
         /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
         #[arg(short, long)]
         config: Option<PathBuf>,
-        /// 待ち受けるアドレス。設定ファイルの [server] listen より優先する
+        /// 待ち受けるアドレス (127.0.0.1:8317 の形)。何度も書ける。
+        /// 設定ファイルの [server] listen より優先する
         #[arg(short, long)]
-        listen: Option<SocketAddr>,
+        listen: Vec<SocketAddr>,
     },
     /// AI のクライアントから起動して使う MCP サーバー (標準入出力で話す)
     Mcp {
@@ -108,12 +109,16 @@ async fn main() -> Result<()> {
         }
         Command::Serve { config, listen } => {
             let config = Config::load(&Config::locate(config))?;
-            let listen = listen.unwrap_or(config.server.listen);
+            let listen = if listen.is_empty() {
+                config.server.listen.clone()
+            } else {
+                listen
+            };
             let tokens = TokenFile::load(&config.token_file())?;
             if tokens.entries.is_empty() {
-                if !listen.ip().is_loopback() {
+                if let Some(open) = listen.iter().find(|a| !a.ip().is_loopback()) {
                     bail!(
-                        "{listen} はこのマシンの外からも届くのに、トークンが 1 つも無い。\
+                        "{open} はこのマシンの外からも届くのに、トークンが 1 つも無い。\
                          先に `hell-mon token add <名前>` でトークンを作ること"
                     );
                 }
@@ -147,7 +152,7 @@ async fn main() -> Result<()> {
                 geo,
                 mcp_max_output_chars: config.mcp.max_output_chars,
             };
-            hell_mon::web::serve(listen, state).await?;
+            hell_mon::web::serve(&listen, state).await?;
         }
         Command::Mcp { config } => {
             // 標準出力は MCP のやり取りに使うので、ログは標準エラーにだけ出す (上で設定済み)
