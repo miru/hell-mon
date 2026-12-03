@@ -8,3 +8,8 @@ database = "~/Library/Application Support/hell-mon/hell-mon.db"
 name = "helium"                     # イベントの source に入る名前。あとから変えない
 host = "helium"                     # ログを出したホスト名
 root = "/Volumes/Data/helium-logs"
+
+# 画面と API を配るサーバー (hell-mon serve)。書かなければ下の既定で動く
+# [server]
+# listen = "127.0.0.1:8317"   # 認証はまだ無い。外に向けるのは Tailscale などの閉じた経路だけにする
+# allowed_hosts = []          # アドレスでなく名前で開くとき、その名前を書く

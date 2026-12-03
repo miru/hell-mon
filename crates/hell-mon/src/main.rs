@@ -1,4 +1,6 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -28,6 +30,15 @@ enum Command {
         #[arg(long, default_value_t = 2)]
         interval: u64,
     },
+    /// 画面と読み取り専用の API を配る
+    Serve {
+        /// 設定ファイル
+        #[arg(short, long, default_value = "config.toml")]
+        config: PathBuf,
+        /// 待ち受けるアドレス。設定ファイルの [server] listen より優先する
+        #[arg(short, long)]
+        listen: Option<SocketAddr>,
+    },
     /// 組み込みのパーサーと、それぞれが出す項目を表示する
     Parsers,
 }
@@ -51,6 +62,22 @@ async fn main() -> Result<()> {
                     );
                 }
             }
+        }
+        Command::Serve { config, listen } => {
+            let config = Config::load(&config)?;
+            let listen = listen.unwrap_or(config.server.listen);
+            if !listen.ip().is_loopback() {
+                tracing::warn!(
+                    "{listen} はこのマシンの外からも届く。認証はまだ無いので、信頼できる経路に限ること"
+                );
+            }
+            let store = SqliteStore::open(&config.database).await?;
+            let state = hell_mon::web::AppState {
+                queries: hell_mon::query::Queries::new(store.pool().clone()),
+                parsers: Arc::new(hell_mon::builtin_parsers()),
+                allowed_hosts: Arc::new(config.server.allowed_hosts),
+            };
+            hell_mon::web::serve(listen, state).await?;
         }
         Command::Ingest {
             config,

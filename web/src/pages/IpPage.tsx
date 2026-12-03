@@ -1,0 +1,88 @@
+import type { AggregateResult, IpProfile } from "../api";
+import { EventTable } from "../components/EventTable";
+import { TimeSeries } from "../components/TimeSeries";
+import { TopList } from "../components/TopList";
+import { A, Dot, Panel, State } from "../components/ui";
+import { useApi, useScope, type Scope } from "../hooks";
+import { actionLabel, filterValue, fmt, fmtDateTime, kindLabel, kindVar } from "../labels";
+import { href } from "../nav";
+
+function List({ scope, ip, field, kind, title }: { scope: Scope; ip: string; field: string; kind?: string; title: string }) {
+  const q = useApi<AggregateResult>("/aggregate", { ...scope.range, src_ip: ip, kind, group_by: field, limit: 9 });
+  const rows = (q.data?.rows ?? []).filter((r) => r.keys[0] !== null).slice(0, 8);
+  if (!q.isPending && !q.error && rows.length === 0) return null;
+  return (
+    <Panel title={title}>
+      <State loading={q.isPending} error={q.error} empty={false} height={120}>
+        <TopList
+          field={field}
+          rows={rows}
+          color={kind ? kindVar(kind) : undefined}
+          to={(value) => href("/events", { ...scope.range, src_ip: ip, kind, [field]: filterValue(value) })}
+        />
+      </State>
+    </Panel>
+  );
+}
+
+/** 1 つの送信元アドレスの横顔 */
+export function IpPage({ ip }: { ip: string }) {
+  const scope = useScope();
+  const profile = useApi<IpProfile>(`/entities/ip/${encodeURIComponent(ip)}`, scope.range);
+  const series = useApi<AggregateResult>("/aggregate", { ...scope.range, src_ip: ip, group_by: "kind", bucket: "auto" });
+  const p = profile.data;
+
+  return (
+    <main className="page">
+      <header className="subject">
+        <p className="crumb">
+          <A to={href("/", scope.params)}>概観</A> / 送信元
+        </p>
+        <h1>{ip}</h1>
+        <State loading={profile.isPending} error={profile.error} empty={false}>
+          {p && (
+            <dl className="facts">
+              <div>
+                <dt>この期間の件数</dt>
+                <dd>{fmt(p.total)}</dd>
+              </div>
+              <div>
+                <dt>初めて見た時刻</dt>
+                <dd>{p.first_seen ? fmtDateTime(p.first_seen) : "記録なし"}</dd>
+              </div>
+              <div>
+                <dt>最後に見た時刻</dt>
+                <dd>{p.last_seen ? fmtDateTime(p.last_seen) : "記録なし"}</dd>
+              </div>
+              {p.groups.map((g) => (
+                <div key={g.keys.join("/")}>
+                  <dt>
+                    <Dot color={kindVar(String(g.keys[0]))} />
+                    {kindLabel(String(g.keys[0]))} {actionLabel(g.keys[1] === null ? null : String(g.keys[1]))}
+                  </dt>
+                  <dd>{fmt(g.value)}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </State>
+      </header>
+
+      <Panel title="この送信元の件数" note="グラフを横になぞると、その範囲に期間を絞れます。">
+        <State loading={series.isPending} error={series.error} empty={(series.data?.rows.length ?? 0) === 0} height={220}>
+          {series.data && <TimeSeries data={series.data} by="kind" height={220} />}
+        </State>
+      </Panel>
+
+      <div className="cols cols-3">
+        <List scope={scope} ip={ip} field="dst_port" title="触った宛先ポート" />
+        <List scope={scope} ip={ip} field="attr.user" kind="sshd" title="SSH で試したユーザー名" />
+        <List scope={scope} ip={ip} field="attr.path" kind="nginx_access" title="nginx で要求したパス" />
+      </div>
+
+      <Panel title="この送信元のイベント" action={<A to={href("/events", { ...scope.range, src_ip: ip })}>絞り込んで見る</A>}>
+        <EventTable query={{ ...scope.range, src_ip: ip }} pageSize={20} range={scope.range} />
+      </Panel>
+    </main>
+  );
+}
