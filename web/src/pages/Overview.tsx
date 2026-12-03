@@ -1,4 +1,5 @@
 import type { AggregateResult, Sources, Summary } from "../api";
+import { AttackMap } from "../components/AttackMap";
 import { EventTable } from "../components/EventTable";
 import { Flow } from "../components/Flow";
 import { Heatmap } from "../components/Heatmap";
@@ -9,7 +10,9 @@ import { TopList } from "../components/TopList";
 import { A, Panel, State } from "../components/ui";
 import { useApi, useScope, type Scope } from "../hooks";
 import { fieldLabel, filterValue, fmtSpan, kindLabel, kindVar } from "../labels";
-import { href } from "../nav";
+import { href, navigate, scope as scopeOf } from "../nav";
+import { placeKey } from "../geo";
+import { useGeoMap } from "./MapPage";
 
 /** 種類を絞ったときに並べる項目。多すぎると読めないので、役に立つものから 4 つまで */
 const SKIP = new Set(["bytes", "request", "http_version", "referer", "key_fingerprint", "pwd", "tty", "mark", "icmp_type", "out_if", "in_if"]);
@@ -65,6 +68,9 @@ export function Overview() {
     .filter((f) => !SKIP.has(f.name) && scope.filters[`attr.${f.name}`] === undefined)
     .slice(0, 4);
 
+  const geo = useGeoMap(scope);
+  const mapScope = scopeOf(scope.params);
+
   const span = scope.window.relative ? `直近 ${scope.window.label}` : `選んだ ${fmtSpan(scope.window.span)}`;
 
   return (
@@ -86,6 +92,21 @@ export function Overview() {
           {series.data && <TimeSeries data={series.data} by={by} />}
         </State>
       </Panel>
+
+      {geo.data?.available && geo.data.places.length > 0 && (
+        <Panel
+          title="攻撃元の地図"
+          note="どこからどんな攻撃が来ているか。場所を押すと、その場所の内訳を開きます。"
+          action={<A to={href("/map", mapScope)}>大きく見る</A>}
+        >
+          <AttackMap
+            data={geo.data}
+            compact
+            className="map-compact"
+            onSelect={(p) => navigate(href("/map", { ...mapScope, place: p ? placeKey(p) : undefined }))}
+          />
+        </Panel>
+      )}
 
       <div className="cols cols-3">
         <Top scope={scope} field="src_ip" title="多い送信元" />

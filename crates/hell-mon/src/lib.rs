@@ -5,6 +5,7 @@
 //! - [`store`] — 保存先 ([`store::EventStore`] trait と SQLite の実装)
 //! - [`ingest`] — 読む・解析する・保存するをつなぐ
 //! - [`filter`] — 絞り込みの式 (`action:drop AND dst_port:22`)
+//! - [`geo`] — 送信元アドレスから国と都市を引く (GeoIP)
 //! - [`auth`] — API のトークンと、画面のログイン
 //! - [`query`] — 集計と検索の問い合わせ (画面、API、MCP が共通で使う)
 //! - [`web`] — 画面と REST API を配る HTTP サーバー
@@ -13,6 +14,7 @@
 pub mod auth;
 pub mod config;
 pub mod filter;
+pub mod geo;
 pub mod ingest;
 pub mod mcp;
 pub mod query;

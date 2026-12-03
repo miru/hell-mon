@@ -8,6 +8,7 @@ import { reconnect, touchNow, useBatches, useLive } from "./live";
 import { useLoc } from "./nav";
 import { EventsPage } from "./pages/EventsPage";
 import { IpPage } from "./pages/IpPage";
+import { MapPage } from "./pages/MapPage";
 import { Overview } from "./pages/Overview";
 
 /** 新着が届いたら集計を読み直す。続けて届いても 5 秒に 1 回まで */
@@ -65,6 +66,7 @@ function Dashboard() {
   let page = <Overview />;
   if (path.startsWith("/ip/")) page = <IpPage ip={decodeURIComponent(path.slice(4))} />;
   else if (path === "/events") page = <EventsPage />;
+  else if (path === "/map") page = <MapPage />;
 
   return (
     <MotionConfig reducedMotion="user">

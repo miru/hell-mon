@@ -718,3 +718,243 @@ button {
   color: var(--muted);
   font-size: 0.8125rem;
 }
+
+/* ---- ページの切り替え ---- */
+.pages {
+  display: flex;
+  gap: 2px;
+}
+.page-link {
+  padding: 4px 10px;
+  border-bottom: 2px solid transparent;
+  text-decoration: none;
+  color: var(--muted);
+}
+.page-link:hover {
+  color: var(--text);
+}
+.page-link.is-on {
+  border-bottom-color: var(--text);
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* ---- 攻撃元の地図 ---- */
+.map-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  align-items: start;
+}
+.map-side {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.map {
+  position: relative;
+  /* 地図の形 (横 2 に縦 1 くらい) に合わせる */
+  aspect-ratio: 1.95;
+  max-height: 74vh;
+  /* 陸地の点が沈む、少し暗い面 */
+  background: color-mix(in srgb, var(--page) 55%, var(--panel));
+  border-radius: 8px;
+  overflow: hidden;
+}
+.map-compact {
+  aspect-ratio: auto;
+  height: 360px;
+}
+.map canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: pan-y;
+}
+.map-tip {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 2px;
+  min-width: 190px;
+  max-width: 300px;
+  padding: 8px 10px;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  background: var(--raised);
+  font-size: 0.87rem;
+  pointer-events: none;
+  transform: translate(14px, -50%);
+}
+.map-tip.is-left {
+  transform: translate(calc(-100% - 14px), -50%);
+}
+.map-tip-row {
+  display: flex;
+  align-items: center;
+}
+.map-tip-row b {
+  margin-left: auto;
+  padding-left: 12px;
+  font-weight: 500;
+}
+.map-zoom {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  gap: 4px;
+}
+.map-zoom button {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  background: var(--panel);
+  cursor: pointer;
+}
+.map-zoom button:disabled {
+  color: var(--muted);
+  cursor: default;
+  opacity: 0.6;
+}
+.map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.map-key {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 12px 3px 10px;
+  border: 1px solid var(--axis);
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+.map-key b {
+  margin-left: 8px;
+  font-weight: 500;
+}
+.map-key.is-off {
+  color: var(--muted);
+  border-style: dashed;
+}
+.map-key.is-off .dot {
+  background: transparent !important;
+  box-shadow: inset 0 0 0 1.5px var(--axis);
+}
+.map-foot {
+  margin: 10px 0 0;
+  font-size: 0.87rem;
+}
+.map-setup {
+  display: block;
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 48px 8px;
+}
+.map-setup code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--grid);
+  color: var(--text);
+}
+.map-countries,
+.map-ticker,
+.map-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.map-country {
+  display: grid;
+  grid-template-columns: 1.6em 1fr auto;
+  gap: 3px 6px;
+  align-items: baseline;
+  padding: 6px 8px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+.map-country:hover,
+.map-country.is-on {
+  background: var(--grid);
+}
+.map-country .top-track {
+  grid-column: 1 / -1;
+}
+.map-stack {
+  display: flex;
+  overflow: hidden;
+}
+.map-stack span {
+  height: 100%;
+  min-width: 2px;
+}
+.map-ticker {
+  gap: 9px;
+  font-size: 0.93rem;
+}
+.map-ticker li {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px;
+  animation: map-in 0.4s ease-out;
+}
+@keyframes map-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+.map-detail h3 {
+  margin: 14px 0 6px;
+  font-size: 0.93rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.map-detail-cols {
+  gap: 8px 32px;
+}
+.map-list li {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--grid);
+  overflow-wrap: anywhere;
+}
+.map-list b {
+  margin-left: auto;
+  font-weight: 500;
+}
+.map-list-wide {
+  max-width: 560px;
+}
+.map-more {
+  margin: 6px 0 0;
+  font-size: 0.87rem;
+}
+@media (max-width: 1040px) {
+  .map-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .map-side {
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .map-zoom {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .map-ticker li {
+    animation: none;
+  }
+}

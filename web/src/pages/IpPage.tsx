@@ -6,6 +6,7 @@ import { A, Dot, Panel, State } from "../components/ui";
 import { useApi, useScope, type Scope } from "../hooks";
 import { actionLabel, filterValue, fmt, fmtDateTime, kindLabel, kindVar } from "../labels";
 import { href } from "../nav";
+import { flag, placeName, type Place } from "../geo";
 
 function List({ scope, ip, field, kind, title }: { scope: Scope; ip: string; field: string; kind?: string; title: string }) {
   const q = useApi<AggregateResult>("/aggregate", { ...scope.range, src_ip: ip, kind, group_by: field, limit: 9 });
@@ -30,6 +31,8 @@ export function IpPage({ ip }: { ip: string }) {
   const scope = useScope();
   const profile = useApi<IpProfile>(`/entities/ip/${encodeURIComponent(ip)}`, scope.range);
   const series = useApi<AggregateResult>("/aggregate", { ...scope.range, src_ip: ip, group_by: "kind", bucket: "auto" });
+  const geo = useApi<{ places: Record<string, Place | null> }>("/geo/lookup", { ips: ip });
+  const place = geo.data?.places[ip] ?? null;
   const p = profile.data;
 
   return (
@@ -46,6 +49,14 @@ export function IpPage({ ip }: { ip: string }) {
                 <dt>この期間の件数</dt>
                 <dd>{fmt(p.total)}</dd>
               </div>
+              {place && (
+                <div>
+                  <dt>場所 (アドレスからの推定)</dt>
+                  <dd>
+                    {flag(place.country_code)} {placeName(place)}
+                  </dd>
+                </div>
+              )}
               <div>
                 <dt>初めて見た時刻</dt>
                 <dd>{p.first_seen ? fmtDateTime(p.first_seen) : "記録なし"}</dd>

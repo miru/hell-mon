@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use hell_mon::auth::Auth;
 use hell_mon::config::Pipeline;
+use hell_mon::geo::{Geo, Place};
 use hell_mon::ingest::run_once;
 use hell_mon::query::Queries;
 use hell_mon::store::SqliteStore;
@@ -76,6 +77,47 @@ pub async fn state_with(auth: Auth) -> (tempfile::TempDir, AppState) {
         parsers: Arc::new(parsers),
         allowed_hosts: Arc::new(vec!["mac.example".into()]),
         auth: Arc::new(auth),
+        geo: Arc::new(geo()),
     };
     (dir, state)
+}
+
+fn place(code: &str, country: &str, city: Option<&str>, lat: f64, lon: f64) -> Place {
+    Place {
+        country_code: Some(code.into()),
+        country: Some(country.into()),
+        city: city.map(str::to_owned),
+        lat,
+        lon,
+    }
+}
+
+/// 試験用の GeoIP。ログに出てくる送信元の一部と、宛先のサーバーに場所を付ける
+pub fn geo() -> Geo {
+    let ip = |s: &str| s.parse().unwrap();
+    Geo::table(
+        [
+            (
+                ip("203.0.113.5"),
+                place("NL", "オランダ", Some("Amsterdam"), 52.37, 4.89),
+            ),
+            (
+                ip("203.0.113.9"),
+                place("NL", "オランダ", Some("Amsterdam"), 52.37, 4.89),
+            ),
+            (
+                ip("203.0.113.77"),
+                place("BR", "ブラジル", None, -10.0, -55.0),
+            ),
+            (
+                ip("192.0.2.10"),
+                place("US", "アメリカ", Some("Ashburn"), 39.04, -77.49),
+            ),
+            (
+                ip("198.51.100.20"),
+                place("JP", "日本", Some("Tokyo"), 35.69, 139.69),
+            ),
+        ],
+        None,
+    )
 }
