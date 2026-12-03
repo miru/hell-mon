@@ -1,0 +1,38 @@
+# hell-mon の入れ方の設定。変えるときはここを書き換えるか、
+# 実行のときに -e hellmon_log_root=/path/to/logs のように渡す。
+
+# hell-mon のリポジトリ (ビルドする場所)。既定はこの playbook があるリポジトリ
+hellmon_repo_dir: "{{ playbook_dir | dirname }}"
+# true にすると、ビルドの前に git pull --ff-only する
+hellmon_git_update: false
+# false にするとビルドしない (target/release/hell-mon がすでにあるとき)
+hellmon_build: true
+
+# バイナリを置くフォルダ
+hellmon_bin_dir: "{{ ansible_facts.user_dir }}/.local/bin"
+# 設定、データベース、トークン、GeoIP を置くフォルダ。
+# 設定ファイルは hell-mon が --config なしで探す場所なので、変えないほうがよい
+hellmon_data_dir: "{{ ansible_facts.user_dir }}/Library/Application Support/hell-mon"
+# 常駐のプロセスが出すログ (hell-mon 自身のログ) を書くフォルダ
+hellmon_log_dir: "{{ ansible_facts.user_dir }}/Library/Logs/hell-mon"
+
+# 読むログ。設定ファイルを新しく作るときだけ使う (すでにある設定ファイルは書き換えない)
+hellmon_log_root: /Volumes/Data/helium-logs
+hellmon_pipeline_name: helium
+hellmon_pipeline_host: helium
+
+# GeoIP のデータベース (地図と国別の集計) を取ってきて、月に 1 回新しくする
+hellmon_geoip: true
+
+# launchd に登録して常駐させる
+hellmon_service: true
+# user: LaunchAgent。そのユーザーが画面にログインしている間だけ動く。sudo は要らない
+# system: LaunchDaemon。起動したときから動く。sudo が要る (実行のときに -K を付ける)
+hellmon_launchd_scope: user
+# true にすると、ingest と serve を必ず起動し直す (設定ファイルやトークンを変えたあと)
+hellmon_restart: false
+
+# true にすると、Claude Code に MCP サーバーとして登録する (claude コマンドが要る)
+hellmon_register_mcp: false
+
+hellmon_label: com.github.miru.hell-mon

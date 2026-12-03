@@ -1,0 +1,11 @@
+# hell-mon を入れるマシン。既定はこの Mac 自身。
+all:
+  hosts:
+    localhost:
+      ansible_connection: local
+    # ほかの Mac に SSH で入れるときは、上を消してこう書く。
+    # そのマシンに hell-mon のリポジトリと Rust、Node.js が要る (ビルドはそのマシンでする)。
+    # macmini:
+    #   ansible_host: mac.example.ts.net
+    #   ansible_user: me
+    #   hellmon_repo_dir: /Users/me/repos/hell-mon

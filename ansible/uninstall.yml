@@ -1,0 +1,40 @@
+# hell-mon の常駐をやめ、入れたプログラムを消す。設定、データベース、トークン、GeoIP、ログは残す。
+#
+#     cd ansible
+#     ansible-playbook uninstall.yml
+#
+# install.yml で hellmon_launchd_scope=system や hellmon_bin_dir を変えたなら、ここでも同じものを渡す。
+- name: hell-mon を外す
+  hosts: all
+  vars:
+    hellmon_system: "{{ hellmon_launchd_scope == 'system' }}"
+    hellmon_domain: "{{ 'system' if hellmon_system else 'gui/' ~ ansible_facts.user_uid }}"
+    hellmon_plist_dir: "{{ '/Library/LaunchDaemons' if hellmon_system else ansible_facts.user_dir ~ '/Library/LaunchAgents' }}"
+  tasks:
+    - name: launchd の登録を外す
+      ansible.builtin.command:
+        argv: [launchctl, bootout, "{{ hellmon_domain }}/{{ hellmon_label }}.{{ item }}"]
+      become: "{{ hellmon_system }}"
+      loop: [ingest, serve, geoip]
+      register: bootout
+      changed_when: bootout.rc == 0
+      failed_when: false
+
+    - name: plist を消す
+      ansible.builtin.file:
+        path: "{{ hellmon_plist_dir }}/{{ hellmon_label }}.{{ item }}.plist"
+        state: absent
+      become: "{{ hellmon_system }}"
+      loop: [ingest, serve, geoip]
+
+    - name: プログラムを消す
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ hellmon_bin_dir }}/hell-mon"
+        - "{{ hellmon_data_dir }}/fetch-geoip.sh"
+
+    - name: 残したもの
+      ansible.builtin.debug:
+        msg: "設定、データベース、トークン、GeoIP は {{ hellmon_data_dir }} に、ログは {{ hellmon_log_dir }} に残してある。要らなければ手で消す"

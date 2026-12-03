@@ -22,7 +22,8 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
-rust-embed = "8"
+# deterministic-timestamps: 画面を作り直しても中身が同じなら、同じバイナリになる (入れ直しのたびに再起動しないため)
+rust-embed = { version = "8", features = ["deterministic-timestamps"] }
 mime_guess = "2"
 futures-util = "0.3"
 utoipa = "5"

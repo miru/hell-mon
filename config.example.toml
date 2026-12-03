@@ -1,4 +1,5 @@
 # hell-mon の設定の例。config.toml にコピーして使う。
+# ansible/install.yml で入れるなら、設定ファイルは playbook が用意するので、コピーは要らない。
 
 # SQLite のファイル。無ければ作る。先頭の ~/ はホームに置き換える
 database = "~/Library/Application Support/hell-mon/hell-mon.db"

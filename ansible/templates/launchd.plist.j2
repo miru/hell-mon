@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ansible/install.yml が作った。手で書き換えても、次の実行で元に戻る -->
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>{{ hellmon_label }}.{{ job.name }}</string>
+    <key>ProgramArguments</key>
+    <array>
+{% for arg in job.args %}
+        <string>{{ arg | e }}</string>
+{% endfor %}
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key><string>{{ ansible_facts.user_dir | e }}</string>
+        <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>WorkingDirectory</key><string>{{ hellmon_data_dir | e }}</string>
+    <key>StandardOutPath</key><string>{{ (hellmon_log_dir ~ '/' ~ job.name ~ '.log') | e }}</string>
+    <key>StandardErrorPath</key><string>{{ (hellmon_log_dir ~ '/' ~ job.name ~ '.log') | e }}</string>
+    <key>ProcessType</key><string>Background</string>
+{% if job.daemon %}
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>10</integer>
+{% else %}
+    <!-- 毎月 3 日の 4:20 -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Day</key><integer>3</integer>
+        <key>Hour</key><integer>4</integer>
+        <key>Minute</key><integer>20</integer>
+    </dict>
+{% endif %}
+{% if hellmon_system %}
+    <key>UserName</key><string>{{ ansible_facts.user_id | e }}</string>
+{% endif %}
+</dict>
+</plist>

@@ -1,0 +1,8 @@
+# hell-mon の設定。ansible/install.yml が作った。このあとは手で書き換えてよい
+# (playbook は、すでにある設定ファイルを書き換えない)。項目の説明は config.example.toml にある。
+database = {{ (hellmon_data_dir ~ '/hell-mon.db') | to_json }}
+
+[[pipeline]]
+name = {{ hellmon_pipeline_name | to_json }}
+host = {{ hellmon_pipeline_host | to_json }}
+root = {{ hellmon_log_root | to_json }}
