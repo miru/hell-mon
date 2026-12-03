@@ -166,3 +166,115 @@ async fn missing_root_is_an_error() {
         .await
         .is_err());
 }
+
+/// 秘密らしい文字列は隠してから保存し、元のログファイルは 1 バイトも変えない。
+#[tokio::test]
+async fn masks_secrets_and_leaves_log_files_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("logs");
+    let pipeline = Pipeline {
+        name: "helium".into(),
+        host: Some("helium".into()),
+        root: root.clone(),
+    };
+    let store = SqliteStore::open(&dir.path().join("hell-mon.db"))
+        .await
+        .unwrap();
+
+    // 秘密の検査に引っかからないよう、試験用のトークンは実行時に組み立てる
+    let pro_token = format!("C1{}", "4kZq9Xw2Lm7Rt".repeat(2));
+    let api_token = format!("tok{}", "9fQ2x".repeat(3));
+    let password = "hunter2-very-secret";
+    append(
+        &root,
+        "2026/12/02/sudo.log",
+        &format!(
+            "2026-12-02T09:01:00+09:00 auth.info sudo: miru : TTY=pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/pro attach {pro_token}\n\
+             2026-12-02T09:02:00+09:00 auth.info sudo: miru : TTY=pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/mysql -u root --password {password} app\n\
+             2026-12-02T09:03:00+09:00 auth.info sudo: unexpected line with password={password}\n"
+        ),
+    );
+    append(
+        &root,
+        "2026/12/02/nginx-access.log",
+        &format!(
+            "2026-12-02T10:00:00+09:00 local5.info nginx-access: 192.0.2.10 - - [02/Dec/2026:10:00:00 +0900] \"GET /api/items?access_token={api_token}&page=2 HTTP/1.1\" 200 10 \"https://miru:{password}@example.com/\" \"-\"\n\
+             not a log line, api_key={api_token}\n"
+        ),
+    );
+    let files = ["2026/12/02/sudo.log", "2026/12/02/nginx-access.log"].map(|rel| root.join(rel));
+    let before: Vec<_> = files
+        .iter()
+        .map(|p| {
+            (
+                fs::read(p).unwrap(),
+                fs::metadata(p).unwrap().modified().unwrap(),
+            )
+        })
+        .collect();
+    // 読み取り専用でも取り込める (書き込み用には開かない)
+    for p in &files {
+        let mut perms = fs::metadata(p).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(p, perms).unwrap();
+    }
+
+    let stats = run_once(&pipeline, &hell_mon::builtin_parsers(), &store)
+        .await
+        .unwrap();
+    assert_eq!(
+        stats,
+        Stats {
+            lines: 5,
+            events: 3,
+            skipped: 0,
+            failures: 2
+        }
+    );
+
+    // データベースのどこにも秘密が残っていない
+    let events: Vec<(String, String)> = sqlx::query_as("SELECT attrs, raw FROM events ORDER BY id")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    let errors: Vec<(String, String)> =
+        sqlx::query_as("SELECT reason, raw FROM parse_errors ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!((events.len(), errors.len()), (3, 2));
+    for (a, b) in events.iter().chain(&errors) {
+        for secret in [pro_token.as_str(), api_token.as_str(), password] {
+            assert!(
+                !a.contains(secret) && !b.contains(secret),
+                "秘密が残っている: {a} {b}"
+            );
+        }
+    }
+
+    // 隠した跡は残り、ほかの項目はそのまま読める
+    let command = |attrs: &str| {
+        serde_json::from_str::<serde_json::Value>(attrs).unwrap()["command"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (sudo, nginx): (Vec<_>, Vec<_>) =
+        events.iter().partition(|(_, raw)| raw.contains(" sudo: "));
+    assert_eq!(command(&sudo[0].0), "/usr/bin/pro attach ***");
+    assert_eq!(
+        command(&sudo[1].0),
+        "/usr/bin/mysql -u root --password *** app"
+    );
+    assert!(sudo[0].1.ends_with("COMMAND=/usr/bin/pro attach ***"));
+    assert!(nginx[0].1.contains("access_token=***&page=2"));
+    assert!(nginx[0].1.contains("https://miru:***@example.com/"));
+    assert!(errors.iter().any(|(_, raw)| raw.ends_with("password=***")));
+    assert!(errors.iter().any(|(_, raw)| raw.ends_with("api_key=***")));
+
+    // 元のファイルは中身も更新時刻も変わっていない
+    for (p, (bytes, modified)) in files.iter().zip(&before) {
+        assert_eq!(&fs::read(p).unwrap(), bytes);
+        assert_eq!(&fs::metadata(p).unwrap().modified().unwrap(), modified);
+    }
+}

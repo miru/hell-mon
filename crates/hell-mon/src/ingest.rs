@@ -3,7 +3,7 @@
 use std::ops::AddAssign;
 
 use anyhow::{Context, Result};
-use hell_mon_core::{Outcome, ParserSet, Record};
+use hell_mon_core::{redact, Outcome, ParserSet, Record};
 
 use crate::config::Pipeline;
 use crate::source::{discover, LineReader, LogFile};
@@ -11,7 +11,7 @@ use crate::store::{Batch, EventStore, ParseFailure};
 
 /// 1 回のトランザクションにまとめる行数
 pub const BATCH_LINES: usize = 1000;
-/// これより長い行は解析せず、先頭だけを `parse_errors` に残す
+/// これより長い行は解析せず、先頭だけを (秘密らしい部分を隠して) `parse_errors` に残す
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -121,10 +121,13 @@ fn process_line(
         fail(
             "envelope",
             format!("行が長すぎる ({} バイト)", line.len()),
-            &line[..end],
+            &redact(&line[..end]),
         );
         return;
     }
+    // 秘密らしい部分はここで隠す。パーサーも保存先も、隠したあとの行しか見ない
+    let line = redact(line);
+    let line = line.as_ref();
     let rec = match Record::parse(line, &pipeline.name, pipeline.host.as_deref()) {
         Ok(rec) => rec,
         Err(e) => {
