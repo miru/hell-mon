@@ -1,5 +1,6 @@
 // 地図のためのデータ。形は crates/hell-mon/src/geo.rs と同じ。
 
+import { useEffect, useState } from "react";
 import { get, type LogEvent, type TimeRange } from "./api";
 
 export interface Place {
@@ -131,19 +132,58 @@ const PORTS: Record<number, string> = {
 /** よく狙われるポートの、ふつうの使い道 */
 export const portName = (port: number): string | null => PORTS[port] ?? null;
 
-// 新着のイベントの送信元を引く。同じアドレスは 1 回だけ聞く
+// アドレスの場所を引く。同じアドレスは 1 回だけ聞く
 const known = new Map<string, Place | null>();
+/** 1 回の問い合わせで聞けるアドレスの数 (API の上限) */
+const LOOKUP_MAX = 200;
 
 export async function lookupPlaces(ips: string[]): Promise<Map<string, Place | null>> {
-  const missing = [...new Set(ips)].filter((ip) => !known.has(ip)).slice(0, 200);
-  if (missing.length) {
+  const missing = [...new Set(ips)].filter((ip) => !known.has(ip));
+  if (known.size + missing.length > 20_000) known.clear();
+  for (let i = 0; i < missing.length; i += LOOKUP_MAX) {
+    const part = missing.slice(i, i + LOOKUP_MAX);
     try {
-      const res = await get<{ places: Record<string, Place | null> }>("/geo/lookup", { ips: missing.join(",") });
-      for (const ip of missing) known.set(ip, res.places[ip] ?? null);
-      if (known.size > 20_000) known.clear();
+      const res = await get<{ places: Record<string, Place | null> }>("/geo/lookup", { ips: part.join(",") });
+      for (const ip of part) known.set(ip, res.places[ip] ?? null);
     } catch {
       // 引けなかったぶんは、次に来たときにまた聞く
+      break;
     }
   }
   return known;
+}
+
+/**
+ * 画面に出すアドレスの場所。引けるまでは空で、引けたら描き直す。
+ * 内側のアドレスなど、場所の分からないものは null
+ */
+export function usePlaces(ips: (string | null | undefined)[]): Map<string, Place | null> {
+  const list = [...new Set(ips.filter((ip): ip is string => !!ip))].sort();
+  const key = list.join(",");
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (!key) return;
+    const wanted = key.split(",");
+    if (wanted.every((ip) => known.has(ip))) return;
+    let alive = true;
+    void lookupPlaces(wanted).then(() => {
+      if (alive) redraw((n) => n + 1);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [key]);
+  return known;
+}
+
+/** 「🇳🇱 オランダ」のような国の表示。場所が分からなければ空 */
+export function countryLabel(place: Place | null | undefined): string {
+  if (!place || (!place.country_code && !place.country)) return "";
+  return `${flag(place.country_code)} ${countryName(place.country_code, place.country)}`.trim();
+}
+
+/** 「🇳🇱 NL」のような短い国の表示。場所が分からなければ空 */
+export function countryCode(place: Place | null | undefined): string {
+  if (!place?.country_code) return countryLabel(place);
+  return `${flag(place.country_code)} ${place.country_code}`.trim();
 }

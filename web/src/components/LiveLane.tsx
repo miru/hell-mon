@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { get, type Batch, type EventPage, type LogEvent } from "../api";
 import { actionLabel, cssColor, fmt, fmtDateTime, kindColor, kindLabel, KINDS, kindVar } from "../labels";
 import { reducedMotion, useBatches, useLive } from "../live";
+import { countryLabel, usePlaces } from "../geo";
 import { href, navigate } from "../nav";
 import { Dot } from "./ui";
 
@@ -29,6 +30,8 @@ export function LiveLane() {
   const frozenAt = useRef<number | null>(null);
   const [lanes, setLanes] = useState<string[]>(KINDS);
   const [hover, setHover] = useState<Hover | null>(null);
+  const hoverIp = hover?.event.src_ip ?? null;
+  const hoverCountry = countryLabel(usePlaces([hoverIp]).get(hoverIp ?? ""));
   const [count, setCount] = useState(0);
   const lanesRef = useRef(lanes);
   lanesRef.current = lanes;
@@ -226,6 +229,7 @@ export function LiveLane() {
               {hover.event.src_ip ?? "送信元なし"}
               {hover.event.dst_port !== null ? ` からポート ${hover.event.dst_port}` : ""}
             </span>
+            {hoverCountry && <span>{hoverCountry}</span>}
             <span className="muted">{fmtDateTime(hover.event.ts)}</span>
           </div>
         )}

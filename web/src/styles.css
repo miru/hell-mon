@@ -460,6 +460,11 @@ button {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.top-note {
+  margin-left: 10px;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
 .top-value {
   font-weight: 500;
 }
