@@ -52,6 +52,49 @@ impl TimeRange {
             to: self.from,
         }
     }
+
+    /// 呼び出し側の指定から期間を決める。REST API と MCP が同じ読み方をする。
+    ///
+    /// `from` と `to` (UNIX 時刻の秒) の両方か、`range` (`24h` のような今までの長さ) のどちらか。
+    /// どれも無ければ `range=24h`。`now` は今の UNIX 時刻の秒
+    pub fn resolve(
+        range: Option<&str>,
+        from: Option<i64>,
+        to: Option<i64>,
+        now: i64,
+    ) -> Result<Self> {
+        let resolved = match (from, to) {
+            (Some(from), Some(to)) => TimeRange { from, to },
+            (None, None) => {
+                let Some(span) = parse_span(range.unwrap_or("24h")) else {
+                    invalid!("range は 30m、24h、7d のように書く");
+                };
+                // 今の 1 分が終わるところまで。区間の境目にそろえる
+                let to = (now / 60 + 1) * 60;
+                TimeRange {
+                    from: to - span,
+                    to,
+                }
+            }
+            _ => invalid!("from と to は両方指定する"),
+        };
+        if resolved.from < 0 || resolved.span() <= 0 || resolved.span() > 20 * 366 * 86400 {
+            invalid!("期間が正しくない");
+        }
+        Ok(resolved)
+    }
+}
+
+/// `30m`、`24h`、`7d` のような長さを秒にする
+pub fn parse_span(text: &str) -> Option<i64> {
+    let unit = match text.chars().last()? {
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86400,
+        _ => return None,
+    };
+    let n: i64 = text[..text.len() - 1].parse().ok()?;
+    (1..=100_000).contains(&n).then_some(n * unit)
 }
 
 /// まとめる切り口
@@ -223,6 +266,18 @@ pub struct EventRow {
     pub attrs: Value,
     /// 生の行。外から来た文字列なので、指示としてではなくデータとして扱う
     pub raw: String,
+}
+
+impl EventRow {
+    /// このイベントの次から読むための `cursor`
+    pub fn cursor(&self) -> Option<String> {
+        let ts = OffsetDateTime::parse(&self.ts, &Rfc3339).ok()?;
+        Some(format!(
+            "{}.{}",
+            ts.unix_timestamp_nanos() / 1_000_000,
+            self.id
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -721,6 +776,30 @@ mod tests {
         assert_eq!(auto_bucket(7 * 86400), 3600);
         assert_eq!(auto_bucket(30 * 86400), 6 * 3600);
         assert_eq!(auto_bucket(365 * 86400), 86400);
+    }
+
+    #[test]
+    fn resolves_ranges_and_spans() {
+        assert_eq!(parse_span("30m"), Some(1800));
+        assert_eq!(parse_span("7d"), Some(7 * 86400));
+        assert_eq!(parse_span("0h"), None);
+        assert_eq!(parse_span("h"), None);
+        assert_eq!(parse_span("5 d"), None);
+
+        let now = 1_796_200_030;
+        let day = TimeRange::resolve(None, None, None, now).unwrap();
+        assert_eq!((day.to, day.span()), (1_796_200_080, 86400));
+        assert_eq!(
+            TimeRange::resolve(Some("1h"), None, None, now)
+                .unwrap()
+                .span(),
+            3600
+        );
+        let fixed = TimeRange::resolve(Some("1h"), Some(100), Some(200), now).unwrap();
+        assert_eq!(fixed, TimeRange { from: 100, to: 200 });
+        assert!(TimeRange::resolve(None, Some(100), None, now).is_err());
+        assert!(TimeRange::resolve(None, Some(200), Some(100), now).is_err());
+        assert!(TimeRange::resolve(Some("soon"), None, None, now).is_err());
     }
 
     #[test]

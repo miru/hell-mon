@@ -1,86 +1,23 @@
 //! API の通し試験: ログを取り込み、画面が使う入口から読めること。
 
-use std::fs;
-use std::path::Path;
-use std::sync::Arc;
+mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use hell_mon::auth::{Auth, TokenFile};
-use hell_mon::config::Pipeline;
-use hell_mon::ingest::run_once;
-use hell_mon::query::Queries;
-use hell_mon::store::SqliteStore;
-use hell_mon::web::{router, AppState};
+use hell_mon::web::router;
 use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
 
-const DAY: &str = "2026-12-02";
-/// 2026-12-02 00:00 から 12-03 00:00 (日本時間) を UNIX 時刻の秒で
 const RANGE: &str = "from=1796137200&to=1796223600";
-
-fn write(root: &Path, program: &str, lines: &[&str]) {
-    let path = root.join(format!("2026/12/02/{program}.log"));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let text: String = lines.iter().map(|l| format!("{DAY}T{l}\n")).collect();
-    fs::write(path, text).unwrap();
-}
 
 async fn app() -> (tempfile::TempDir, axum::Router) {
     app_with(Auth::disabled()).await
 }
 
 async fn app_with(auth: Auth) -> (tempfile::TempDir, axum::Router) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("logs");
-    write(
-        &root,
-        "kernel",
-        &[
-            "03:14:15+09:00 kern.warning kernel: [UFW BLOCK] IN=ens3 OUT= SRC=203.0.113.5 DST=198.51.100.20 LEN=44 PROTO=TCP SPT=51234 DPT=3389 SYN URGP=0",
-            "03:14:45+09:00 kern.warning kernel: [UFW BLOCK] IN=ens3 OUT= SRC=203.0.113.5 DST=198.51.100.20 LEN=44 PROTO=TCP SPT=51235 DPT=22 SYN URGP=0",
-            "04:00:00+09:00 kern.info kernel: [nft portscan ban] IN=ens3 OUT= SRC=203.0.113.77 DST=198.51.100.20 LEN=44 PROTO=TCP SPT=40001 DPT=23 SYN URGP=0",
-        ],
-    );
-    write(
-        &root,
-        "sshd-session",
-        &[
-            "09:06:00+09:00 auth.info sshd-session[1310]: Failed password for root from 203.0.113.5 port 4242 ssh2",
-            "09:06:05+09:00 auth.info sshd-session[1311]: Invalid user admin from 203.0.113.9 port 4250",
-        ],
-    );
-    write(
-        &root,
-        "sudo",
-        &["09:01:00+09:00 authpriv.notice sudo:     miru : TTY=pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/mysql -u root --password hunter2hunter2"],
-    );
-    write(
-        &root,
-        "nginx-access",
-        &[
-            r#"10:00:00+09:00 local5.info nginx-access: 192.0.2.10 - - [02/Dec/2026:10:00:00 +0900] "GET /wp-login.php HTTP/1.1" 404 162 "-" "curl/8.5.0""#,
-            r#"10:00:02+09:00 local5.info nginx-access: 192.0.2.11 - - [02/Dec/2026:10:00:02 +0900] "GET / HTTP/1.1" 200 5120 "-" "curl/8.5.0""#,
-        ],
-    );
-
-    let store = SqliteStore::open(&dir.path().join("hell-mon.db"))
-        .await
-        .unwrap();
-    let parsers = hell_mon::builtin_parsers();
-    let pipeline = Pipeline {
-        name: "helium".into(),
-        host: Some("helium".into()),
-        root,
-    };
-    run_once(&pipeline, &parsers, &store).await.unwrap();
-    let state = AppState {
-        queries: Queries::new(store.pool().clone()),
-        parsers: Arc::new(parsers),
-        allowed_hosts: Arc::new(vec!["mac.example".into()]),
-        auth: Arc::new(auth),
-    };
+    let (dir, state) = common::state_with(auth).await;
     (dir, router(state))
 }
 

@@ -1,4 +1,4 @@
-//! 画面と REST API (`/api/v1`) を配る HTTP サーバー。
+//! 画面と REST API (`/api/v1`)、MCP (`/mcp`) を配る HTTP サーバー。
 //!
 //! API は [`crate::query`] の薄い入口で、データを返すものはどれも GET だけ。データベースには
 //! 書かない。トークンが 1 つでも登録してあれば、データを返す入口はすべて認証を求める
@@ -30,6 +30,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::auth::{Auth, SESSION_COOKIE, SESSION_SECONDS};
 use crate::filter::{self, Column, Field, Filter};
+use crate::mcp::{self, HellMonMcp};
 use crate::query::{
     attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, Invalid,
     IpProfile, Metric, ParseErrorRow, PipelineStatus, Queries, Summary, TimeRange,
@@ -113,8 +114,19 @@ pub fn router(state: AppState) -> Router {
         .route("/session", get(session).post(login).delete(logout))
         .merge(data)
         .fallback(|| async { ApiError::not_found("そのパスは無い") });
+    // MCP (Streamable HTTP)。REST API と同じトークンで認証する
+    let mcp = Router::new()
+        .route_service(
+            "/mcp",
+            mcp::http_service(HellMonMcp::new(
+                state.queries.clone(),
+                state.parsers.clone(),
+            )),
+        )
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth));
     Router::new()
         .nest("/api/v1", api)
+        .merge(mcp)
         // 文書は秘密ではないので、認証なしで読める (データは返さない)
         .merge(SwaggerUi::new("/api/docs").url("/api/v1/openapi.json", ApiDoc::openapi()))
         .fallback(asset)
@@ -317,26 +329,14 @@ impl Params {
 
     /// `from` と `to` (UNIX 時刻の秒)、または `range=24h` (今までの長さ。m / h / d)
     fn range(&mut self) -> Result<TimeRange, ApiError> {
-        let now = OffsetDateTime::now_utc().unix_timestamp();
-        let range = match (self.take_int("from")?, self.take_int("to")?) {
-            (Some(from), Some(to)) => TimeRange { from, to },
-            (None, None) => {
-                let text = self.take("range").unwrap_or_else(|| "24h".into());
-                let span = parse_span(&text)
-                    .ok_or_else(|| ApiError::bad_request("range は 30m、24h、7d のように書く"))?;
-                // 今の 1 分が終わるところまで。区間の境目にそろえる
-                let to = (now / 60 + 1) * 60;
-                TimeRange {
-                    from: to - span,
-                    to,
-                }
-            }
-            _ => return Err(ApiError::bad_request("from と to は両方指定する")),
+        let (from, to) = (self.take_int("from")?, self.take_int("to")?);
+        // from と to があるときの range は読まずに残し、知らない項目として誤りにする
+        let range = match (from, to) {
+            (None, None) => self.take("range"),
+            _ => None,
         };
-        if range.from < 0 || range.span() <= 0 || range.span() > 20 * 366 * 86400 {
-            return Err(ApiError::bad_request("期間が正しくない"));
-        }
-        Ok(range)
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        Ok(TimeRange::resolve(range.as_deref(), from, to, now)?)
     }
 
     /// 項目ごとの指定 (`kind=sshd`、`attr.status=404`、`q=…`) と式 (`filter=…`)。
@@ -378,17 +378,6 @@ impl Params {
             None => Ok(()),
         }
     }
-}
-
-fn parse_span(text: &str) -> Option<i64> {
-    let unit = match text.chars().last()? {
-        'm' => 60,
-        'h' => 3600,
-        'd' => 86400,
-        _ => return None,
-    };
-    let n: i64 = text[..text.len() - 1].parse().ok()?;
-    (1..=100_000).contains(&n).then_some(n * unit)
 }
 
 // ここから下の `…Params` は文書のためだけの型。実際の読み取りは `Params` がする
@@ -644,7 +633,7 @@ struct ParseErrors {
 }
 
 #[derive(Serialize, ToSchema)]
-struct Sources {
+pub(crate) struct Sources {
     /// どのログにも共通の列。絞り込みの式で使える
     #[schema(value_type = Vec<Column>)]
     columns: &'static [Column],
@@ -665,8 +654,17 @@ struct Sources {
     security(("bearer" = []))
 )]
 async fn sources(State(state): State<AppState>) -> ApiResult<Sources> {
-    let parsers: Vec<ParserInfo> = state
-        .parsers
+    Ok(Json(
+        describe_sources(&state.queries, &state.parsers).await?,
+    ))
+}
+
+/// `/sources` の中身。MCP の `list_sources` も同じものを返す
+pub(crate) async fn describe_sources(
+    queries: &Queries,
+    parsers: &ParserSet,
+) -> anyhow::Result<Sources> {
+    let parsers: Vec<ParserInfo> = parsers
         .iter()
         .map(|p| ParserInfo {
             id: p.id(),
@@ -683,13 +681,13 @@ async fn sources(State(state): State<AppState>) -> ApiResult<Sources> {
                 .collect(),
         })
         .collect();
-    let (total, recent) = state.queries.parse_errors(20).await?;
-    Ok(Json(Sources {
+    let (total, recent) = queries.parse_errors(20).await?;
+    Ok(Sources {
         columns: filter::COLUMNS,
         parsers,
-        pipelines: state.queries.pipelines().await?,
+        pipelines: queries.pipelines().await?,
         parse_errors: ParseErrors { total, recent },
-    }))
+    })
 }
 
 /// 新着のイベント (Server-Sent Events)
@@ -847,15 +845,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_host_names_and_spans() {
+    fn reads_host_names() {
         assert_eq!(host_name("localhost:8317"), "localhost");
         assert_eq!(host_name("[::1]:8317"), "::1");
         assert_eq!(host_name("100.64.0.1"), "100.64.0.1");
         assert_eq!(host_name("evil.example"), "evil.example");
-        assert_eq!(parse_span("30m"), Some(1800));
-        assert_eq!(parse_span("7d"), Some(7 * 86400));
-        assert_eq!(parse_span("0h"), None);
-        assert_eq!(parse_span("h"), None);
-        assert_eq!(parse_span("5 d"), None);
     }
 }

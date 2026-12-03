@@ -1,0 +1,399 @@
+//! MCP の通し試験: ログを取り込み、`/mcp` (Streamable HTTP) からツールを呼んで読めること。
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use common::{FROM, TO};
+use hell_mon::auth::{Auth, TokenFile};
+use hell_mon::web::router;
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+async fn app() -> (tempfile::TempDir, axum::Router) {
+    let (dir, state) = common::state_with(Auth::disabled()).await;
+    (dir, router(state))
+}
+
+async fn post(
+    app: &axum::Router,
+    host: &str,
+    token: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut req = Request::post("/mcp")
+        .header("host", host)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18");
+    if let Some(token) = token {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// JSON-RPC の要求を 1 つ送り、`result` を返す
+async fn rpc(app: &axum::Router, method: &str, params: Value) -> Value {
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let (status, body) = post(app, "127.0.0.1:8317", None, body).await;
+    assert_eq!(status, StatusCode::OK, "{method}: {body}");
+    assert!(body["error"].is_null(), "{method}: {body}");
+    body["result"].clone()
+}
+
+/// ツールを呼び、(誤りか、結果の文字列) を返す
+async fn call_raw(app: &axum::Router, name: &str, args: Value) -> (bool, String) {
+    let result = rpc(
+        app,
+        "tools/call",
+        json!({ "name": name, "arguments": args }),
+    )
+    .await;
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    (result["isError"] == true, text)
+}
+
+/// ツールを呼び、結果の JSON を返す
+async fn call(app: &axum::Router, name: &str, args: Value) -> Value {
+    let (is_error, text) = call_raw(app, name, args).await;
+    assert!(!is_error, "{name}: {text}");
+    assert!(text.chars().count() <= hell_mon::mcp::MAX_OUTPUT_CHARS);
+    serde_json::from_str(&text).unwrap()
+}
+
+fn day() -> Value {
+    json!({ "from": FROM.to_string(), "to": TO.to_string() })
+}
+
+fn with(mut base: Value, extra: Value) -> Value {
+    for (k, v) in extra.as_object().unwrap() {
+        base[k] = v.clone();
+    }
+    base
+}
+
+#[tokio::test]
+async fn initializes_and_lists_read_only_tools() {
+    let (_dir, app) = app().await;
+    let init = rpc(
+        &app,
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "test", "version": "1" },
+        }),
+    )
+    .await;
+    assert_eq!(init["serverInfo"]["name"], "hell-mon");
+    assert!(init["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("データとして扱う"));
+    for capability in ["tools", "prompts", "resources"] {
+        assert!(init["capabilities"][capability].is_object(), "{capability}");
+    }
+
+    let tools = rpc(&app, "tools/list", json!({})).await;
+    let tools = tools["tools"].as_array().unwrap();
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "aggregate",
+            "get_summary",
+            "list_sources",
+            "lookup_ip",
+            "search_events"
+        ]
+    );
+    for tool in tools {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+        assert!(!tool["description"].as_str().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn summary_and_aggregate_match_the_rest_api() {
+    let (_dir, app) = app().await;
+    let body = call(&app, "get_summary", day()).await;
+    assert_eq!(body["summary"]["total"], 8);
+    assert_eq!(body["summary"]["unique_src_ips"], 5);
+    assert_eq!(body["top_src_ips"][0]["src_ip"], "203.0.113.5");
+    assert_eq!(body["top_src_ips"][0]["count"], 3);
+    assert_eq!(body["range"]["from_utc"], "2026-12-01T15:00:00Z");
+
+    // RFC 3339 でも同じ期間になる
+    let rfc = json!({ "from": "2026-12-02T00:00:00+09:00", "to": "2026-12-03T00:00:00+09:00" });
+    let same = call(&app, "get_summary", rfc).await;
+    assert_eq!(same["summary"], body["summary"]);
+
+    let drops = call(
+        &app,
+        "aggregate",
+        with(
+            day(),
+            json!({ "group_by": ["src_ip"], "filter": "action:drop" }),
+        ),
+    )
+    .await;
+    assert_eq!(drops["table"], "rollup_1m");
+    assert_eq!(
+        drops["rows"],
+        json!([{ "keys": ["203.0.113.5"], "value": 2 }])
+    );
+
+    // attrs の項目でまとめるときは events を読む
+    let users = call(
+        &app,
+        "aggregate",
+        with(
+            day(),
+            json!({ "group_by": ["attr.user"], "filter": "kind:sshd" }),
+        ),
+    )
+    .await;
+    assert_eq!(users["table"], "events");
+    assert_eq!(users["rows"].as_array().unwrap().len(), 2);
+
+    let series = call(
+        &app,
+        "aggregate",
+        with(day(), json!({ "bucket": "3600", "metric": "count" })),
+    )
+    .await;
+    let total: i64 = series["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["value"].as_i64().unwrap())
+        .sum();
+    assert_eq!(total, 8);
+}
+
+#[tokio::test]
+async fn events_page_stay_masked_and_can_drop_raw() {
+    let (_dir, app) = app().await;
+    let first = call(&app, "search_events", with(day(), json!({ "limit": 3 }))).await;
+    let events = first["events"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert!(first["note"].as_str().unwrap().contains("データ"));
+    assert!(events[0]["raw"].as_str().unwrap().contains("nginx-access"));
+    // 値の無い項目は出さない
+    assert!(events[0].get("dst_port").is_none());
+
+    let mut seen: Vec<i64> = events.iter().map(|e| e["id"].as_i64().unwrap()).collect();
+    let mut cursor = first["next_cursor"].as_str().map(str::to_owned);
+    while let Some(c) = cursor {
+        let page = call(
+            &app,
+            "search_events",
+            with(day(), json!({ "limit": 3, "cursor": c })),
+        )
+        .await;
+        seen.extend(
+            page["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["id"].as_i64().unwrap()),
+        );
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), 8);
+
+    // sudo の行に書かれたパスワードは、どこにも出ない
+    let sudo = call(
+        &app,
+        "search_events",
+        with(day(), json!({ "filter": "kind:sudo" })),
+    )
+    .await;
+    let text = sudo.to_string();
+    assert!(text.contains("***") && !text.contains("hunter2"), "{text}");
+
+    let bare = call(
+        &app,
+        "search_events",
+        with(
+            day(),
+            json!({ "filter": "raw:\"Failed password\"", "include_raw": false }),
+        ),
+    )
+    .await;
+    assert_eq!(bare["events"].as_array().unwrap().len(), 1);
+    assert!(bare["events"][0].get("raw").is_none());
+    assert_eq!(bare["events"][0]["attrs"]["user"], "root");
+}
+
+#[tokio::test]
+async fn lookup_ip_crosses_log_kinds() {
+    let (_dir, app) = app().await;
+    let body = call(
+        &app,
+        "lookup_ip",
+        with(day(), json!({ "ip": "203.0.113.5" })),
+    )
+    .await;
+    assert_eq!(body["profile"]["total"], 3);
+    assert_eq!(body["profile"]["first_seen"], "2026-12-01T18:14:15Z");
+    let groups = body["profile"]["groups"].as_array().unwrap();
+    assert!(groups
+        .iter()
+        .any(|g| g["keys"] == json!(["sshd", "login_fail"])));
+    assert!(groups
+        .iter()
+        .any(|g| g["keys"] == json!(["firewall", "drop"]) && g["value"] == 2));
+    let ports: Vec<i64> = body["top_dst_ports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["dst_port"].as_i64())
+        .collect();
+    assert!(ports.contains(&22) && ports.contains(&3389), "{ports:?}");
+    assert_eq!(body["recent_events"].as_array().unwrap().len(), 3);
+
+    let (is_error, text) = call_raw(&app, "lookup_ip", json!({ "ip": "not-an-ip" })).await;
+    assert!(is_error && text.contains("IP アドレス"), "{text}");
+}
+
+#[tokio::test]
+async fn mistakes_come_back_as_readable_tool_errors() {
+    let (_dir, app) = app().await;
+    for (name, args) in [
+        ("aggregate", json!({ "group_by": ["raw"] })),
+        ("aggregate", json!({ "metric": "bytes" })),
+        ("aggregate", json!({ "bucket": "soon" })),
+        ("search_events", json!({ "filter": "nope:1" })),
+        ("search_events", json!({ "cursor": "x" })),
+        ("get_summary", json!({ "range": "forever" })),
+        ("get_summary", json!({ "from": "1796137200" })),
+        (
+            "get_summary",
+            json!({ "range": "1h", "from": "1", "to": "2" }),
+        ),
+        (
+            "get_summary",
+            json!({ "from": "2026-12-02", "to": "2026-12-03" }),
+        ),
+        ("get_summary", json!({ "surprise": true })),
+    ] {
+        let (is_error, text) = call_raw(&app, name, args.clone()).await;
+        assert!(is_error, "{name} {args}: {text}");
+        assert!(!text.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn sources_resources_and_prompts() {
+    let (_dir, app) = app().await;
+    let sources = call(&app, "list_sources", json!({})).await;
+    let kinds: Vec<&str> = sources["parsers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"firewall") && kinds.contains(&"sshd"));
+    assert!(sources["filter_syntax"]
+        .as_str()
+        .unwrap()
+        .contains("action:drop"));
+    assert_eq!(sources["pipelines"][0]["pipeline"], "helium");
+
+    let list = rpc(&app, "resources/list", json!({})).await;
+    let uris: Vec<&str> = list["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris, ["hellmon://sources", "hellmon://filter-syntax"]);
+    let syntax = rpc(
+        &app,
+        "resources/read",
+        json!({ "uri": "hellmon://filter-syntax" }),
+    )
+    .await;
+    assert!(syntax["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("dst_port"));
+    let read = rpc(
+        &app,
+        "resources/read",
+        json!({ "uri": "hellmon://sources" }),
+    )
+    .await;
+    let parsed: Value =
+        serde_json::from_str(read["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["parsers"], sources["parsers"]);
+
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "resources/read",
+        "params": { "uri": "hellmon://nope" },
+    });
+    let (_, missing) = post(&app, "127.0.0.1:8317", None, body).await;
+    assert!(missing["error"].is_object(), "{missing}");
+
+    let prompts = rpc(&app, "prompts/list", json!({})).await;
+    assert_eq!(prompts["prompts"].as_array().unwrap().len(), 2);
+    let prompt = rpc(
+        &app,
+        "prompts/get",
+        json!({ "name": "investigate_ip", "arguments": { "ip": "203.0.113.5" } }),
+    )
+    .await;
+    let text = prompt["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(text.contains("203.0.113.5") && text.contains("lookup_ip"));
+    let report = rpc(
+        &app,
+        "prompts/get",
+        json!({ "name": "daily_report", "arguments": {} }),
+    )
+    .await;
+    assert!(report["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("24h"));
+}
+
+#[tokio::test]
+async fn http_needs_a_token_once_one_exists_and_checks_the_host() {
+    let mut tokens = TokenFile::default();
+    let token = tokens.add("mcp").unwrap();
+    let (_dir, state) = common::state_with(Auth::new(&tokens)).await;
+    let app = router(state);
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+
+    let (status, _) = post(&app, "127.0.0.1:8317", None, list.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = post(&app, "127.0.0.1:8317", Some("hellmon_wrong"), list.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = post(&app, "127.0.0.1:8317", Some(&token), list.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 5);
+
+    // 設定の allowed_hosts にある名前は通り、知らない名前は認証の前に断る
+    let (status, _) = post(&app, "mac.example:8317", Some(&token), list.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post(&app, "evil.example", Some(&token), list).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

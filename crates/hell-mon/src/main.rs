@@ -1,3 +1,4 @@
+use std::io::IsTerminal as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,6 +10,10 @@ use hell_mon::auth::{Auth, TokenFile};
 use hell_mon::config::Config;
 use hell_mon::ingest::{run_once, Stats};
 use hell_mon::store::SqliteStore;
+use tracing::Level;
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 #[derive(clap::Parser)]
 #[command(version, about = "ログを集計して可視化する hell-mon")]
@@ -31,7 +36,7 @@ enum Command {
         #[arg(long, default_value_t = 2)]
         interval: u64,
     },
-    /// 画面と REST API を配る
+    /// 画面、REST API、MCP (/mcp) を配る
     Serve {
         /// 設定ファイル
         #[arg(short, long, default_value = "config.toml")]
@@ -39,6 +44,12 @@ enum Command {
         /// 待ち受けるアドレス。設定ファイルの [server] listen より優先する
         #[arg(short, long)]
         listen: Option<SocketAddr>,
+    },
+    /// AI のクライアントから起動して使う MCP サーバー (標準入出力で話す)
+    Mcp {
+        /// 設定ファイル
+        #[arg(short, long, default_value = "config.toml")]
+        config: PathBuf,
     },
     /// API のトークンを作る、一覧する、消す
     Token {
@@ -67,8 +78,18 @@ enum TokenAction {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+    // rmcp は MCP の呼び出しのたびに INFO を出すので、警告からにする
+    let levels = Targets::new()
+        .with_default(Level::INFO)
+        .with_target("rmcp", Level::WARN);
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                // ファイルに書かれるとき (AI のクライアントが起動したときなど) は色の記号を付けない
+                .with_ansi(std::io::stderr().is_terminal()),
+        )
+        .with(levels)
         .init();
 
     match Cli::parse().command {
@@ -108,6 +129,16 @@ async fn main() -> Result<()> {
                 auth: Arc::new(Auth::new(&tokens)),
             };
             hell_mon::web::serve(listen, state).await?;
+        }
+        Command::Mcp { config } => {
+            // 標準出力は MCP のやり取りに使うので、ログは標準エラーにだけ出す (上で設定済み)
+            let config = Config::load(&config)?;
+            let store = SqliteStore::open(&config.database).await?;
+            let server = hell_mon::mcp::HellMonMcp::new(
+                hell_mon::query::Queries::new(store.pool().clone()),
+                Arc::new(hell_mon::builtin_parsers()),
+            );
+            hell_mon::mcp::serve_stdio(server).await?;
         }
         Command::Token { config, action } => {
             let path = Config::load(&config)?.token_file();
