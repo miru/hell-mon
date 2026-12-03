@@ -118,6 +118,7 @@ ansible-playbook install.yml
 |---|---|
 | ログのフォルダを変えて入れる | `ansible-playbook install.yml -e hellmon_log_root=/path/to/logs`（設定ファイルを新しく作るときだけ効く） |
 | ほかの端末からも開けるようにして入れる | `ansible-playbook install.yml -e '{"hellmon_listen": ["127.0.0.1:8317", "100.64.0.1:8317"]}'`（設定ファイルを新しく作るときだけ効く。すでにあるなら `config.toml` の `[server] listen` を書き換えて、下の行で起動し直す。「外から開くとき」を参照） |
+| 自己署名の証明書も作って入れる（HTTPS） | `ansible-playbook install.yml -e hellmon_tls=true -e '{"hellmon_listen": ["127.0.0.1:8317", "https://100.64.0.1:8317"]}'`（証明書と秘密鍵が無ければ作り、設定に `[server.tls]` が無ければ足す。`listen` は設定ファイルを新しく作るときだけ効くので、すでにあるなら手で `https://` を付ける。「HTTPS」を参照） |
 | 設定ファイルやトークンを変えたあと、起動し直す | `ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false` |
 | Claude Code への MCP の登録もする | `ansible-playbook install.yml -e hellmon_register_mcp=true` |
 | ログインしていなくても動かす（LaunchDaemon） | `ansible-playbook install.yml -e hellmon_launchd_scope=system -K` |
@@ -301,6 +302,8 @@ allowed_hosts = ["mac.example.ts.net"]          # アドレスでなく名前で
 | `100.64.0.1:8317` のような、このマシンのアドレス | そのアドレスに届く相手だけ（Tailscale のアドレスなら tailnet の中だけ） |
 | `0.0.0.0:8317`（IPv6 は `[::]:8317`） | このマシンのすべてのアドレス。LAN も含む |
 
+アドレスの先頭に `https://` を付けると、そのアドレスは HTTPS で待ち受ける（下の「HTTPS」）。付けないか `http://` なら平文の HTTP。
+
 - 外向けのアドレスだけを書くと 127.0.0.1 では開けなくなる。この文書の例や手元のスクリプトをそのまま使うなら、上のように 127.0.0.1 も並べておく
 - 1 回だけ試すなら `hell-mon serve --listen 127.0.0.1:8317 --listen 100.64.0.1:8317`（設定ファイルより優先する）
 - トークンが 1 つも無いまま 127.0.0.1 以外で待ち受けようとすると、`serve` は起動しない
@@ -316,8 +319,52 @@ allowed_hosts = ["mac.example.ts.net"]          # アドレスでなく名前で
 | 画面 | 画面そのもの（HTML と JavaScript）は誰でも取れるが、ログの中身は入っていない。データは API から取るので、トークンを入れるまで何も出ない |
 | API の文書（`/api/docs/`、`/api/v1/openapi.json`） | 認証なし。どんな API があるかは読めるが、データは返さない |
 
-- **通信は平文の HTTP**。途中の経路を見られる相手には、トークンもログの中身もそのまま読める。Tailscale（WireGuard で暗号化される）のような閉じた経路か、信用できる LAN の中でだけ使い、インターネットに直接は出さないこと。インターネット越しに使うなら、TLS を終わらせるもの（`tailscale serve`、Caddy などのリバースプロキシ）を前に置き、hell-mon 自身は 127.0.0.1 で待ち受けたままにする（名前で開くことになるので `allowed_hosts` にその名前を足す）
+- **平文の HTTP では、途中の経路を見られる相手にトークンもログの中身もそのまま読める**。HTTP のまま外に向けるのは、Tailscale（WireGuard で暗号化される）のような閉じた経路か、信用できる LAN の中だけにする。それ以外は HTTPS にする。127.0.0.1 以外を HTTP で待ち受けると、`serve` は起動のときに警告をログに出す
 - トークンは 256 ビットの乱数なので、総当たりで当てられる心配はない。漏れたと思ったら `hell-mon token remove` で消して作り直す
+
+### HTTPS
+
+HTTP か HTTPS かは、`listen` のアドレスごとに決める。`https://` を付けたアドレスが 1 つでもあれば、証明書と秘密鍵（PEM のファイル）の場所を `[server.tls]` に書く:
+
+```toml
+[server]
+listen = ["127.0.0.1:8317", "https://100.64.0.1:8317"]   # 手元は HTTP のまま、外向けは HTTPS
+
+[server.tls]
+cert = "~/Library/Application Support/hell-mon/tls/cert.pem"   # 証明書。中間の証明書があれば続けて同じファイルに入れる
+key = "~/Library/Application Support/hell-mon/tls/key.pem"     # 秘密鍵
+```
+
+証明書の用意のしかたは 3 つある。どれも置くのはファイル 2 つで、hell-mon から見た扱いは同じ。
+
+| 証明書 | 用意のしかた | 向いている場面 |
+|---|---|---|
+| 自己署名 | `hell-mon tls generate`（下） | LAN やアドレスで開くとき。ブラウザは最初に警告を出す |
+| Tailscale | `tailscale cert --cert-file cert.pem --key-file key.pem mac.example.ts.net`（tailnet で HTTPS を有効にしておく） | Tailscale の名前で開くとき。Let's Encrypt の証明書なので警告は出ない。`allowed_hosts` にその名前を足す |
+| 自分で用意したもの | Let's Encrypt や自分の認証局で作った PEM を置く | 自分のドメインで開くとき |
+
+自己署名の証明書は hell-mon が作れる:
+
+```
+hell-mon tls generate                          # 証明書と秘密鍵を作る。置く先は [server.tls] の cert と key、
+                                               # 書いていなければデータベースと同じフォルダの tls/cert.pem と tls/key.pem
+hell-mon tls generate --name mac.local         # 開くときに使う名前やアドレスを足す（何度も書ける）
+hell-mon tls generate --force                  # 作り直す（期限が近づいたとき）
+hell-mon tls check                             # いまの証明書と秘密鍵を読めるか確かめ、フィンガープリントを表示する
+```
+
+- 証明書には `localhost`、`127.0.0.1`、`::1`、設定の `listen` のアドレス、`allowed_hosts` の名前が入る。`0.0.0.0` で待ち受けるときは、開くときに使うアドレスを `--name` で足す。先に `listen` と `allowed_hosts` を書いてから作るとよい
+- 有効な期間は 825 日（`--days` で短くできる。これより長い証明書は macOS や iOS が受け付けない）
+- 自己署名なので、ブラウザは最初に「安全ではない」と警告する。`generate` が表示する SHA-256 と、ブラウザが出す証明書のフィンガープリントが同じことを確かめてから進むか、`cert.pem` を端末に信頼させる（Mac ならキーチェーンアクセスに入れて「常に信頼」）。`cert.pem` は秘密ではないので、ほかの端末に写してよい
+- スクリプトからは `curl --cacert cert.pem https://…`、Claude Code から `/mcp` につなぐときは環境変数 `NODE_EXTRA_CA_CERTS=/path/to/cert.pem` で、自己署名の証明書を信頼させる
+
+秘密鍵の扱い:
+
+- 秘密鍵のファイルは持ち主だけが読めるようにする（`chmod 600`）。ほかの人にも読める置き方だと、`serve` は起動しない。`generate` は最初からそう作る
+- 秘密鍵はリポジトリに入れない。hell-mon は秘密鍵の中身を画面にもログにも出さない（出すのはファイルの場所と、証明書のフィンガープリントだけ）
+- 証明書と秘密鍵のファイルが新しくなると、`serve` は 30 秒以内に読み直す。起動し直さなくてよいので、`tailscale cert` や certbot の更新を定期的に動かしておくだけで済む。読み直せなかったとき（鍵と証明書が対になっていないなど）は、前の証明書のまま動き続け、ログにエラーを出す
+- HTTPS で開いた画面のセッションのクッキーには `Secure` が付き、平文の HTTP には送られない
+- 使えるのは TLS 1.2 と 1.3。HTTP から HTTPS への自動の転送はしない（HTTPS のポートに HTTP でつなぐと、つながらない）
 
 ## 認証
 
@@ -466,7 +513,7 @@ claude mcp add --transport http hell-mon http://<アドレス>:8317/mcp \
   --header "Authorization: Bearer hellmon_…"
 ```
 
-通信は平文の HTTP なので、Tailscale のような閉じた経路でだけ使うこと。
+平文の HTTP は Tailscale のような閉じた経路でだけ使うこと。それ以外は HTTPS で待ち受けて `https://` でつなぐ（上の「HTTPS」）。
 
 ### Claude Desktop から使う
 

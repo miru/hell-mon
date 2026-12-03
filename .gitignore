@@ -4,3 +4,7 @@
 *.db-wal
 /config.toml
 .DS_Store
+
+# HTTPS の証明書と秘密鍵。リポジトリには入れない
+*.pem
+*.key
