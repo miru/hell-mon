@@ -26,9 +26,9 @@ struct Cli {
 enum Command {
     /// ログを読み、解析して SQLite に保存する
     Ingest {
-        /// 設定ファイル
-        #[arg(short, long, default_value = "config.toml")]
-        config: PathBuf,
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
+        #[arg(short, long)]
+        config: Option<PathBuf>,
         /// 読み終えても終わらず、新しい行を待ち続ける
         #[arg(short, long)]
         follow: bool,
@@ -38,24 +38,24 @@ enum Command {
     },
     /// 画面、REST API、MCP (/mcp) を配る
     Serve {
-        /// 設定ファイル
-        #[arg(short, long, default_value = "config.toml")]
-        config: PathBuf,
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
+        #[arg(short, long)]
+        config: Option<PathBuf>,
         /// 待ち受けるアドレス。設定ファイルの [server] listen より優先する
         #[arg(short, long)]
         listen: Option<SocketAddr>,
     },
     /// AI のクライアントから起動して使う MCP サーバー (標準入出力で話す)
     Mcp {
-        /// 設定ファイル
-        #[arg(short, long, default_value = "config.toml")]
-        config: PathBuf,
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
+        #[arg(short, long)]
+        config: Option<PathBuf>,
     },
     /// API のトークンを作る、一覧する、消す
     Token {
-        /// 設定ファイル
-        #[arg(short, long, default_value = "config.toml", global = true)]
-        config: PathBuf,
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
+        #[arg(short, long, global = true)]
+        config: Option<PathBuf>,
         #[command(subcommand)]
         action: TokenAction,
     },
@@ -107,7 +107,7 @@ async fn main() -> Result<()> {
             }
         }
         Command::Serve { config, listen } => {
-            let config = Config::load(&config)?;
+            let config = Config::load(&Config::locate(config))?;
             let listen = listen.unwrap_or(config.server.listen);
             let tokens = TokenFile::load(&config.token_file())?;
             if tokens.entries.is_empty() {
@@ -141,7 +141,7 @@ async fn main() -> Result<()> {
         }
         Command::Mcp { config } => {
             // 標準出力は MCP のやり取りに使うので、ログは標準エラーにだけ出す (上で設定済み)
-            let config = Config::load(&config)?;
+            let config = Config::load(&Config::locate(config))?;
             let store = SqliteStore::open(&config.database).await?;
             // 国と都市を答えるために、画面と同じ GeoIP のデータベースを読む
             let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, None));
@@ -153,7 +153,7 @@ async fn main() -> Result<()> {
             hell_mon::mcp::serve_stdio(server).await?;
         }
         Command::Token { config, action } => {
-            let path = Config::load(&config)?.token_file();
+            let path = Config::load(&Config::locate(config))?.token_file();
             let mut tokens = TokenFile::load(&path)?;
             match action {
                 TokenAction::Add { name } => {
@@ -189,7 +189,7 @@ async fn main() -> Result<()> {
             follow,
             interval,
         } => {
-            let config = Config::load(&config)?;
+            let config = Config::load(&Config::locate(config))?;
             let store = SqliteStore::open(&config.database).await?;
             let parsers = hell_mon::builtin_parsers();
             loop {

@@ -1,0 +1,56 @@
+# launchd のジョブ 1 つを置いて、登録する。install.yml から job ごとに呼ばれる
+- name: "{{ job.name }}: plist を置く"
+  vars: &paths
+    plist_path: "{{ hellmon_plist_dir }}/{{ hellmon_label }}.{{ job.name }}.plist"
+  ansible.builtin.template:
+    src: launchd.plist.j2
+    dest: "{{ plist_path }}"
+    mode: "0644"
+    owner: "{{ 'root' if hellmon_system else omit }}"
+    group: "{{ 'wheel' if hellmon_system else omit }}"
+  become: "{{ hellmon_system }}"
+  register: plist
+
+- name: "{{ job.name }}: 登録してあるか見る"
+  ansible.builtin.command:
+    argv: [launchctl, print, "{{ hellmon_domain }}/{{ hellmon_label }}.{{ job.name }}"]
+  register: loaded
+  changed_when: false
+  failed_when: false
+
+- name: "{{ job.name }}: launchd に登録する"
+  when: plist is changed or loaded.rc != 0
+  become: "{{ hellmon_system }}"
+  vars: *paths
+  block:
+    - name: "{{ job.name }}: 前の登録を外す"
+      ansible.builtin.command:
+        argv: [launchctl, bootout, "{{ hellmon_domain }}/{{ hellmon_label }}.{{ job.name }}"]
+      when: loaded.rc == 0
+      failed_when: false
+
+    # 外した直後は失敗することがあるので、少し待ってやり直す
+    - name: "{{ job.name }}: 登録する"
+      ansible.builtin.command:
+        argv: [launchctl, bootstrap, "{{ hellmon_domain }}", "{{ plist_path }}"]
+      register: bootstrap
+      retries: 5
+      delay: 2
+      until: bootstrap.rc == 0
+  rescue:
+    - name: "{{ job.name }}: 登録できなかった"
+      ansible.builtin.fail:
+        msg: >-
+          launchd に登録できなかった: {{ bootstrap.stderr | default('') }} {{ bootstrap.msg | default('') }}
+          {{ '(LaunchAgent は、そのユーザーが画面にログインしていないと登録できない。その場合は -e hellmon_launchd_scope=system -K を付けてやり直すこと)'
+             if not hellmon_system else '' }}
+
+# バイナリが新しくなったときと、頼まれたときだけ。登録し直したものは、もう新しいバイナリで動いている
+- name: "{{ job.name }}: 起動し直す"
+  ansible.builtin.command:
+    argv: [launchctl, kickstart, -k, "{{ hellmon_domain }}/{{ hellmon_label }}.{{ job.name }}"]
+  become: "{{ hellmon_system }}"
+  when:
+    - job.daemon
+    - not (plist is changed or loaded.rc != 0)
+    - binary is changed or (hellmon_restart | bool)

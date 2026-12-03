@@ -98,6 +98,28 @@ pub struct Pipeline {
 }
 
 impl Config {
+    /// 設定ファイルの場所を決める。`--config` があればそれ。無ければ、いまのフォルダの
+    /// `config.toml`、それも無ければ既定の置き場所 ([`Config::default_path`])
+    pub fn locate(given: Option<PathBuf>) -> PathBuf {
+        let local = PathBuf::from("config.toml");
+        match given {
+            Some(path) => path,
+            None if local.exists() => local,
+            None => Self::default_path(),
+        }
+    }
+
+    /// 既定の置き場所。Mac では `~/Library/Application Support/hell-mon/config.toml`、
+    /// ほかでは `~/.config/hell-mon/config.toml`。`tools/install.sh` はここに置く
+    pub fn default_path() -> PathBuf {
+        let dir = if cfg!(target_os = "macos") {
+            "~/Library/Application Support/hell-mon"
+        } else {
+            "~/.config/hell-mon"
+        };
+        expand_home(Path::new(dir)).join("config.toml")
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("設定ファイル {} を読めない", path.display()))?;
@@ -156,6 +178,16 @@ fn expand_home(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locate_prefers_the_given_path() {
+        let given = PathBuf::from("/etc/hell-mon/other.toml");
+        assert_eq!(Config::locate(Some(given.clone())), given);
+        // 既定の置き場所は、~ を置き換えた絶対パスの config.toml
+        let default = Config::default_path();
+        assert!(default.ends_with("hell-mon/config.toml"));
+        assert!(!default.starts_with("~"));
+    }
 
     #[test]
     fn example_config_parses() {

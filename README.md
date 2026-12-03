@@ -22,6 +22,7 @@ nftables などのログを集計して、Web の画面で見るためのアプ�
 | `readers/nginx` | nginx のアクセスログ（combined 形式） |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
+| `ansible` | インストールの playbook（ビルド、配置、設定、GeoIP、launchd への登録）。下の「インストール」 |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
@@ -29,7 +30,41 @@ nftables などのログを集計して、Web の画面で見るためのアプ�
 
 ログは helium-audit の rsyslog が Mac の `/Volumes/Data/helium-logs/YYYY/MM/DD/<プログラム名>.log` に書いている。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。hell-mon はこのフォルダを読むだけで、書き換えない。
 
-## 使い方
+## インストール
+
+Mac に入れて常駐させるところまでを、Ansible の playbook 1 つで行う。要るのは Rust（[rustup](https://rustup.rs)）、Node.js、Ansible（`brew install node ansible`）。
+
+```
+cd ansible
+ansible-playbook install.yml
+```
+
+これで次のことが済む。もう一度実行すると、変わったところだけをやり直す（更新は `git pull` のあとに同じコマンド）。
+
+1. 画面とバイナリをビルドして、`~/.local/bin/hell-mon` に置く
+2. 設定ファイルを `~/Library/Application Support/hell-mon/config.toml` に用意する。すでにあれば書き換えない。無ければ、リポジトリの `config.toml`（手で動かしていたときのもの）を写し、それも無ければ新しく作る
+3. GeoIP のデータベースを取ってきて、設定に `[geoip]` が無ければ足す
+4. launchd に登録する。`ingest --follow` と `serve` は常駐し、落ちても起動し直される。GeoIP は月に 1 回（3 日の 4:20）新しくする
+5. `serve` が待ち受けるのを確かめて、画面の URL と、Claude Code に登録するコマンドを表示する
+
+| したいこと | コマンド（`ansible` フォルダで） |
+|---|---|
+| ログのフォルダを変えて入れる | `ansible-playbook install.yml -e hellmon_log_root=/path/to/logs`（設定ファイルを新しく作るときだけ効く） |
+| 設定ファイルやトークンを変えたあと、起動し直す | `ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false` |
+| Claude Code への MCP の登録もする | `ansible-playbook install.yml -e hellmon_register_mcp=true` |
+| ログインしていなくても動かす（LaunchDaemon） | `ansible-playbook install.yml -e hellmon_launchd_scope=system -K` |
+| 外す（設定とデータは残す） | `ansible-playbook uninstall.yml` |
+
+- 設定できる項目は `ansible/group_vars/all.yml` にまとめてある。いつも同じ値を使うなら、`-e` で渡す代わりにそこを書き換える
+- 既定では LaunchAgent として登録するので、そのユーザーが画面にログインしている間だけ動く。SSH だけで使うユーザーや、再起動のあと誰もログインしなくても動かしたいときは `hellmon_launchd_scope=system` にする（sudo のパスワードを聞かれる。プロセスは root ではなく、実行したユーザーで動く）。途中で切り替えるときは、先に前の形で `uninstall.yml` を実行する
+- 動いているかは `launchctl print gui/$(id -u)/com.github.miru.hell-mon.serve`（`system` なら `launchctl print system/com.github.miru.hell-mon.serve`）で見られる。hell-mon 自身のログは `~/Library/Logs/hell-mon/` の `ingest.log`、`serve.log`、`geoip.log`
+- 設定ファイルを既定の場所に置くので、`hell-mon token add script` のように `--config` なしで使える（いまのフォルダに `config.toml` があれば、そちらを先に使う）
+- ほかの Mac に SSH 越しで入れるときは `ansible/inventory.yml` に書く。ビルドは入れる先のマシンでするので、そこにリポジトリと Rust、Node.js が要る
+- 読むログのフォルダには何も書かない
+
+## 手で動かす
+
+開発のときや、常駐させずに試すときは、リポジトリの中でそのまま動かせる。
 
 ビルドには Rust 1.88 以上と、画面のために Node.js（CI は 22）が要る。
 
@@ -95,7 +130,7 @@ cargo build --release        # web/dist をバイナリに埋め込む
 地図と、国・都市を使う集計（下の「国と都市」）には GeoIP のデータベース（MaxMind DB 形式の `.mmdb`）が要る。無くてもほかの画面はそのまま動き、地図のページには入れ方の案内が出る。
 
 ```
-tools/fetch-geoip.sh        # DB-IP の City Lite を ~/Library/Application Support/hell-mon/geoip/ に置く（リポジトリのフォルダで実行する）
+tools/fetch-geoip.sh        # DB-IP の City Lite を ~/Library/Application Support/hell-mon/geoip/ に置く（リポジトリのフォルダで実行する。インストールの playbook を使ったなら要らない）
 ```
 
 ```toml
@@ -262,6 +297,8 @@ hell-mon と同じマシンで Claude Code を使うなら、標準入出力で�
 ```
 claude mcp add --scope user hell-mon -- /path/to/hell-mon mcp --config /path/to/config.toml
 ```
+
+インストールの playbook は、実際のパスを入れたこのコマンドを最後に表示する。`-e hellmon_register_mcp=true` を付ければ、登録まで行う。
 
 - `--scope user` は、どのフォルダで Claude Code を開いても使えるようにする指定。付けなければ、このコマンドを実行したフォルダでだけ使える
 - `claude mcp list` で `hell-mon` が `Connected` になっていればつながっている。Claude Code の中では `/mcp` で確かめられる
