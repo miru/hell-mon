@@ -1,6 +1,8 @@
-//! 画面と、画面が使う読み取り専用の API (`/api/v1`) を配る HTTP サーバー。
+//! 画面と REST API (`/api/v1`) を配る HTTP サーバー。
 //!
-//! API は [`crate::query`] の薄い入口で、どれも GET だけ。データベースには書かない。
+//! API は [`crate::query`] の薄い入口で、データを返すものはどれも GET だけ。データベースには
+//! 書かない。トークンが 1 つでも登録してあれば、データを返す入口はすべて認証を求める
+//! ([`crate::auth`])。API の文書は utoipa で作り、`/api/v1/openapi.json` と `/api/docs` で配る。
 //! 画面のファイルは `web/dist` をバイナリに埋め込んで配る。
 
 use std::collections::HashMap;
@@ -9,8 +11,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{header, HeaderValue, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -18,12 +21,18 @@ use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::stream::{self, Stream};
 use hell_mon_core::ParserSet;
-use serde::Serialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use time::OffsetDateTime;
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
+use utoipa_swagger_ui::SwaggerUi;
 
+use crate::auth::{Auth, SESSION_COOKIE, SESSION_SECONDS};
+use crate::filter::{self, Column, Field, Filter};
 use crate::query::{
-    attr_name, auto_bucket, Aggregate, Dim, Filter, Invalid, Metric, Queries, TimeRange,
+    attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, Invalid,
+    IpProfile, Metric, ParseErrorRow, PipelineStatus, Queries, Summary, TimeRange,
 };
 
 #[derive(rust_embed::RustEmbed)]
@@ -36,10 +45,62 @@ pub struct AppState {
     pub parsers: Arc<ParserSet>,
     /// `Host` ヘッダーに来てよい名前 (アドレスそのものと localhost は常に通す)
     pub allowed_hosts: Arc<Vec<String>>,
+    /// トークンと画面のセッション。トークンが無ければ認証なしで動く
+    pub auth: Arc<Auth>,
+}
+
+/// API の文書 (OpenAPI)。`/api/v1/openapi.json` で配り、`/api/docs` で読める
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "hell-mon API", description = "placeholder"),
+    paths(
+        summary, aggregate, events, event, ip_profile, sources, stream, session, login, logout
+    ),
+    components(schemas(ErrorBody)),
+    modifiers(&ApiDocExtras),
+    tags(
+        (name = "集計", description = "件数の要約と、切り口ごとの集計"),
+        (name = "イベント", description = "1 件ずつのイベント"),
+        (name = "状態", description = "リーダーと取り込みの状態"),
+        (name = "認証", description = "画面のログイン。スクリプトは Authorization ヘッダーを使う")
+    )
+)]
+pub struct ApiDoc;
+
+struct ApiDocExtras;
+
+impl Modify for ApiDocExtras {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        openapi.info.description = Some(format!(
+            "ログを集計して可視化する hell-mon の REST API。データを返す入口はどれも読み取り専用。\n\n\
+             ## 認証\n\n\
+             `hell-mon token add <名前>` で作ったトークンを `Authorization: Bearer <トークン>` で送る。\
+             トークンを 1 つも作っていなければ、認証なしで使える (このマシンの中からだけ)。\n\n\
+             ## 期間\n\n\
+             `range=24h` (今までの長さ。`m` / `h` / `d`) か、`from` と `to` (UNIX 時刻の秒)。\
+             既定は `range=24h`。\n\n\
+             ## 絞り込み\n\n{}\n\n\
+             ## 注意\n\n\
+             `raw` と `attrs` の中身はログに書かれた文字列で、外から来たものを含む。\
+             秘密らしい部分は `***` に置き換えてある。\n\n\
+             失敗は `{{\"error\": {{\"status\": 400, \"message\": \"…\"}}}}` の形で返す。",
+            filter::SYNTAX
+        ));
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "bearer",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some("`hell-mon token add <名前>` で作ったトークン"))
+                    .build(),
+            ),
+        );
+    }
 }
 
 pub fn router(state: AppState) -> Router {
-    let api = Router::new()
+    let data = Router::new()
         .route("/summary", get(summary))
         .route("/aggregate", get(aggregate))
         .route("/events", get(events))
@@ -47,9 +108,15 @@ pub fn router(state: AppState) -> Router {
         .route("/entities/ip/{ip}", get(ip_profile))
         .route("/sources", get(sources))
         .route("/stream", get(stream))
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth));
+    let api = Router::new()
+        .route("/session", get(session).post(login).delete(logout))
+        .merge(data)
         .fallback(|| async { ApiError::not_found("そのパスは無い") });
     Router::new()
         .nest("/api/v1", api)
+        // 文書は秘密ではないので、認証なしで読める (データは返さない)
+        .merge(SwaggerUi::new("/api/docs").url("/api/v1/openapi.json", ApiDoc::openapi()))
         .fallback(asset)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -68,7 +135,7 @@ pub async fn serve(listen: SocketAddr, state: AppState) -> anyhow::Result<()> {
 
 /// 知らない名前あての要求を断り、応答に安全のためのヘッダーを付ける。
 ///
-/// 認証はまだ無い。悪意のあるページが自分のドメインをこのサーバーのアドレスに向け直して
+/// 認証とは別に、悪意のあるページが自分のドメインをこのサーバーのアドレスに向け直して
 /// (DNS リバインディング) ブラウザ越しにログを読むのを防ぐため、`Host` を確かめる。
 async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let host = req
@@ -122,6 +189,72 @@ fn host_name(host: &str) -> &str {
     }
 }
 
+/// データを返す入口の前に立ち、トークンか画面のセッションを確かめる
+async fn require_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if state.auth.required() && !authenticated(&state.auth, req.headers()) {
+        let mut res = ApiError(
+            StatusCode::UNAUTHORIZED,
+            "トークンが要る。Authorization: Bearer <トークン> を付ける".into(),
+        )
+        .into_response();
+        res.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"hell-mon\""),
+        );
+        return res;
+    }
+    next.run(req).await
+}
+
+fn authenticated(auth: &Auth, headers: &HeaderMap) -> bool {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| {
+            let (scheme, token) = h.split_once(' ')?;
+            scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+        });
+    match bearer {
+        // ヘッダーがあるならそれだけで決める (間違ったトークンをクッキーで救わない)
+        Some(token) => auth.check_token(token),
+        None => session_cookie(headers).is_some_and(|id| auth.check_session(id)),
+    }
+}
+
+fn session_cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .flat_map(|h| h.split(';'))
+        .find_map(|pair| {
+            let (name, value) = pair.trim().split_once('=')?;
+            (name == SESSION_COOKIE).then_some(value)
+        })
+}
+
+/// セッションのクッキー。スクリプトから読めず、ほかのサイトからの要求には付かない。
+/// 平文の HTTP (127.0.0.1 や Tailscale) で使うので `Secure` は付けない
+fn cookie(id: &str, max_age: i64) -> HeaderValue {
+    HeaderValue::from_str(&format!(
+        "{SESSION_COOKIE}={id}; Path=/api; Max-Age={max_age}; HttpOnly; SameSite=Strict"
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+/// 失敗の応答
+#[derive(Serialize, ToSchema)]
+struct ErrorBody {
+    error: ErrorDetail,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ErrorDetail {
+    /// HTTP のステータス
+    status: u16,
+    message: String,
+}
+
 #[derive(Debug)]
 struct ApiError(StatusCode, String);
 
@@ -137,7 +270,12 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = json!({ "error": { "status": self.0.as_u16(), "message": self.1 } });
+        let body = ErrorBody {
+            error: ErrorDetail {
+                status: self.0.as_u16(),
+                message: self.1,
+            },
+        };
         (self.0, Json(body)).into_response()
     }
 }
@@ -201,18 +339,17 @@ impl Params {
         Ok(range)
     }
 
+    /// 項目ごとの指定 (`kind=sshd`、`attr.status=404`、`q=…`) と式 (`filter=…`)。
+    /// 両方あれば、すべてを満たすものだけにする
     fn filter(&mut self) -> Result<Filter, ApiError> {
-        let mut filter = Filter {
-            kind: self.take("kind"),
-            action: self.take("action"),
-            src_ip: self.take("src_ip"),
-            dst_port: self.take_int("dst_port")?,
-            proto: self.take("proto"),
-            severity: self.take("severity"),
-            dst_ip: self.take("dst_ip"),
-            attrs: Vec::new(),
-            q: self.take("q"),
-        };
+        let mut filter = Filter::default();
+        for name in [
+            "kind", "action", "src_ip", "dst_port", "proto", "severity", "dst_ip",
+        ] {
+            if let Some(value) = self.take(name) {
+                filter = filter.and(Filter::eq(Field::parse(name)?, &value)?);
+            }
+        }
         let mut names: Vec<String> = self
             .0
             .keys()
@@ -223,8 +360,14 @@ impl Params {
         for key in names {
             let name = attr_name(&key["attr.".len()..])?.to_owned();
             if let Some(value) = self.take(&key) {
-                filter.attrs.push((name, value));
+                filter = filter.and(Filter::eq(Field::Attr(name), &value)?);
             }
+        }
+        if let Some(q) = self.take("q") {
+            filter = filter.and(Filter::eq(Field::Raw, &q)?);
+        }
+        if let Some(expr) = self.take("filter") {
+            filter = filter.and(Filter::parse(&expr)?);
         }
         Ok(filter)
     }
@@ -248,10 +391,82 @@ fn parse_span(text: &str) -> Option<i64> {
     (1..=100_000).contains(&n).then_some(n * unit)
 }
 
+// ここから下の `…Params` は文書のためだけの型。実際の読み取りは `Params` がする
+// (知らない項目を誤りにするため)。
+
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)]
+struct RangeParams {
+    /// 今までの長さ。`30m`、`24h`、`7d` のように書く。既定は `24h`
+    range: Option<String>,
+    /// 期間の始まり (UNIX 時刻の秒)。`to` と一緒に使う
+    from: Option<i64>,
+    /// 期間の終わり (UNIX 時刻の秒。この時刻は含まない)
+    to: Option<i64>,
+}
+
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)]
+struct FilterParams {
+    /// 絞り込みの式。例: `action:drop AND dst_port:<1024 AND NOT src_ip:10.*`。
+    /// 書き方はこの文書の先頭の「絞り込み」
+    filter: Option<String>,
+    /// `kind` が等しい。下の項目ごとの指定は `filter` と一緒に使え、すべてを満たすものが残る
+    kind: Option<String>,
+    action: Option<String>,
+    src_ip: Option<String>,
+    dst_port: Option<u16>,
+    proto: Option<String>,
+    severity: Option<String>,
+    dst_ip: Option<String>,
+    /// 生の行に含まれる文字列。ほかに `attr.<名前>=値` (例: `attr.status=404`) も使える
+    q: Option<String>,
+}
+
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)]
+struct AggregateParams {
+    /// `count` (件数。既定) か `unique_src_ips` (送信元アドレスの種類の数)
+    metric: Option<String>,
+    /// 切り口。カンマ区切りで 3 つまで: `kind` `action` `src_ip` `dst_port` `proto` `severity`
+    /// `dst_ip` `attr.<名前>`
+    group_by: Option<String>,
+    /// 付けると時系列になる。`auto` か、区間の長さ (秒)
+    bucket: Option<String>,
+    /// 返す行数の上限。既定は 10 (時系列のときは 20000)
+    limit: Option<i64>,
+}
+
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)]
+struct EventsParams {
+    /// 前の結果の `next_cursor`。続きを読む
+    cursor: Option<String>,
+    /// 返す件数。既定は 100、最大 1000
+    limit: Option<i64>,
+}
+
+/// 件数の要約
+///
+/// 件数の合計、送信元アドレスの数、種類と動きごとの件数。それぞれ直前の同じ長さの期間の値も返す。
+#[utoipa::path(
+    get, path = "/api/v1/summary", tag = "集計",
+    params(RangeParams, FilterParams),
+    responses(
+        (status = 200, body = Summary),
+        (status = 400, body = ErrorBody, description = "指定の誤り"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
 async fn summary(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
-) -> ApiResult<crate::query::Summary> {
+) -> ApiResult<Summary> {
     let mut params = Params(params);
     let range = params.range()?;
     let filter = params.filter()?;
@@ -259,10 +474,24 @@ async fn summary(
     Ok(Json(state.queries.summary(range, &filter).await?))
 }
 
+/// 汎用の集計
+///
+/// `group_by` で上位の一覧、`bucket` を付けると時系列。件数は事前集計の表から読み、`attrs` の
+/// 項目や `severity` などを使ったときだけ `events` を読む (応答の `table` に読んだ表が入る)。
+#[utoipa::path(
+    get, path = "/api/v1/aggregate", tag = "集計",
+    params(RangeParams, FilterParams, AggregateParams),
+    responses(
+        (status = 200, body = AggregateResult),
+        (status = 400, body = ErrorBody, description = "指定の誤り"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
 async fn aggregate(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
-) -> ApiResult<crate::query::AggregateResult> {
+) -> ApiResult<AggregateResult> {
     let mut params = Params(params);
     let range = params.range()?;
     let filter = params.filter()?;
@@ -306,10 +535,23 @@ async fn aggregate(
     Ok(Json(state.queries.aggregate(range, &query).await?))
 }
 
+/// イベントの一覧
+///
+/// 条件に当てはまるイベントを新しい順に返す。続きは `next_cursor` を `cursor` に渡して読む。
+#[utoipa::path(
+    get, path = "/api/v1/events", tag = "イベント",
+    params(RangeParams, FilterParams, EventsParams),
+    responses(
+        (status = 200, body = EventPage),
+        (status = 400, body = ErrorBody, description = "指定の誤り"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
 async fn events(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
-) -> ApiResult<crate::query::EventPage> {
+) -> ApiResult<EventPage> {
     let mut params = Params(params);
     let range = params.range()?;
     let filter = params.filter()?;
@@ -323,21 +565,43 @@ async fn events(
     Ok(Json(page))
 }
 
-async fn event(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> ApiResult<crate::query::EventRow> {
+/// 1 件のイベント
+#[utoipa::path(
+    get, path = "/api/v1/events/{id}", tag = "イベント",
+    params(("id" = i64, Path, description = "イベントの id")),
+    responses(
+        (status = 200, body = EventRow),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+        (status = 404, body = ErrorBody, description = "その id のイベントは無い"),
+    ),
+    security(("bearer" = []))
+)]
+async fn event(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<EventRow> {
     match state.queries.event(id).await? {
         Some(event) => Ok(Json(event)),
         None => Err(ApiError::not_found("その id のイベントは無い")),
     }
 }
 
+/// 送信元の横顔
+///
+/// 1 つの送信元アドレスについて、初めて見た時刻と最後に見た時刻 (期間に関係なく全体から)、
+/// 期間の中の種類と動きごとの件数を返す。
+#[utoipa::path(
+    get, path = "/api/v1/entities/ip/{ip}", tag = "集計",
+    params(("ip" = String, Path, description = "IPv4 か IPv6 のアドレス"), RangeParams),
+    responses(
+        (status = 200, body = IpProfile),
+        (status = 400, body = ErrorBody, description = "指定の誤り"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
 async fn ip_profile(
     State(state): State<AppState>,
     Path(ip): Path<String>,
     Query(params): Query<HashMap<String, String>>,
-) -> ApiResult<crate::query::IpProfile> {
+) -> ApiResult<IpProfile> {
     let ip: IpAddr = ip
         .parse()
         .map_err(|_| ApiError::bad_request("IP アドレスの形が違う"))?;
@@ -349,25 +613,58 @@ async fn ip_profile(
     ))
 }
 
-#[derive(Serialize)]
-struct Field {
+/// `attrs` に入る項目
+#[derive(Serialize, ToSchema)]
+struct AttrField {
     name: &'static str,
+    /// `string` / `number` / `ip` / `port` など
     #[serde(rename = "type")]
     ty: String,
     description: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct ParserInfo {
     /// イベントの `kind` に入る名前
     id: &'static str,
     version: &'static str,
+    /// 読むログのプログラム名
+    #[schema(value_type = Vec<String>)]
     programs: &'static [&'static str],
     /// `attrs` に入る項目。`attr.<name>` で絞り込みと切り口に使える
-    fields: Vec<Field>,
+    fields: Vec<AttrField>,
 }
 
-async fn sources(State(state): State<AppState>) -> ApiResult<Value> {
+#[derive(Serialize, ToSchema)]
+struct ParseErrors {
+    /// 読めなかった行の総数
+    total: i64,
+    /// 新しい順に 20 件まで
+    recent: Vec<ParseErrorRow>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct Sources {
+    /// どのログにも共通の列。絞り込みの式で使える
+    #[schema(value_type = Vec<Column>)]
+    columns: &'static [Column],
+    parsers: Vec<ParserInfo>,
+    pipelines: Vec<PipelineStatus>,
+    parse_errors: ParseErrors,
+}
+
+/// リーダーと取り込みの状態
+///
+/// 絞り込みに使える列、リーダーとその `attrs` の項目、取り込みの進み具合、読めなかった行。
+#[utoipa::path(
+    get, path = "/api/v1/sources", tag = "状態",
+    responses(
+        (status = 200, body = Sources),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
+async fn sources(State(state): State<AppState>) -> ApiResult<Sources> {
     let parsers: Vec<ParserInfo> = state
         .parsers
         .iter()
@@ -378,7 +675,7 @@ async fn sources(State(state): State<AppState>) -> ApiResult<Value> {
             fields: p
                 .fields()
                 .iter()
-                .map(|f| Field {
+                .map(|f| AttrField {
                     name: f.name,
                     ty: format!("{:?}", f.ty).to_lowercase(),
                     description: f.description,
@@ -387,19 +684,31 @@ async fn sources(State(state): State<AppState>) -> ApiResult<Value> {
         })
         .collect();
     let (total, recent) = state.queries.parse_errors(20).await?;
-    Ok(Json(json!({
-        "parsers": parsers,
-        "pipelines": state.queries.pipelines().await?,
-        "parse_errors": { "total": total, "recent": recent },
-    })))
+    Ok(Json(Sources {
+        columns: filter::COLUMNS,
+        parsers,
+        pipelines: state.queries.pipelines().await?,
+        parse_errors: ParseErrors { total, recent },
+    }))
 }
 
-/// 新しく保存されたイベントを 1 秒に 1 回まで、まとめて流す (Server-Sent Events)。
+/// 新着のイベント (Server-Sent Events)
 ///
-/// 取り込みは別のプロセスでもよい。データベースの最後の id を見て、増えた分を送る。
+/// 新しく保存されたイベントを 1 秒に 1 回まで、`batch` という名前のイベントでまとめて流す。
+/// データは `{"count": 件数, "last_id": 最後の id, "events": [...]}`。`events` は 1 回に
+/// 200 件までで、それより多いときは新しい側だけが入る。
+#[utoipa::path(
+    get, path = "/api/v1/stream", tag = "イベント",
+    responses(
+        (status = 200, content_type = "text/event-stream", body = String),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
 async fn stream(
     State(state): State<AppState>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    // 取り込みは別のプロセスでもよい。データベースの最後の id を見て、増えた分を送る
     let start = state.queries.last_event_id().await?;
     let stream = stream::unfold((state.queries, start), |(queries, after)| async move {
         loop {
@@ -416,6 +725,89 @@ async fn stream(
         }
     });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Serialize, ToSchema)]
+struct SessionStatus {
+    /// トークンが要るか (1 つでも登録してあれば true)
+    auth_required: bool,
+    /// この要求が認証を通っているか。`auth_required` が false なら常に true
+    authenticated: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct LoginBody {
+    token: String,
+}
+
+/// 認証の状態
+///
+/// 画面が、トークンの入力を求めるかどうかを決めるのに使う。認証なしで呼べる。
+#[utoipa::path(
+    get, path = "/api/v1/session", tag = "認証",
+    responses((status = 200, body = SessionStatus))
+)]
+async fn session(State(state): State<AppState>, headers: HeaderMap) -> Json<SessionStatus> {
+    let auth_required = state.auth.required();
+    Json(SessionStatus {
+        auth_required,
+        authenticated: !auth_required || authenticated(&state.auth, &headers),
+    })
+}
+
+/// 画面のログイン
+///
+/// トークンが正しければ、セッションのクッキー (30 日) を返す。ブラウザの画面のための入口で、
+/// スクリプトは `Authorization` ヘッダーを使えばよい。
+#[utoipa::path(
+    post, path = "/api/v1/session", tag = "認証",
+    request_body = LoginBody,
+    responses(
+        (status = 204, description = "ログインした。クッキーが付く"),
+        (status = 400, body = ErrorBody, description = "本文の形が違う"),
+        (status = 401, body = ErrorBody, description = "トークンが正しくない"),
+    )
+)]
+async fn login(
+    State(state): State<AppState>,
+    body: Result<Json<LoginBody>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(body) =
+        body.map_err(|_| ApiError::bad_request("本文は {\"token\": \"…\"} の JSON にする"))?;
+    if !state.auth.required() {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    match state.auth.login(body.token.trim())? {
+        Some(id) => Ok((
+            StatusCode::NO_CONTENT,
+            [(header::SET_COOKIE, cookie(&id, SESSION_SECONDS))],
+        )
+            .into_response()),
+        None => {
+            // 続けて試す相手を少し待たせる
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Err(ApiError(
+                StatusCode::UNAUTHORIZED,
+                "トークンが正しくない".into(),
+            ))
+        }
+    }
+}
+
+/// 画面のログアウト
+#[utoipa::path(
+    delete, path = "/api/v1/session", tag = "認証",
+    responses((status = 204, description = "セッションを終えた"))
+)]
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(id) = session_cookie(&headers) {
+        state.auth.logout(id);
+    }
+    (
+        StatusCode::NO_CONTENT,
+        [(header::SET_COOKIE, cookie("", 0))],
+    )
+        .into_response()
 }
 
 /// 画面のファイル。知らないパスには index.html を返し、画面側が URL を読んで表示を決める。

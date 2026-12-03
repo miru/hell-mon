@@ -1,4 +1,6 @@
-// 画面が使う読み取り専用の API (`/api/v1`)。形は crates/hell-mon/src/query.rs と同じ。
+// 画面が使う API (`/api/v1`)。形は crates/hell-mon/src/query.rs と同じ。
+
+import { markSignedOut } from "./auth";
 
 export type Key = string | number | boolean | null;
 
@@ -69,6 +71,13 @@ export interface IpProfile {
   groups: AggregateRow[];
 }
 
+export interface Column {
+  name: string;
+  type: string;
+  rollup: boolean;
+  description: string;
+}
+
 export interface FieldSpec {
   name: string;
   type: string;
@@ -76,6 +85,7 @@ export interface FieldSpec {
 }
 
 export interface Sources {
+  columns: Column[];
   parsers: { id: string; version: string; programs: string[]; fields: FieldSpec[] }[];
   pipelines: { pipeline: string; files: number; bytes_read: number; updated_at: string | null }[];
   parse_errors: { total: number; recent: unknown[] };
@@ -101,6 +111,7 @@ export function apiUrl(path: string, query: Query = {}): string {
 export async function get<T>(path: string, query: Query = {}, signal?: AbortSignal): Promise<T> {
   const res = await fetch(apiUrl(path, query), { signal, headers: { accept: "application/json" } });
   if (!res.ok) {
+    if (res.status === 401) markSignedOut();
     let message = `HTTP ${res.status}`;
     try {
       const body = (await res.json()) as { error?: { message?: string } };

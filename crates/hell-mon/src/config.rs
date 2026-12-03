@@ -21,11 +21,15 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Server {
-    /// 待ち受けるアドレス。認証はまだ無いので、既定はこのマシンの中からだけ届く 127.0.0.1
+    /// 待ち受けるアドレス。既定はこのマシンの中からだけ届く 127.0.0.1。
+    /// ほかのアドレスで待ち受けるには、トークンを 1 つは作っておく (`hell-mon token add`)
     pub listen: SocketAddr,
     /// アドレスの代わりに名前で開くとき、その名前 (`mac.example.ts.net` など)。
     /// アドレスそのものと localhost は書かなくても通る
     pub allowed_hosts: Vec<String>,
+    /// API のトークン (のハッシュ) を置くファイル。書かなければデータベースと同じフォルダの
+    /// `tokens`。先頭の `~/` はホームに置き換える
+    pub token_file: Option<PathBuf>,
 }
 
 impl Default for Server {
@@ -33,6 +37,7 @@ impl Default for Server {
         Server {
             listen: SocketAddr::from(([127, 0, 0, 1], 8317)),
             allowed_hosts: Vec::new(),
+            token_file: None,
         }
     }
 }
@@ -59,6 +64,9 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         let mut config: Config = toml::from_str(text)?;
         config.database = expand_home(&config.database);
+        if let Some(path) = &mut config.server.token_file {
+            *path = expand_home(path);
+        }
         for p in &mut config.pipelines {
             p.root = expand_home(&p.root);
         }
@@ -71,6 +79,16 @@ impl Config {
             bail!("pipeline の name は空でなく、重ならないこと");
         }
         Ok(config)
+    }
+}
+
+impl Config {
+    /// トークンのファイルの場所
+    pub fn token_file(&self) -> PathBuf {
+        match &self.server.token_file {
+            Some(path) => path.clone(),
+            None => self.database.with_file_name("tokens"),
+        }
     }
 }
 
@@ -93,6 +111,10 @@ mod tests {
         assert_eq!(config.pipelines[0].name, "helium");
         assert!(!config.database.starts_with("~"));
         assert!(config.server.listen.ip().is_loopback());
+        assert_eq!(
+            config.token_file(),
+            config.database.parent().unwrap().join("tokens")
+        );
     }
 
     #[test]

@@ -28,7 +28,12 @@ function connect() {
   if (source || !state.on) return;
   source = new EventSource(apiUrl("/stream"));
   source.onopen = () => set({ connected: true });
-  source.onerror = () => set({ connected: false }); // ブラウザが自分でつなぎ直す
+  source.onerror = () => {
+    // ふつうはブラウザが自分でつなぎ直す。断られたとき (401 など) はつなぎ直さないので、
+    // 次に connect を呼べるように片付ける
+    if (source?.readyState === EventSource.CLOSED) source = null;
+    set({ connected: false });
+  };
   source.addEventListener("batch", (e) => {
     try {
       const batch = JSON.parse((e as MessageEvent<string>).data) as Batch;
@@ -74,6 +79,12 @@ export function useLive(): State {
     connect();
   }, []);
   return s;
+}
+
+/** ログインし直したあとなどに、つなぎ直す */
+export function reconnect() {
+  disconnect();
+  connect();
 }
 
 export function useBatches(fn: (batch: Batch) => void) {

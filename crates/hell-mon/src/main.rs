@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use clap::{Parser as _, Subcommand};
+use hell_mon::auth::{Auth, TokenFile};
 use hell_mon::config::Config;
 use hell_mon::ingest::{run_once, Stats};
 use hell_mon::store::SqliteStore;
@@ -30,7 +31,7 @@ enum Command {
         #[arg(long, default_value_t = 2)]
         interval: u64,
     },
-    /// 画面と読み取り専用の API を配る
+    /// 画面と REST API を配る
     Serve {
         /// 設定ファイル
         #[arg(short, long, default_value = "config.toml")]
@@ -39,8 +40,29 @@ enum Command {
         #[arg(short, long)]
         listen: Option<SocketAddr>,
     },
+    /// API のトークンを作る、一覧する、消す
+    Token {
+        /// 設定ファイル
+        #[arg(short, long, default_value = "config.toml", global = true)]
+        config: PathBuf,
+        #[command(subcommand)]
+        action: TokenAction,
+    },
     /// 組み込みのパーサーと、それぞれが出す項目を表示する
     Parsers,
+}
+
+#[derive(Subcommand)]
+enum TokenAction {
+    /// 新しいトークンを作って表示する (表示はこの 1 回だけ)
+    Add {
+        /// 何に使うトークンか分かる名前 (英小文字、数字、- と _)
+        name: String,
+    },
+    /// トークンの名前の一覧
+    List,
+    /// トークンを消す
+    Remove { name: String },
 }
 
 #[tokio::main]
@@ -66,18 +88,58 @@ async fn main() -> Result<()> {
         Command::Serve { config, listen } => {
             let config = Config::load(&config)?;
             let listen = listen.unwrap_or(config.server.listen);
-            if !listen.ip().is_loopback() {
-                tracing::warn!(
-                    "{listen} はこのマシンの外からも届く。認証はまだ無いので、信頼できる経路に限ること"
-                );
+            let tokens = TokenFile::load(&config.token_file())?;
+            if tokens.entries.is_empty() {
+                if !listen.ip().is_loopback() {
+                    bail!(
+                        "{listen} はこのマシンの外からも届くのに、トークンが 1 つも無い。\
+                         先に `hell-mon token add <名前>` でトークンを作ること"
+                    );
+                }
+                tracing::info!("トークンが無いので、認証なしで動く (このマシンの中からだけ届く)");
+            } else {
+                tracing::info!("トークン {} 個で認証する", tokens.entries.len());
             }
             let store = SqliteStore::open(&config.database).await?;
             let state = hell_mon::web::AppState {
                 queries: hell_mon::query::Queries::new(store.pool().clone()),
                 parsers: Arc::new(hell_mon::builtin_parsers()),
                 allowed_hosts: Arc::new(config.server.allowed_hosts),
+                auth: Arc::new(Auth::new(&tokens)),
             };
             hell_mon::web::serve(listen, state).await?;
+        }
+        Command::Token { config, action } => {
+            let path = Config::load(&config)?.token_file();
+            let mut tokens = TokenFile::load(&path)?;
+            match action {
+                TokenAction::Add { name } => {
+                    let token = tokens.add(&name)?;
+                    tokens.save(&path)?;
+                    println!("{token}");
+                    eprintln!(
+                        "トークン {name} を作った。上の 1 行がトークンで、もう表示できないので控えること。\n\
+                         動いている serve は、再起動すると新しいトークンを受け付ける"
+                    );
+                }
+                TokenAction::List => {
+                    for entry in &tokens.entries {
+                        println!("{}", entry.name);
+                    }
+                    if tokens.entries.is_empty() {
+                        eprintln!("トークンは無い ({})", path.display());
+                    }
+                }
+                TokenAction::Remove { name } => {
+                    if !tokens.remove(&name) {
+                        bail!("名前 {name} のトークンは無い");
+                    }
+                    tokens.save(&path)?;
+                    eprintln!(
+                        "トークン {name} を消した。動いている serve は再起動するまで受け付け続ける"
+                    );
+                }
+            }
         }
         Command::Ingest {
             config,

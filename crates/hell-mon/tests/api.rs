@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use hell_mon::auth::{Auth, TokenFile};
 use hell_mon::config::Pipeline;
 use hell_mon::ingest::run_once;
 use hell_mon::query::Queries;
@@ -27,6 +28,10 @@ fn write(root: &Path, program: &str, lines: &[&str]) {
 }
 
 async fn app() -> (tempfile::TempDir, axum::Router) {
+    app_with(Auth::disabled()).await
+}
+
+async fn app_with(auth: Auth) -> (tempfile::TempDir, axum::Router) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("logs");
     write(
@@ -74,6 +79,7 @@ async fn app() -> (tempfile::TempDir, axum::Router) {
         queries: Queries::new(store.pool().clone()),
         parsers: Arc::new(parsers),
         allowed_hosts: Arc::new(vec!["mac.example".into()]),
+        auth: Arc::new(auth),
     };
     (dir, router(state))
 }
@@ -289,4 +295,262 @@ async fn rejects_bad_requests_and_unknown_hosts() {
         StatusCode::OK
     );
     assert_eq!(get_from(&app, "[::1]:8317", path).await.0, StatusCode::OK);
+}
+
+/// `filter` の式を URL に入れる (空白や記号をエスケープする)
+fn filter(expr: &str) -> String {
+    let mut out = String::from("filter=");
+    for b in expr.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.:*".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn filter_expressions_select_the_same_rows_from_either_table() {
+    let (_dir, app) = app().await;
+    let total = |expr: &str| {
+        let app = app.clone();
+        let path = format!("/api/v1/aggregate?{RANGE}&{}", filter(expr));
+        async move {
+            let body = get(&app, &path).await;
+            let value = body["rows"][0]["value"].as_i64().unwrap_or(0);
+            (body["table"].as_str().unwrap().to_owned(), value)
+        }
+    };
+    let rollup = |n: i64| ("rollup_1m".to_owned(), n);
+    let events = |n: i64| ("events".to_owned(), n);
+
+    assert_eq!(total("kind:firewall").await, rollup(3));
+    assert_eq!(total("kind:firewall AND action:drop").await, rollup(2));
+    assert_eq!(total("kind:firewall action:!drop").await, rollup(1));
+    assert_eq!(total("kind:sshd OR kind:sudo").await, rollup(3));
+    assert_eq!(total("NOT (kind:sshd OR kind:sudo)").await, rollup(5));
+    assert_eq!(total("src_ip:203.0.113.*").await, rollup(5));
+    assert_eq!(total("src_ip:!203.0.113.*").await, rollup(3));
+    assert_eq!(total("dst_port:<1024").await, rollup(2));
+    assert_eq!(total("dst_port:>=1024").await, rollup(1));
+    // 宛先ポートが無い行は「22 ではない」側。事前集計 (-1) でも events (NULL) でも同じ
+    assert_eq!(total("dst_port:!22").await, rollup(7));
+    assert_eq!(total("NOT dst_port:<1024").await, rollup(6));
+
+    // 事前集計に無い項目が 1 つでも入ると events を読む。数は変わらない
+    assert_eq!(total("dst_port:!22 source:helium").await, events(7));
+    assert_eq!(
+        total("NOT dst_port:<1024 severity:!nothing").await,
+        events(6)
+    );
+    assert_eq!(total("src_ip:!203.0.113.* host:helium").await, events(3));
+    assert_eq!(total("action:!drop host:helium").await, events(6));
+    assert_eq!(total("dst_ip:198.51.100.20").await, events(3));
+    assert_eq!(total("src_port:>51234").await, events(1));
+
+    assert_eq!(total("attr.status:404").await, events(1));
+    assert_eq!(total("attr.status:>=400").await, events(1));
+    assert_eq!(total("attr.status:<400").await, events(1));
+    assert_eq!(total("attr.status:!404").await, events(7));
+    assert_eq!(total("attr.path:/wp-*").await, events(1));
+    assert_eq!(total("attr.user:root OR attr.user:admin").await, events(2));
+    // 文字列の項目は、数との大小では当たらない
+    assert_eq!(total("attr.user:>0").await, events(0));
+    assert_eq!(total(r#"raw:"Failed password""#).await, events(1));
+    assert_eq!(
+        total(r#"kind:sshd raw:!"Failed password""#).await,
+        events(1)
+    );
+
+    // 項目ごとの指定と式は、両方を満たすものが残る
+    let body = get(
+        &app,
+        &format!(
+            "/api/v1/events?{RANGE}&kind=firewall&{}",
+            filter("dst_port:22")
+        ),
+    )
+    .await;
+    assert_eq!(body["events"].as_array().unwrap().len(), 1);
+    assert_eq!(body["events"][0]["dst_port"], 22);
+    let body = get(
+        &app,
+        &format!(
+            "/api/v1/summary?{RANGE}&{}",
+            filter("kind:sshd OR kind:sudo")
+        ),
+    )
+    .await;
+    assert_eq!(body["total"], 3);
+
+    // SQL を壊そうとする値は、ただの文字列として比べられる
+    assert_eq!(total(r#"kind:"x' OR '1'='1""#).await, rollup(0));
+    assert_eq!(total(r#"raw:"') OR 1=1 --""#).await, events(0));
+
+    for bad in ["action:", "nope:1", "dst_port:ssh", "(kind:sshd", "drop"] {
+        let path = format!("/api/v1/events?{RANGE}&{}", filter(bad));
+        let (status, body) = get_from(&app, "127.0.0.1:8317", &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+}
+
+async fn send(app: &axum::Router, req: Request<Body>) -> axum::response::Response {
+    app.clone().oneshot(req).await.unwrap()
+}
+
+fn request(method: &str, path: &str) -> axum::http::request::Builder {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "127.0.0.1:8317")
+}
+
+#[tokio::test]
+async fn data_needs_a_token_once_one_exists() {
+    let mut tokens = TokenFile::default();
+    let token = tokens.add("script").unwrap();
+    let (_dir, app) = app_with(Auth::new(&tokens)).await;
+
+    // データを返す入口はどれも断る
+    for path in [
+        "/api/v1/summary",
+        "/api/v1/aggregate",
+        "/api/v1/events",
+        "/api/v1/events/1",
+        "/api/v1/entities/ip/203.0.113.5",
+        "/api/v1/sources",
+        "/api/v1/stream",
+    ] {
+        let res = send(&app, request("GET", path).body(Body::empty()).unwrap()).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{path}");
+        assert!(res.headers()["www-authenticate"]
+            .to_str()
+            .unwrap()
+            .starts_with("Bearer"));
+    }
+    let with = |value: String| {
+        let app = app.clone();
+        async move {
+            let req = request("GET", "/api/v1/sources")
+                .header("authorization", value)
+                .body(Body::empty())
+                .unwrap();
+            send(&app, req).await.status()
+        }
+    };
+    assert_eq!(with(format!("Bearer {token}")).await, StatusCode::OK);
+    assert_eq!(with(format!("bearer {token}")).await, StatusCode::OK);
+    assert_eq!(
+        with(format!("Bearer {token}x")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        with(format!("Basic {token}")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(with("Bearer ".into()).await, StatusCode::UNAUTHORIZED);
+
+    // 文書と画面は認証なしで読める
+    for path in ["/api/v1/openapi.json", "/api/v1/session"] {
+        let res = send(&app, request("GET", path).body(Body::empty()).unwrap()).await;
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+    }
+    let body = get(&app, "/api/v1/session").await;
+    assert_eq!(body["auth_required"], true);
+    assert_eq!(body["authenticated"], false);
+
+    // 画面はトークンをクッキーに引き換える
+    let login = |token: String| {
+        let app = app.clone();
+        async move {
+            let req = request("POST", "/api/v1/session")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "token": token }).to_string(),
+                ))
+                .unwrap();
+            send(&app, req).await
+        }
+    };
+    assert_eq!(
+        login("wrong".into()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let res = login(token.clone()).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let set_cookie = res.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
+    assert!(!set_cookie.contains(&token));
+    let cookie = set_cookie.split(';').next().unwrap().to_owned();
+
+    let with_cookie = |method: &'static str, path: &'static str| {
+        let app = app.clone();
+        let cookie = format!("theme=dark; {cookie}");
+        async move {
+            let req = request(method, path)
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap();
+            send(&app, req).await.status()
+        }
+    };
+    assert_eq!(with_cookie("GET", "/api/v1/summary").await, StatusCode::OK);
+    assert_eq!(
+        with_cookie("DELETE", "/api/v1/session").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        with_cookie("GET", "/api/v1/summary").await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn openapi_describes_every_route() {
+    let (_dir, app) = app().await;
+    let doc = get(&app, "/api/v1/openapi.json").await;
+    let paths = doc["paths"].as_object().unwrap();
+    for path in [
+        "/api/v1/summary",
+        "/api/v1/aggregate",
+        "/api/v1/events",
+        "/api/v1/events/{id}",
+        "/api/v1/entities/ip/{ip}",
+        "/api/v1/sources",
+        "/api/v1/stream",
+        "/api/v1/session",
+    ] {
+        assert!(paths.contains_key(path), "{path} が文書に無い");
+    }
+    assert_eq!(paths.len(), 8);
+    assert_eq!(
+        doc["components"]["securitySchemes"]["bearer"]["scheme"],
+        "bearer"
+    );
+    let names: Vec<&str> = doc["paths"]["/api/v1/events"]["get"]["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    for name in ["range", "from", "to", "filter", "kind", "cursor", "limit"] {
+        assert!(names.contains(&name), "{name}");
+    }
+    assert!(doc["info"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("action:!drop"));
+    assert!(doc["components"]["schemas"]["EventRow"]["properties"]["raw"].is_object());
+
+    // 認証なしのときも、状態は「通っている」と答える
+    let session = get(&app, "/api/v1/session").await;
+    assert_eq!(session["auth_required"], false);
+    assert_eq!(session["authenticated"], true);
+    let sources = get(&app, "/api/v1/sources").await;
+    assert_eq!(sources["columns"][0]["name"], "source");
+
+    let req = request("GET", "/api/docs/").body(Body::empty()).unwrap();
+    let res = send(&app, req).await;
+    assert_eq!(res.status(), StatusCode::OK);
 }

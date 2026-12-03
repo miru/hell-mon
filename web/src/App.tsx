@@ -1,8 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
 import { useCallback, useEffect, useRef } from "react";
+import { checkSession, useAuth } from "./auth";
 import { FilterBar } from "./components/FilterBar";
-import { touchNow, useBatches, useLive } from "./live";
+import { Login } from "./components/Login";
+import { reconnect, touchNow, useBatches, useLive } from "./live";
 import { useLoc } from "./nav";
 import { EventsPage } from "./pages/EventsPage";
 import { IpPage } from "./pages/IpPage";
@@ -39,8 +41,26 @@ function useRefreshOnBatch() {
 }
 
 export function App() {
+  const auth = useAuth();
+  useEffect(() => {
+    void checkSession();
+  }, []);
+
+  if (auth === "checking") return null;
+  if (auth === "out") return <Login />;
+  return <Dashboard />;
+}
+
+function Dashboard() {
   const { path } = useLoc();
+  const client = useQueryClient();
   useRefreshOnBatch();
+
+  // ログインした直後: 断られていた読み込みと新着の接続をやり直す
+  useEffect(() => {
+    reconnect();
+    void client.invalidateQueries();
+  }, [client]);
 
   let page = <Overview />;
   if (path.startsWith("/ip/")) page = <IpPage ip={decodeURIComponent(path.slice(4))} />;

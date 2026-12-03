@@ -2,7 +2,7 @@
 
 nftables などのログを集計して、Web の画面で見るためのアプリ。ログの読み込みはリーダー（パーサー）に分けてあり、新しい形式はリーダーを足すだけで対応できる。
 
-今あるのは **取り込み** と **画面（ダッシュボード）**: Mac に届いた helium のログを読み、正規化して SQLite に保存し、ブラウザで要約から 1 件の生の行まで掘り下げて見られる。画面が使う読み取り専用の API もある。外部向けの REST API（認証つき）と MCP サーバーはこれから作る。
+今あるのは **取り込み**、**画面（ダッシュボード）**、**REST API**: Mac に届いた helium のログを読み、正規化して SQLite に保存し、ブラウザで要約から 1 件の生の行まで掘り下げて見られる。同じ集計を、トークンで認証する REST API からスクリプトでも取れる。MCP サーバーはこれから作る。
 
 ![概観の画面](docs/screenshots/overview.png)
 
@@ -14,7 +14,7 @@ nftables などのログを集計して、Web の画面で見るためのアプ�
 | `readers/firewall` | カーネルログの遮断（`[UFW BLOCK]`、`[nft scanblock\|geoblock in\|out]`、`[nft portscan ban\|net]`） |
 | `readers/auth` | SSH のログイン（`sshd-session`）と sudo |
 | `readers/nginx` | nginx のアクセスログ（combined 形式） |
-| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、画面と API のサーバー（`web.rs`）、コマンド |
+| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、画面と API のサーバー（`web.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 
@@ -28,6 +28,7 @@ cargo run --release -- ingest                # 今ある分を読んで終わる
 cargo run --release -- ingest --follow       # 読み終えても終わらず、新しい行を待つ
 cargo run --release -- parsers               # リーダーと、それぞれが出す項目の一覧
 cargo run --release -- serve                 # 画面と API を http://127.0.0.1:8317 で配る
+cargo run --release -- token add <名前>      # API のトークンを作る（下の「認証」）
 ```
 
 `serve` の前に画面を 1 回ビルドしておく（Node.js が要るのはビルドのときだけで、動かすときは要らない）:
@@ -71,7 +72,7 @@ python3 tools/gen-demo-logs.py /tmp/demo-logs --days 7     # 例示用のアド�
 
 ### 外から開くとき
 
-認証はまだ無い。既定ではこのマシンの中（127.0.0.1）からだけ開ける。Tailscale などの閉じた経路で別の端末から開くなら、`config.toml` に書く:
+既定ではこのマシンの中（127.0.0.1）からだけ開ける。Tailscale などの閉じた経路で別の端末から開くなら、先にトークンを作り（下の「認証」）、`config.toml` に書く:
 
 ```toml
 [server]
@@ -79,11 +80,34 @@ listen = "100.64.0.1:8317"              # 待ち受けるアドレス
 allowed_hosts = ["mac.example.ts.net"]  # アドレスでなく名前で開くときだけ要る
 ```
 
-`Host` ヘッダーがアドレスそのもの、`localhost`、`allowed_hosts` の名前のどれでもない要求は断る（悪意のあるページがブラウザ越しに読むのを防ぐため）。インターネットに直接は出さないこと。
+- トークンが 1 つも無いまま 127.0.0.1 以外で待ち受けようとすると、`serve` は起動しない
+- `Host` ヘッダーがアドレスそのもの、`localhost`、`allowed_hosts` の名前のどれでもない要求は断る（悪意のあるページがブラウザ越しに読むのを防ぐため）
+- 通信は平文の HTTP なので、インターネットに直接は出さないこと
 
-## 画面が使う API
+## 認証
 
-`/api/v1` の下にある。どれも GET だけで、読み取り専用。今は画面のための最小限で、認証、OpenAPI の文書、絞り込みの式は REST API を作るときに足す。
+API のトークンは `token` コマンドで作る。名前は、何に使うトークンかを見分けるためのもの。
+
+```
+hell-mon token add script      # トークンを作って表示する。表示はこの 1 回だけ
+hell-mon token list            # 名前の一覧
+hell-mon token remove script   # 消す
+```
+
+- トークンが 1 つでもあれば、データを返す API はすべてトークンを求める。1 つも無ければ、これまでどおり認証なしで動く（127.0.0.1 でしか待ち受けられない）
+- スクリプトからは `Authorization: Bearer <トークン>` を付ける
+- 画面は最初にトークンの入力を求め、ブラウザにはセッションのクッキー（30 日）だけが残る。`serve` を再起動すると、もう一度入力する
+- ファイルに残るのはトークンの SHA-256 のハッシュだけ。場所はデータベースと同じフォルダの `tokens`（`[server] token_file` で変えられる）で、持ち主だけが読める
+- トークンを作ったり消したりしたら、`serve` を再起動する
+- これから作る MCP サーバーも同じトークンを使う
+
+## REST API
+
+`/api/v1` の下にある。データを返すものはどれも GET だけで、読み取り専用。画面も同じ API を使っている。
+
+文書は `serve` を動かして `http://127.0.0.1:8317/api/docs/` を開くと読め、その場で試せる（右上の「Authorize」にトークンを入れる）。OpenAPI の定義は `/api/v1/openapi.json`。どちらも認証なしで読める。
+
+![API の文書](docs/screenshots/api-docs.png)
 
 | パス | 中身 |
 |---|---|
@@ -92,18 +116,42 @@ allowed_hosts = ["mac.example.ts.net"]  # アドレスでなく名前で開く�
 | `/events` | イベントの一覧（新しい順）。`limit`（最大 1000）と `cursor`（前の結果の `next_cursor`） |
 | `/events/{id}` | 1 件のイベント |
 | `/entities/ip/{ip}` | 送信元の横顔 |
-| `/sources` | リーダーと `attrs` の項目の宣言、取り込みの進み具合、読めなかった行 |
+| `/sources` | 絞り込みに使える列、リーダーと `attrs` の項目の宣言、取り込みの進み具合、読めなかった行 |
 | `/stream` | 新しく保存されたイベント（Server-Sent Events）。1 秒に 1 回まで、1 回に 200 件まで |
+| `/session` | 画面のログイン（GET で状態、POST でログイン、DELETE でログアウト） |
 
 - 期間: `range=24h`（`m` / `h` / `d`。今までの長さ）か、`from` と `to`（UNIX 時刻の秒）。既定は `range=24h`
-- 絞り込み: `kind`、`action`、`src_ip`、`dst_port`、`proto`、`severity`、`dst_ip`、`q`（生の行に含まれる文字列）、`attr.<項目>`（例: `attr.status=404`）。どれも完全一致
+- 絞り込み: `filter` に式を書く（下）。画面が使っている項目ごとの指定（`kind=sshd`、`attr.status=404`、`q=文字列` など）も使え、両方あればすべてを満たすものが残る
 - 切り口（`group_by`）: `kind`、`action`、`src_ip`、`dst_port`、`proto`、`severity`、`dst_ip`、`attr.<項目>`
 - 件数は事前集計の表から読む。期間が 48 時間以内なら `rollup_1m`、90 日以内なら `rollup_1h`、それより長ければ `rollup_1d`。`attrs` の項目や `severity` などを使ったときだけ `events` を読む（応答の `table` に読んだ表が入る）
-- 知らない項目や形の違う値は 400 で断り、`{"error": {"status": 400, "message": "…"}}` を返す
+- 知らない項目や形の違う値は 400、トークンが無いか違えば 401 で断り、`{"error": {"status": 400, "message": "…"}}` を返す
 
 ```
-curl 'http://127.0.0.1:8317/api/v1/aggregate?range=7d&group_by=src_ip&kind=firewall&limit=5'
+TOKEN=hellmon_…
+curl -G -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8317/api/v1/aggregate \
+  --data-urlencode 'range=7d' --data-urlencode 'group_by=src_ip' --data-urlencode 'limit=5' \
+  --data-urlencode 'filter=kind:firewall AND dst_port:<1024 AND NOT src_ip:10.*'
 ```
+
+### 絞り込みの式
+
+「項目:値」を `AND` / `OR` / `NOT` とかっこでつなぐ。
+
+| 書き方 | 意味 |
+|---|---|
+| `action:drop` | 等しい |
+| `action:!drop` | 等しくない（値が無い行も含む） |
+| `dst_port:>=1024`、`dst_port:<1024` | 数の大小（`>` `>=` `<` `<=`）。ポートと、`attrs` の数の項目に使える |
+| `src_ip:203.0.113.*` | 前方一致（値の末尾に `*`） |
+| `raw:"Failed password"` | 生の行に含まれる文字列 |
+| `attr.status:404`、`attr.user:root` | リーダーごとの項目（`/sources` の `fields`） |
+| `kind:sshd (action:login_fail OR action:invalid_user)` | 並べて書くと AND。強さは NOT、AND、OR の順 |
+
+- 項目: `source`、`kind`、`action`、`severity`、`host`、`src_ip`、`src_port`、`dst_ip`、`dst_port`、`proto`、`raw`、`attr.<名前>`
+- 空白や `(` `)` を含む値は `"…"` で囲む。中の `"` と `\` は `\` を前に置く
+- `kind`、`action`、`src_ip`、`dst_port`、`proto` だけの式は事前集計の表から読むので速い。ほかの項目が入ると `events` を読む
+- 値はすべて SQL にバインドして渡すので、式から SQL は組み立てられない
+- 国や ASN（設計にある `country:!JP`）は、GeoLite2 を入れていないのでまだ無い
 
 ## 秘密のマスク
 
