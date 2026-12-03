@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 hell-mon-core.workspace = true
+hell-mon-formats.workspace = true
 hell-mon-reader-firewall.workspace = true
 hell-mon-reader-auth.workspace = true
 hell-mon-reader-nginx.workspace = true

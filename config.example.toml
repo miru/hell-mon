@@ -10,6 +10,18 @@ name = "helium"                     # イベントの source に入る名前。�
 host = "helium"                     # ログを出したホスト名
 root = "/Volumes/Data/helium-logs"
 
+# 機器のログ。format を書くと、このフォルダの *.log をファイル名に関わらずその形式で読む。
+# 形式の一覧は hell-mon parsers、定義の書き方は formats/README.md
+# [[pipeline]]
+# name = "fortigate"
+# host = "fgt-edge"                    # 行にホスト名の項目があれば、そちらを使う
+# root = "/Volumes/Data/fortigate-logs"
+# format = "fortigate"                 # fortigate / arista-eos / 自分で書いた定義の id
+
+# 自分で書いた形式の定義 (*.toml) を置くフォルダ。組み込みと同じ id のものは、こちらを使う
+# [formats]
+# dir = "~/Library/Application Support/hell-mon/formats"
+
 # 画面と API を配るサーバー (hell-mon serve)。書かなければ下の既定で動く
 # [server]
 # listen = "127.0.0.1:8317"   # 待ち受けるアドレスとポート。いくつもあるなら配列で書く:

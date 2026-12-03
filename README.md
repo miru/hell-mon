@@ -87,6 +87,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 | `readers/firewall` | カーネルログの遮断（`[UFW BLOCK]`、`[nft scanblock\|geoblock in\|out]`、`[nft portscan ban\|net]`） |
 | `readers/auth` | SSH のログイン（`sshd-session`）と sudo |
 | `readers/nginx` | nginx のアクセスログ（combined 形式） |
+| `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
 | `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd への登録）と、ログを送ってくるサーバーの側（rsyslog の転送）。下の「インストール」と「ログを送るサーバー」 |
@@ -175,6 +176,7 @@ cp config.example.toml config.toml   # database と root を環境に合わせ�
 cargo run --release -- ingest                # 今ある分を読んで終わる
 cargo run --release -- ingest --follow       # 読み終えても終わらず、新しい行を待つ
 cargo run --release -- parsers               # リーダーと、それぞれが出す項目の一覧
+cargo run --release -- formats check <定義.toml> <サンプル.log>   # 形式の定義ファイルを試す（保存はしない）
 cargo run --release -- serve                 # 画面、API、MCP (/mcp) を http://127.0.0.1:8317 で配る
 cargo run --release -- mcp                   # MCP サーバー (標準入出力)。AI のクライアントが起動する（下の「MCP サーバー」）
 cargo run --release -- token add <名前>      # API のトークンを作る（下の「認証」）
@@ -578,10 +580,28 @@ curl -s http://127.0.0.1:8317/mcp \
 | `sshd` | `login_ok`、`login_fail`、`invalid_user` |
 | `sudo` | `sudo`、`sudo_denied` |
 | `nginx_access` | `request` |
+| `fortigate` | traffic は `drop`（deny）か `allow`。ほかの種類は FortiGate の action の値そのまま |
+| `arista-eos` | メッセージの名前を小文字にしたもの（`updown` など）。BGP の NOTIFICATION は `bgp_notification` |
 
 古い行の削除（保持期間）はまだ無い。
 
 ## リーダーを足す
+
+足し方は 2 つある。
+
+**定義ファイルで足す**（Rust を書かない）。`key=value`、正規表現、JSON のどれかで読める形式なら、TOML の定義を 1 つ書くだけでよい。FortiGate のように行の種類で中身が変わる形式は、項目の値で読み方を分ける。組み込みの FortiGate と Arista EOS もこの形で書いてある。書き方と使い方は [formats/README.md](formats/README.md)。
+
+機器のログは、パイプラインに `format` を書いて、そのフォルダの形式を決める:
+
+```toml
+[[pipeline]]
+name = "fortigate"
+host = "fgt-edge"
+root = "/Volumes/Data/fortigate-logs"
+format = "fortigate"
+```
+
+**Rust で足す**。行をまたいで状態を持つ、複数のイベントを作るなど、定義ファイルで書けない形式のとき。
 
 1. `readers/<名前>/` に crate を作り、`hell_mon_core::Parser` を実装する。`programs()` に読むファイルのプログラム名、`fields()` に `attrs` へ入れる項目を書く
 2. `readers/<名前>/fixtures/<プログラム名>.log` にサンプルの行を置き、`tests/fixtures.rs` から `check_fixtures` を呼ぶ。`UPDATE_FIXTURES=1 cargo test` で期待値の JSON ができるので、中身を目で確かめてからコミットする

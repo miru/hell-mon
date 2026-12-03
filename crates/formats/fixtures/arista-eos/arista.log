@@ -1,0 +1,5 @@
+2026-12-04T05:00:00+09:00 local4.err Rib: %BGP-3-NOTIFICATION: received from neighbor 192.0.2.97 (AS 64500) 6/1 (Cease/maximum number of prefixes reached) 0 bytes
+2026-12-04T05:00:01+09:00 local4.err Apr 16 11:04:17 edge01 Rib: %BGP-3-NOTIFICATION: received from neighbor 2001:db8::97 (AS 64501) 6/1 (Cease/maximum number of prefixes reached) 0 bytes
+2026-12-04T05:00:02+09:00 local4.notice Ebra: %LINEPROTO-5-UPDOWN: Line protocol on Interface Ethernet1, changed state to down
+2026-12-04T05:00:03+09:00 local4.crit Fru[1234]: %FRU-2-EXAMPLE: example critical message
+2026-12-04T05:00:04+09:00 local4.info Cli: a line without the percent token

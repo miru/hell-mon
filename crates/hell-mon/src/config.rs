@@ -23,6 +23,17 @@ pub struct Config {
     pub mcp: Mcp,
     #[serde(default)]
     pub virustotal: VirusTotal,
+    #[serde(default)]
+    pub formats: Formats,
+}
+
+/// 定義ファイルで書いたログの形式 (`formats/README.md`)
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Formats {
+    /// 自分で書いた定義 (`*.toml`) を置くフォルダ。組み込みの定義と同じ id のものがあれば、
+    /// こちらを使う。先頭の `~/` はホームに置き換える
+    pub dir: Option<PathBuf>,
 }
 
 /// 送信元アドレスの評判を VirusTotal で引く。`api_key` が無ければ引かない (リンクだけ出す)
@@ -248,6 +259,10 @@ pub struct Pipeline {
     pub host: Option<String>,
     /// `<root>/YYYY/MM/DD/<プログラム名>.log` の `<root>`
     pub root: PathBuf,
+    /// このフォルダのログの形式 (パーサーの id。`fortigate` など)。書くと、ファイル名に関わらず
+    /// すべての `*.log` をこの形式で読む。書かなければ、プログラム名に合うパーサーが読む
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
 impl Config {
@@ -313,6 +328,9 @@ impl Config {
         }
         for p in &mut config.pipelines {
             p.root = expand_home(&p.root);
+        }
+        if let Some(dir) = &mut config.formats.dir {
+            *dir = expand_home(dir);
         }
         if config.pipelines.is_empty() {
             bail!("[[pipeline]] が 1 つも無い");

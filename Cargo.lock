@@ -952,6 +952,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "hell-mon-core",
+ "hell-mon-formats",
  "hell-mon-reader-auth",
  "hell-mon-reader-firewall",
  "hell-mon-reader-nginx",
@@ -989,6 +990,20 @@ dependencies = [
  "serde_json",
  "thiserror",
  "time",
+]
+
+[[package]]
+name = "hell-mon-formats"
+version = "0.1.0"
+dependencies = [
+ "hell-mon-core",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "time",
+ "toml",
 ]
 
 [[package]]

@@ -1,0 +1,95 @@
+# FortiGate (FortiOS) の syslog。既定の形式 (key=value) を読む。CEF と CSV は読まない。
+#
+# もとにした資料 (FortiOS Log Message Reference):
+# - 項目の名前と型: 7.4.6 の「3 - LOG_ID_TRAFFIC_DENY」の表
+#   https://docs.fortinet.com/document/fortigate/7.4.6/fortios-log-message-reference/3
+# - 行の例と項目の並び: 7.4.2 の「Log message fields」
+#   https://docs.fortinet.com/document/fortigate/7.4.2/fortios-log-message-reference/357866
+# - type と subtype の一覧: 7.4.2 の「List of log types and subtypes」
+#   https://docs.fortinet.com/document/fortigate/7.4.2/fortios-log-message-reference/160372
+#
+# 資料で確かめたのは traffic の項目と action の値 (deny, accept, start, close, timeout,
+# client-rst, server-rst, ip-conn, dns)。utm と event は項目ごとの資料をまだ確かめていないので、
+# 種類を問わず共通の項目だけを読む最後の variant で受ける。確かめた種類から variant を足していく。
+id = "fortigate"
+version = "1"
+description = "FortiGate (FortiOS) の syslog、既定の key=value 形式"
+
+[extract]
+method = "kv"
+
+# eventtime はエポックからの時刻。版によって秒 (10 桁) のこともナノ秒 (19 桁) のこともあるので、
+# 桁数で見分ける。無ければ、ログを受けた側の時刻を使う
+[time]
+epoch = "eventtime"
+
+[attr.type]
+description = "ログの種類: traffic / event / utm"
+[attr.subtype]
+description = "種類の中の分類: forward、local、system、ips など"
+[attr.level]
+description = "FortiGate が付けた重要度 (notice、warning など)"
+[attr.logid]
+description = "ログ ID (10 桁)"
+[attr.vd]
+description = "仮想ドメイン (VDOM) の名前"
+[attr.status]
+from = "action"
+description = "FortiGate の action の値そのまま (deny、accept、close、timeout など)"
+[attr.policyid]
+type = "number"
+description = "ファイアウォールポリシーの ID"
+[attr.srcintf]
+description = "送信元のインターフェース"
+[attr.dstintf]
+description = "宛先のインターフェース"
+[attr.service]
+description = "サービスの名前 (HTTPS、DNS など)"
+[attr.app]
+description = "アプリケーションの名前"
+[attr.user]
+description = "ユーザー名"
+[attr.srccountry]
+description = "FortiGate が引いた送信元の国"
+[attr.dstcountry]
+description = "FortiGate が引いた宛先の国"
+[attr.duration]
+type = "number"
+description = "セッションの長さ (秒)"
+[attr.sentbyte]
+type = "number"
+description = "送ったバイト数"
+[attr.rcvdbyte]
+type = "number"
+description = "受けたバイト数"
+[attr.msg]
+description = "ログのメッセージ"
+
+# 通信のログ。deny は遮断、それ以外 (accept、close、timeout など) は通した通信
+[[variant]]
+name = "traffic"
+when = { type = "traffic" }
+action = { field = "action", map = { deny = "drop" }, default = "allow" }
+host = "devname"
+src_ip = "srcip"
+src_port = "srcport"
+dst_ip = "dstip"
+dst_port = "dstport"
+proto = "proto"
+attrs = [
+  "type", "subtype", "level", "logid", "vd", "status", "policyid", "srcintf", "dstintf",
+  "service", "app", "user", "srccountry", "dstcountry", "duration", "sentbyte", "rcvdbyte", "msg",
+]
+
+# そのほかの種類 (utm、event など)。共通の項目だけを読み、action は行の値をそのまま使う
+[[variant]]
+name = "other"
+action = { field = "action" }
+severity = { field = "level", map = { notice = "notice", warning = "warn", error = "warn", critical = "alert", alert = "alert", emergency = "alert" }, default = "info" }
+host = "devname"
+src_ip = "srcip"
+src_port = "srcport"
+dst_ip = "dstip"
+dst_port = "dstport"
+proto = "proto"
+attrs = ["type", "subtype", "level", "logid", "vd", "user", "msg"]

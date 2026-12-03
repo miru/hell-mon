@@ -41,8 +41,11 @@ pub async fn run_once(
     parsers: &ParserSet,
     store: &impl EventStore,
 ) -> Result<Stats> {
-    let files = discover(&pipeline.root, |program| parsers.handles_program(program))
-        .with_context(|| format!("{} を読めない", pipeline.root.display()))?;
+    // 形式を決めたパイプラインは、ファイル名に関わらずすべて読む
+    let files = discover(&pipeline.root, |program| {
+        pipeline.format.is_some() || parsers.handles_program(program)
+    })
+    .with_context(|| format!("{} を読めない", pipeline.root.display()))?;
     let mut total = Stats::default();
     for file in &files {
         total += ingest_file(pipeline, file, parsers, store)
@@ -129,7 +132,7 @@ fn process_line(
     let line = redact(line);
     let line = line.as_ref();
     let rec = match Record::parse(line, &pipeline.name, pipeline.host.as_deref()) {
-        Ok(rec) => rec,
+        Ok(rec) => rec.with_format(pipeline.format.as_deref()),
         Err(e) => {
             fail("envelope", e.to_string(), line);
             return;
