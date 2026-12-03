@@ -17,6 +17,25 @@ pub struct Config {
     pub server: Server,
     #[serde(default)]
     pub geoip: GeoIp,
+    #[serde(default)]
+    pub mcp: Mcp,
+}
+
+/// MCP サーバー (`hell-mon mcp` と `hell-mon serve` の `/mcp`)
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Mcp {
+    /// 1 つのツールの結果の長さの上限 (文字数)。大きくすると 1 回に読めるイベントが増えるが、
+    /// AI の文脈を多く使う。10,000 から 1,000,000
+    pub max_output_chars: usize,
+}
+
+impl Default for Mcp {
+    fn default() -> Self {
+        Mcp {
+            max_output_chars: crate::mcp::DEFAULT_MAX_OUTPUT_CHARS,
+        }
+    }
 }
 
 /// 送信元アドレスから国と都市を引くためのデータベース (地図に使う)
@@ -99,6 +118,9 @@ impl Config {
                 bail!("[geoip] home の lat は -90 から 90、lon は -180 から 180");
             }
         }
+        if !crate::mcp::MAX_OUTPUT_CHARS_RANGE.contains(&config.mcp.max_output_chars) {
+            bail!("[mcp] max_output_chars は 10000 から 1000000");
+        }
         for p in &mut config.pipelines {
             p.root = expand_home(&p.root);
         }
@@ -170,6 +192,10 @@ mod tests {
         assert_eq!(config.geoip.database.unwrap(), PathBuf::from("/g.mmdb"));
         assert_eq!(config.geoip.home.unwrap().label.as_deref(), Some("helium"));
         assert!(Config::parse(base).unwrap().geoip.database.is_none());
+        assert_eq!(Config::parse(base).unwrap().mcp.max_output_chars, 50_000);
+        let mcp = |n: u32| Config::parse(&format!("{base}[mcp]\nmax_output_chars = {n}\n"));
+        assert_eq!(mcp(200_000).unwrap().mcp.max_output_chars, 200_000);
+        assert!(mcp(500).is_err());
         assert!(Config::parse(&format!(
             "{base}[geoip]\nhome = {{ lat = 135.0, lon = 0.0 }}\n"
         ))

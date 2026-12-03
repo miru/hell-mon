@@ -51,6 +51,8 @@ pub struct AppState {
     pub auth: Arc<Auth>,
     /// 送信元アドレスから国と都市を引く。データベースが無ければ何も引けない
     pub geo: Arc<Geo>,
+    /// MCP の 1 つのツールの結果の長さの上限 (文字数)
+    pub mcp_max_output_chars: usize,
 }
 
 /// API の文書 (OpenAPI)。`/api/v1/openapi.json` で配り、`/api/docs` で読める
@@ -125,10 +127,10 @@ pub fn router(state: AppState) -> Router {
     let mcp = Router::new()
         .route_service(
             "/mcp",
-            mcp::http_service(HellMonMcp::new(
-                state.queries.clone(),
-                state.parsers.clone(),
-            )),
+            mcp::http_service(
+                HellMonMcp::new(state.queries.clone(), state.parsers.clone())
+                    .with_max_output_chars(state.mcp_max_output_chars),
+            ),
         )
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
     Router::new()

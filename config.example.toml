@@ -22,3 +22,10 @@ root = "/Volumes/Data/helium-logs"
 #                                                                                 # GeoLite2-City.mmdb も同じ形式なので使える
 # home = { lat = 35.68, lon = 139.76, label = "helium" }   # 線が集まる先 (サーバーの場所)。書かなければ、
 #                                                          # ファイアウォールでいちばん多い宛先アドレスから引く
+
+# MCP サーバー (hell-mon mcp と serve の /mcp)。書かなければ下の既定で動く
+# [mcp]
+# max_output_chars = 50000   # 1 回の結果の長さの上限 (文字数)。大きくすると 1 回に読めるイベントが増える。
+#                            # 既定は Claude Code が既定で受け取れる長さ (25,000 トークン) に収まる値。
+#                            # これより大きくするなら、クライアント側の上限 (Claude Code は環境変数
+#                            # MAX_MCP_OUTPUT_TOKENS) も上げる
