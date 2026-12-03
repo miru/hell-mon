@@ -1,11 +1,26 @@
-# hell-mon を入れるマシン。既定はこの Mac 自身。
+# hell-mon が管理するマシン。
+#   hellmon … hell-mon 本体を入れるマシン (install.yml、uninstall.yml)。既定はこの Mac 自身
+#   sources … ログを送ってくるサーバー (sources.yml)。増やすときは hosts に足す
 all:
-  hosts:
-    localhost:
-      ansible_connection: local
-    # ほかの Mac に SSH で入れるときは、上を消してこう書く。
-    # そのマシンに hell-mon のリポジトリと Rust、Node.js が要る (ビルドはそのマシンでする)。
-    # macmini:
-    #   ansible_host: mac.example.ts.net
-    #   ansible_user: me
-    #   hellmon_repo_dir: /Users/me/repos/hell-mon
+  children:
+    hellmon:
+      hosts:
+        localhost:
+          ansible_connection: local
+        # ほかの Mac に SSH で入れるときは、上を消してこう書く。
+        # そのマシンに hell-mon のリポジトリと Rust、Node.js が要る (ビルドはそのマシンでする)。
+        # macmini:
+        #   ansible_host: mac.example.ts.net
+        #   ansible_user: me
+        #   hellmon_repo_dir: /Users/me/repos/hell-mon
+    sources:
+      hosts:
+        # サーバーごとの設定 (読むファイルなど) は host_vars/<名前>.yml に書く
+        helium:
+          ansible_host: 100.64.0.10
+          ansible_port: 2022
+          ansible_user: miru
+        # 足すときの例。送り先などの共通の設定は group_vars/sources.yml
+        # neon:
+        #   ansible_host: 100.x.y.z
+        #   ansible_user: me

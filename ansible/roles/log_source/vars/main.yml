@@ -1,0 +1,1 @@
+logsource_conf: "/etc/rsyslog.d/{{ logsource_conf_name }}"

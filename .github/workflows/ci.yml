@@ -42,4 +42,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pipx install ansible-core
-      - run: ansible-playbook install.yml uninstall.yml --syntax-check
+      - run: ansible-playbook install.yml uninstall.yml sources.yml --syntax-check

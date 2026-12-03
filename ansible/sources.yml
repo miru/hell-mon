@@ -1,0 +1,17 @@
+# ログを送ってくるサーバー (inventory.yml の sources) に、Mac への転送 (rsyslog) を入れる。
+# もう一度実行すると、変わったところだけをやり直す。
+#
+#     cd ansible
+#     ansible-playbook sources.yml --check --diff    # 何が変わるかを見るだけ (サーバーには何も書かない)
+#     ansible-playbook sources.yml                   # 入れる
+#     ansible-playbook sources.yml --limit helium    # 1 台だけ
+#     ansible-playbook sources.yml -e logsource_state=absent --limit helium    # 外す
+#
+# やること: rsyslog の転送の設定を /etc/rsyslog.d/ に置く、(設定してあれば) auditd の syslog プラグインを有効にする。
+# サーバーのログのファイルは読むだけで、書き換えない。sudo にパスワードが要るサーバーでは -K を付ける。
+# 送り先は group_vars/sources.yml、サーバーごとの設定は host_vars/<名前>.yml、項目の一覧は roles/log_source/defaults/main.yml。
+- name: ログを送るサーバーを設定する
+  hosts: sources
+  become: true
+  roles:
+    - log_source
