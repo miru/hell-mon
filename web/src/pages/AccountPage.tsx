@@ -7,6 +7,7 @@ import { get, send, type NewToken, type TokenInfo, type UserInfo } from "../api"
 import { checkSession, markSignedOut, useMe, type Role } from "../auth";
 import { Panel, State } from "../components/ui";
 import { fmtMinute } from "../labels";
+import { MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, PASSWORD_HINT, passwordProblem } from "../password";
 
 const ROLE_LABEL: Record<Role, string> = { admin: "管理者", viewer: "閲覧者" };
 const when = (secs: number | null) => (secs === null ? "なし" : fmtMinute(secs * 1000));
@@ -237,6 +238,17 @@ function Password() {
   return (
     <Panel title="パスワード">
       <form className="stack-form" onSubmit={submit}>
+        <div className="password-rules">
+          <p className="password-rules-title">パスワードの決まり</p>
+          <ul>
+            <li>
+              長さは {MIN_PASSWORD_CHARS}〜{MAX_PASSWORD_CHARS} 文字 (日本語や絵文字も 1 文字と数える)
+            </li>
+            <li>英字 (大文字・小文字)、数字、記号、空白、日本語などが使える。どれかを必ず混ぜる決まりは無い</li>
+            <li>改行やタブなどの制御文字は使えない</li>
+            <li>英数字と記号だけにしておくと、別の端末やキーボードからでも同じように打てる。長いほど推測されにくい</li>
+          </ul>
+        </div>
         <Field label="いまのパスワード">
           <input
             className="input"
@@ -246,7 +258,7 @@ function Password() {
             onChange={(e) => setCurrent(e.target.value)}
           />
         </Field>
-        <Field label="新しいパスワード" hint="8 文字以上">
+        <Field label="新しいパスワード" hint={(next && passwordProblem(next)) || PASSWORD_HINT}>
           <input
             className="input"
             type="password"
@@ -268,7 +280,7 @@ function Password() {
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={act.busy || !current || next.length < 8 || !again}
+            disabled={act.busy || !current || passwordProblem(next) !== null || !again}
           >
             変える
           </button>
@@ -525,7 +537,10 @@ function ResetPassword({ name }: { name: string }) {
   };
   return (
     <form className="inline-form" onSubmit={submit}>
-      <Field label={`${name} の新しいパスワード`} hint="8 文字以上。決め直すと、すべての端末からログアウトします">
+      <Field
+        label={`${name} の新しいパスワード`}
+        hint={`${((password && passwordProblem(password)) || PASSWORD_HINT).replace(/。$/, "")}。決め直すと、すべての端末からログアウトします`}
+      >
         <input
           className="input"
           type="password"
@@ -534,7 +549,7 @@ function ResetPassword({ name }: { name: string }) {
           onChange={(e) => setPassword(e.target.value)}
         />
       </Field>
-      <button type="submit" className="btn" disabled={act.busy || password.length < 8}>
+      <button type="submit" className="btn" disabled={act.busy || passwordProblem(password) !== null}>
         決め直す
       </button>
       <Feedback error={act.error} done={act.done} />
@@ -577,7 +592,7 @@ function AddUser({ onAdded }: { onAdded: () => Promise<void> }) {
           <option value="admin">{ROLE_LABEL.admin}</option>
         </select>
       </Field>
-      <Field label="最初のパスワード" hint="8 文字以上">
+      <Field label="最初のパスワード" hint={(password && passwordProblem(password)) || PASSWORD_HINT}>
         <input
           className="input"
           type="password"
@@ -586,7 +601,11 @@ function AddUser({ onAdded }: { onAdded: () => Promise<void> }) {
           onChange={(e) => setPassword(e.target.value)}
         />
       </Field>
-      <button type="submit" className="btn btn-primary" disabled={act.busy || !name.trim() || password.length < 8}>
+      <button
+        type="submit"
+        className="btn btn-primary"
+        disabled={act.busy || !name.trim() || passwordProblem(password) !== null}
+      >
         ユーザーを作る
       </button>
       <Feedback error={act.error} done={act.done} />
