@@ -1,0 +1,272 @@
+//! helium-audit の Web 探査の自動遮断 (server/webscan、2026-12-03 から) のログ。
+//!
+//! 2 つのファイルを読む。
+//!
+//! `webscan.log`: nginx が印を付けた要求だけを書く (`log_format webscan escape=json`):
+//!
+//! ```text
+//! 203.0.113.5 probe 404 443 "GET /.env"
+//! 203.0.113.5 bad 400 80 " "
+//! ```
+//!
+//! 並びは「送信元 印 応答コード 受けたポート "方式 パス"」。印は `probe` (無いものを探すパス)、
+//! `bad` (壊れた要求)、`waf` (ModSecurity が止めた、406)、`attack` (ModSecurity が重大な攻撃と
+//! して止めた、444)。引用符の中は JSON の文字列としてエスケープされている。
+//!
+//! `webscan-ban.log`: 常駐の `webscan-ban` が数えて nft の `inet webscan` に登録した記録:
+//!
+//! ```text
+//! [webscan ban] SRC=203.0.113.5 CLASS=probe HITS=3
+//! [webscan net] SRC=203.0.113.0/24 SOURCES=2
+//! [webscan restore] SRC=2001:db8:1:2::/64 REMAINING=77937
+//! [webscan skip] SRC=100.64.0.1 REASON=tailnet
+//! [webscan start] allow=3 probe>=3 bad>=10 waf>=3 attack>=1 window=600s net>=2
+//! [webscan error] nft add ban4 203.0.113.5: …
+//! journalctl exited (1)
+//! ```
+//!
+//! `inet webscan` は登録した相手のパケットをカーネルのログに出さずに捨てるので、遮断は
+//! ファイアウォールのリーダー (`kernel.log`) には現れない。遮断の記録はここからだけ読める。
+
+use std::net::IpAddr;
+use std::sync::LazyLock;
+
+use hell_mon_core::{FieldSpec, FieldType, LogEvent, ParseError, Parser, Record, Severity};
+use regex::Regex;
+
+/// nginx が印を付けた要求
+pub const KIND: &str = "webscan";
+/// webscan-ban の登録の記録
+pub const BAN_KIND: &str = "webscan_ban";
+
+/// `attrs` に入れる文字列の上限 (文字数)
+const MAX_TEXT: usize = 1024;
+
+static MARK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^(\S+) (probe|bad|waf|attack) (\d{3}) (\d+) "(.*)"$"#).unwrap());
+
+static BAN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\[webscan (ban|net|restore|skip|start|error)\] ?(.*)$").unwrap()
+});
+
+const FIELDS: &[FieldSpec] = &[
+    FieldSpec {
+        name: "class",
+        ty: FieldType::String,
+        description: "印: probe (無いものを探すパス) / bad (壊れた要求) / waf (ModSecurity が止めた) / attack (ModSecurity が重大な攻撃として止めた)",
+    },
+    FieldSpec {
+        name: "status",
+        ty: FieldType::Number,
+        description: "HTTP の応答コード",
+    },
+    FieldSpec {
+        name: "method",
+        ty: FieldType::String,
+        description: "HTTP メソッド",
+    },
+    FieldSpec {
+        name: "path",
+        ty: FieldType::String,
+        description: "要求されたパス (クエリ文字列を含む)",
+    },
+];
+
+const BAN_FIELDS: &[FieldSpec] = &[
+    FieldSpec {
+        name: "class",
+        ty: FieldType::String,
+        description: "登録のきっかけになった印 (probe / bad / waf / attack)",
+    },
+    FieldSpec {
+        name: "hits",
+        ty: FieldType::Number,
+        description: "登録までに数えた回数",
+    },
+    FieldSpec {
+        name: "prefix",
+        ty: FieldType::Number,
+        description:
+            "まとめて登録した範囲の長さ (IPv4 の /24、IPv6 の /64)。1 つのアドレスなら無し",
+    },
+    FieldSpec {
+        name: "sources",
+        ty: FieldType::Number,
+        description: "/24 ごと登録したとき、その /24 で登録された送信元の数",
+    },
+    FieldSpec {
+        name: "remaining",
+        ty: FieldType::Number,
+        description: "起動し直して登録を戻したとき、遮断の残りの秒数",
+    },
+    FieldSpec {
+        name: "reason",
+        ty: FieldType::String,
+        description: "登録しなかった理由 (tailnet / private / allow)",
+    },
+    FieldSpec {
+        name: "message",
+        ty: FieldType::String,
+        description: "起動・失敗のときの本文",
+    },
+];
+
+/// `webscan.log` (nginx が印を付けた要求)
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WebscanParser;
+
+impl Parser for WebscanParser {
+    fn id(&self) -> &'static str {
+        KIND
+    }
+
+    fn version(&self) -> &'static str {
+        "1"
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        &["webscan"]
+    }
+
+    fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
+        let caps = MARK
+            .captures(rec.env.msg.trim())
+            .ok_or_else(|| ParseError::new("webscan の形でない"))?;
+        let src: IpAddr = caps[1]
+            .parse()
+            .map_err(|_| ParseError::new("送信元が IP アドレスでない"))?;
+        let class = &caps[2];
+        let status: u16 = caps[3].parse().unwrap();
+        let port: u16 = caps[4]
+            .parse()
+            .map_err(|_| ParseError::new("ポート番号でない"))?;
+        let request = unescape_json(&caps[5]);
+        let (method, path) = request.split_once(' ').unwrap_or((request.as_str(), ""));
+
+        let mut ev = LogEvent::from_record(rec, KIND);
+        ev.action = Some(class.to_owned());
+        ev.severity = match class {
+            "attack" => Severity::Alert,
+            "waf" => Severity::Warn,
+            "probe" => Severity::Notice,
+            _ => Severity::Info,
+        };
+        ev.src_ip = Some(src);
+        ev.dst_port = Some(port);
+        ev.proto = Some("tcp".to_owned());
+        ev.attr("class", class).attr("status", status);
+        if !method.trim().is_empty() {
+            ev.attr("method", clip(method.trim()));
+        }
+        if !path.trim().is_empty() {
+            ev.attr("path", clip(path.trim()));
+        }
+        Ok(vec![ev])
+    }
+
+    fn fields(&self) -> &'static [FieldSpec] {
+        FIELDS
+    }
+}
+
+/// `webscan-ban.log` (遮断の登録)
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WebscanBanParser;
+
+impl Parser for WebscanBanParser {
+    fn id(&self) -> &'static str {
+        BAN_KIND
+    }
+
+    fn version(&self) -> &'static str {
+        "1"
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        &["webscan-ban"]
+    }
+
+    fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
+        let msg = rec.env.msg.trim();
+        let mut ev = LogEvent::from_record(rec, BAN_KIND);
+        let Some(caps) = BAN.captures(msg) else {
+            // `[webscan …]` の形でない行は、止まったときに Python が書いたもの (journalctl exited など)
+            ev.action = Some("error".to_owned());
+            ev.severity = Severity::Warn;
+            ev.attr("message", clip(msg));
+            return Ok(vec![ev]);
+        };
+        let (what, rest) = (&caps[1], caps.get(2).map_or("", |m| m.as_str()));
+        let kv = |key: &str| {
+            rest.split_ascii_whitespace()
+                .find_map(|t| t.strip_prefix(key)?.strip_prefix('='))
+        };
+        let number = |key: &str| kv(key).and_then(|v| v.parse::<u64>().ok());
+
+        let (action, severity) = match what {
+            "ban" => ("ban", Severity::Notice),
+            "net" => ("ban_net", Severity::Notice),
+            "restore" => ("restore", Severity::Info),
+            "skip" => ("skip", Severity::Info),
+            "start" => ("start", Severity::Info),
+            _ => ("error", Severity::Warn),
+        };
+        ev.action = Some(action.to_owned());
+        ev.severity = severity;
+
+        match what {
+            "start" | "error" => {
+                ev.attr("message", clip(rest));
+            }
+            _ => {
+                let src = kv("SRC").ok_or_else(|| ParseError::new("SRC がない"))?;
+                let (addr, prefix) = match src.split_once('/') {
+                    Some((a, p)) => (
+                        a,
+                        Some(
+                            p.parse::<u8>()
+                                .map_err(|_| ParseError::new("SRC の範囲が数でない"))?,
+                        ),
+                    ),
+                    None => (src, None),
+                };
+                ev.src_ip = Some(
+                    addr.parse()
+                        .map_err(|_| ParseError::new("SRC が IP アドレスでない"))?,
+                );
+                if let Some(p) = prefix {
+                    ev.attr("prefix", p);
+                }
+                if let Some(c) = kv("CLASS") {
+                    ev.attr("class", clip(c));
+                }
+                if let Some(n) = number("HITS") {
+                    ev.attr("hits", n);
+                }
+                if let Some(n) = number("SOURCES") {
+                    ev.attr("sources", n);
+                }
+                if let Some(n) = number("REMAINING") {
+                    ev.attr("remaining", n);
+                }
+                if let Some(r) = kv("REASON") {
+                    ev.attr("reason", clip(r));
+                }
+            }
+        }
+        Ok(vec![ev])
+    }
+
+    fn fields(&self) -> &'static [FieldSpec] {
+        BAN_FIELDS
+    }
+}
+
+/// nginx の `escape=json` で書かれた文字列を戻す。戻せなければそのまま使う
+fn unescape_json(s: &str) -> String {
+    serde_json::from_str::<String>(&format!("\"{s}\"")).unwrap_or_else(|_| s.to_owned())
+}
+
+fn clip(s: &str) -> String {
+    s.chars().take(MAX_TEXT).collect()
+}

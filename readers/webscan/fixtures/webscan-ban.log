@@ -1,0 +1,10 @@
+2026-12-04T00:46:48.133813+09:00 daemon.info webscan-ban[1025871] [webscan start] allow=3 probe>=3 bad>=10 waf>=3 attack>=1 window=600s net>=2
+2026-12-04T00:46:48.208604+09:00 daemon.info webscan-ban[1025871] [webscan restore] SRC=192.0.2.159 REMAINING=77937
+2026-12-04T00:58:30.982738+09:00 daemon.info webscan-ban[1025871] [webscan skip] SRC=100.64.0.22 REASON=tailnet
+2026-12-04T05:44:41.008071+09:00 daemon.info webscan-ban[1025871] [webscan ban] SRC=198.51.100.243 CLASS=probe HITS=3
+2026-12-05T01:51:05.545253+09:00 daemon.info webscan-ban[1025871] [webscan ban] SRC=198.51.100.188 CLASS=bad HITS=10
+2026-12-05T01:52:00.000000+09:00 daemon.info webscan-ban[1025871] [webscan net] SRC=198.51.100.0/24 SOURCES=2
+2026-12-05T01:53:00.000000+09:00 daemon.info webscan-ban[1025871] [webscan ban] SRC=2001:db8:1:2::/64 CLASS=attack HITS=1
+2026-12-05T01:54:00.000000+09:00 daemon.info webscan-ban[1025871] [webscan error] nft add ban4 192.0.2.1: Error: Could not process rule
+2026-12-03T20:10:00.000000+09:00 daemon.info webscan-ban[1015001] journalctl exited (1)
+2026-12-03T20:10:01.000000+09:00 daemon.info webscan-ban[1015002] [webscan start] allow=3 probe>=3 bad>=10 window=600s net>=2

@@ -191,6 +191,8 @@ async fn ip_profile_and_sources() {
             "sshd",
             "sudo",
             "nginx_access",
+            "webscan",
+            "webscan_ban",
             "fortigate",
             "arista-eos"
         ]

@@ -1,0 +1,8 @@
+2026-12-04T00:05:15.471518+09:00 local7.info webscan 192.0.2.10 probe 301 80 "GET /index.php?columns=id%2Cname&ctrl=frontentityselect&option=com_acym"
+2026-12-04T00:05:15.723209+09:00 local7.info webscan 192.0.2.10 probe 404 443 "GET /.env"
+2026-12-04T00:05:16.834262+09:00 local7.info webscan 192.0.2.10 bad 400 80 " "
+2026-12-04T00:58:30.577678+09:00 local7.info webscan 100.64.0.22 bad 405 443 "POST /"
+2026-12-05T01:51:05.074273+09:00 local7.info webscan message repeated 6 times: [ 198.51.100.188 bad 400 80 " "]
+2026-12-05T02:10:00.000000+09:00 local7.info webscan 2001:db8::1 attack 444 443 "GET /?q=";cat /etc/passwd"
+2026-12-05T02:10:01.000000+09:00 local7.info webscan 203.0.113.7 waf 406 443 "POST /api/search"
+2026-12-05T02:10:02.000000+09:00 local7.info webscan 203.0.113.7 something 406 443 "POST /"

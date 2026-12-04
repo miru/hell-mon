@@ -1,0 +1,199 @@
+[
+  {
+    "events": [
+      {
+        "action": "probe",
+        "attrs": {
+          "class": "probe",
+          "method": "GET",
+          "path": "/index.php?columns=id%2Cname&ctrl=frontentityselect&option=com_acym",
+          "status": 301
+        },
+        "dst_port": 80,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "notice",
+        "src_ip": "192.0.2.10",
+        "ts": "2026-12-03T15:05:15.471518Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "probe",
+        "attrs": {
+          "class": "probe",
+          "method": "GET",
+          "path": "/.env",
+          "status": 404
+        },
+        "dst_port": 443,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "notice",
+        "src_ip": "192.0.2.10",
+        "ts": "2026-12-03T15:05:15.723209Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "bad",
+        "attrs": {
+          "class": "bad",
+          "status": 400
+        },
+        "dst_port": 80,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.10",
+        "ts": "2026-12-03T15:05:16.834262Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "bad",
+        "attrs": {
+          "class": "bad",
+          "method": "POST",
+          "path": "/",
+          "status": 405
+        },
+        "dst_port": 443,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "100.64.0.22",
+        "ts": "2026-12-03T15:58:30.577678Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "bad",
+        "attrs": {
+          "class": "bad",
+          "status": 400
+        },
+        "dst_port": 80,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "198.51.100.188",
+        "ts": "2026-12-04T16:51:05.074273Z"
+      },
+      {
+        "action": "bad",
+        "attrs": {
+          "class": "bad",
+          "status": 400
+        },
+        "dst_port": 80,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "198.51.100.188",
+        "ts": "2026-12-04T16:51:05.074273Z"
+      },
+      {
+        "action": "bad",
+        "attrs": {
+          "class": "bad",
+          "status": 400
+        },
+        "dst_port": 80,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "198.51.100.188",
+        "ts": "2026-12-04T16:51:05.074273Z"
+      },
+      {
+        "action": "bad",
+        "attrs": {
+          "class": "bad",
+          "status": 400
+        },
+        "dst_port": 80,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "198.51.100.188",
+        "ts": "2026-12-04T16:51:05.074273Z"
+      },
+      {
+        "action": "bad",
+        "attrs": {
+          "class": "bad",
+          "status": 400
+        },
+        "dst_port": 80,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "198.51.100.188",
+        "ts": "2026-12-04T16:51:05.074273Z"
+      },
+      {
+        "action": "bad",
+        "attrs": {
+          "class": "bad",
+          "status": 400
+        },
+        "dst_port": 80,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "198.51.100.188",
+        "ts": "2026-12-04T16:51:05.074273Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "attack",
+        "attrs": {
+          "class": "attack",
+          "method": "GET",
+          "path": "/?q=\";cat /etc/passwd",
+          "status": 444
+        },
+        "dst_port": 443,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "alert",
+        "src_ip": "2001:db8::1",
+        "ts": "2026-12-04T17:10:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "waf",
+        "attrs": {
+          "class": "waf",
+          "method": "POST",
+          "path": "/api/search",
+          "status": 406
+        },
+        "dst_port": 443,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "warn",
+        "src_ip": "203.0.113.7",
+        "ts": "2026-12-04T17:10:01Z"
+      }
+    ]
+  },
+  {
+    "error": "webscan: webscan の形でない"
+  }
+]
