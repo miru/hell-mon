@@ -38,7 +38,10 @@ pub const SESSION_COOKIE: &str = "hell_mon_session";
 pub const SESSION_SECONDS: i64 = 30 * 86400;
 /// パスワードの長さ (文字数) の下限
 pub const MIN_PASSWORD_CHARS: usize = 8;
-/// パスワードの長さ (バイト) の上限。長すぎるものでハッシュに時間を使わせない
+/// 新しく決めるパスワードの長さ (文字数) の上限。画面 (web/src/password.ts) と README と揃える
+pub const MAX_PASSWORD_CHARS: usize = 128;
+/// ログインで受け取るパスワードの長さ (バイト) の上限。長すぎるものでハッシュに時間を使わせない。
+/// 128 文字 × 4 バイトより大きいので、決められるパスワードはすべて入る
 const MAX_PASSWORD_BYTES: usize = 1024;
 /// 最後に使った時刻を書き直す間隔 (秒)。要求のたびには書かない
 const TOUCH_SECONDS: i64 = 60;
@@ -822,17 +825,18 @@ fn check_name(name: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// パスワードの長さを確かめる
+/// 新しく決めるパスワードを確かめる。
+/// 長さは 8〜128 文字 (Unicode の文字数)。英数字、記号、空白、日本語などは使えて、
+/// 制御文字 (改行、タブなど) だけは使えない
 pub fn check_password(password: &str) -> Result<()> {
-    if password.chars().count() < MIN_PASSWORD_CHARS {
+    let chars = password.chars().count();
+    if !(MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&chars) {
         return Err(invalid(format!(
-            "パスワードは {MIN_PASSWORD_CHARS} 文字以上にする"
+            "パスワードは {MIN_PASSWORD_CHARS}〜{MAX_PASSWORD_CHARS} 文字にする"
         )));
     }
-    if password.len() > MAX_PASSWORD_BYTES {
-        return Err(invalid(format!(
-            "パスワードは {MAX_PASSWORD_BYTES} バイトまで"
-        )));
+    if password.chars().any(char::is_control) {
+        return Err(invalid("パスワードに制御文字 (改行やタブなど) は使えない"));
     }
     Ok(())
 }
@@ -1150,5 +1154,22 @@ mod tests {
         assert!(TokenFile::parse("a sha256:abc\n").is_err());
         assert!(TokenFile::parse(&format!("a {hash}\n")).is_err());
         assert!(TokenFile::parse(&format!("a sha256:{hash}\na sha256:{hash}\n")).is_err());
+    }
+
+    #[test]
+    fn password_rules_are_length_in_characters_and_no_control_characters() {
+        assert!(check_password("1234567").is_err());
+        assert!(check_password("12345678").is_ok());
+        assert!(check_password(&"a".repeat(128)).is_ok());
+        assert!(check_password(&"a".repeat(129)).is_err());
+        // 日本語、記号、空白は使える。長さはバイトではなく文字で数える
+        assert!(check_password("ひみつのあいことば").is_ok());
+        assert!(check_password(&"あ".repeat(128)).is_ok());
+        assert!(check_password("p@ss w0rd!#$%^&*()").is_ok());
+        assert!(check_password("😀😀😀😀😀😀😀😀").is_ok());
+        // 制御文字は使えない
+        assert!(check_password("password\n").is_err());
+        assert!(check_password("pass\tword").is_err());
+        assert!(check_password("pass\u{7f}word").is_err());
     }
 }

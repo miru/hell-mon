@@ -1155,6 +1155,21 @@ button {
   color: var(--muted);
   font-size: 0.8rem;
 }
+.password-rules {
+  padding: 8px 12px;
+  border: 1px solid var(--axis);
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+.password-rules-title {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+.password-rules ul {
+  margin: 0;
+  padding-left: 1.2em;
+  color: var(--muted);
+}
 .input {
   padding: 7px 10px;
   border: 1px solid var(--axis);
