@@ -82,8 +82,9 @@ body {
   margin: 0;
   background: var(--page);
   color: var(--text);
-  /* 数字とアドレスは Barlow Semi Condensed、日本語は OS の書体 */
-  font-family: "Barlow Semi Condensed", "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", "Meiryo", sans-serif;
+  /* 数字とアドレスは Barlow Semi Condensed、日本語は OS の書体。
+     先頭の国旗フォントは国旗の文字だけに効き、Windows でだけ読み込まれる（main.tsx） */
+  font-family: "Twemoji Country Flags", "Barlow Semi Condensed", "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", "Meiryo", sans-serif;
   font-size: 1rem;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
@@ -719,7 +720,7 @@ button {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 6px;
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "Twemoji Country Flags", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.83rem;
   line-height: 1.55;
   white-space: pre-wrap;

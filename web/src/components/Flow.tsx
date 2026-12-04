@@ -123,7 +123,8 @@ export function Flow({ data }: { data: AggregateResult }) {
           label: {
             color: ink.text,
             fontSize: 12,
-            fontFamily: "inherit",
+            // canvas に描くので inherit ではなく実際の書体名を渡す（Windows の国旗フォントのため）
+            fontFamily: getComputedStyle(document.body).fontFamily,
             // 評判のある送信元は、名前の後ろに赤・黄・緑の印を付ける
             formatter: (p: { data: { label: string; level?: Level } }) =>
               p.data.level ? `${p.data.label} {${p.data.level}|${REP_SIGN[p.data.level]}}` : p.data.label,
