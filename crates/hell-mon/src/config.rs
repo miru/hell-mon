@@ -1,4 +1,5 @@
 //! 設定ファイル (`config.toml`)。例はリポジトリの `config.example.toml`。
+//! 項目を足したり既定の値を変えたりしたら、説明書の `docs/config.md` も直す。
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
