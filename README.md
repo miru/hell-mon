@@ -90,7 +90,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
-| `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、Linux ならログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/home` は作者の環境。下の「インストール」と「ログを送るサーバー」 |
+| `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、Linux ならログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/mac` は Mac 版の例。下の「インストール」と「ログを送るサーバー」 |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
@@ -171,7 +171,7 @@ ansible-playbook -i inventories/office install.yml -K
 ansible-playbook -i inventories/office sources.yml --check --diff
 ```
 
-- [inventories/home](ansible/inventories/home) は作者の環境（Mac mini に入れ、helium のログを helium-audit の受け口で受ける）。作者はいつも `-i inventories/home` を付ける
+- [inventories/mac](ansible/inventories/mac) は Mac 版の例（Mac mini に入れ、helium のログを helium-audit の受け口で受ける）。使うときは `-i inventories/mac` を付ける
 - hell-mon を入れるマシンはほかのものでもよい（SSH で入る）。ビルドは入れる先のマシンでするので、そこにリポジトリと Rust、Node.js が要る（`hellmon_repo_dir` でリポジトリの場所を渡す）
 
 ## ログを送るサーバー
@@ -209,12 +209,12 @@ ansible-playbook -i inventories/<名前> sources.yml                  # 入れ�
 サーバーを増やすときは、次のことをする。
 
 1. inventory の `sources` にそのサーバーを足す（名前、アドレス、SSH のユーザー）
-2. ファイルにしか出ないログや auditd を送るなら、`host_vars/<名前>.yml` に書く（[helium の例](ansible/inventories/home/host_vars/helium.yml)。項目の一覧は [roles/log_source/defaults/main.yml](ansible/roles/log_source/defaults/main.yml)）
+2. ファイルにしか出ないログや auditd を送るなら、`host_vars/<名前>.yml` に書く（[helium の例](ansible/inventories/mac/host_vars/helium.yml)。項目の一覧は [roles/log_source/defaults/main.yml](ansible/roles/log_source/defaults/main.yml)）
 3. 受け口が hell-mon の Linux のマシンなら、`install.yml` をもう一度実行して受け付けるアドレスを足し、`config.toml` にパイプラインを足す
 4. `ansible-playbook -i inventories/<名前> sources.yml --limit <名前>`
 
 - 送り先（`logsource_target`、`logsource_port`）は inventory の `group_vars/sources.yml` などに書く
-- 作者の環境の helium は、helium-audit の `server/logforward/apply.sh` で手で入れたものと同じ内容になる。設定ファイルとキューの名前もそのまま使う（`inventories/home/host_vars/helium.yml`）
+- 作者の環境の helium は、helium-audit の `server/logforward/apply.sh` で手で入れたものと同じ内容になる。設定ファイルとキューの名前もそのまま使う（`inventories/mac/host_vars/helium.yml`）
 - macOS の受け口（helium-audit の `mac/logs`）は、この playbook の外にある。helium からだけ受け付け、サーバーの名前で分けずに保存するので、Mac で 2 台目を受けるときは受け口の側も直す必要がある
 - サーバーのログのファイルは読むだけで、書き換えない
 

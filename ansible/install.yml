@@ -3,7 +3,7 @@
 #     cd ansible
 #     ansible-playbook install.yml -e hellmon_log_root=/path/to/logs      # 読むログのフォルダを渡す
 #     ansible-playbook install.yml -K                                     # Linux (sudo のパスワードを聞く)
-#     ansible-playbook -i inventories/home install.yml                    # inventory を選ぶ
+#     ansible-playbook -i inventories/mac install.yml                    # inventory を選ぶ
 #
 # やること: 画面とバイナリのビルド、バイナリの配置、設定ファイルの用意 (あれば書き換えない)、
 # GeoIP のデータベースの取得、常駐の登録 (macOS は launchd、Linux は systemd。ingest --follow、serve、

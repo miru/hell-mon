@@ -1,6 +1,6 @@
 # hell-mon が管理するマシン。既定の inventory (ansible.cfg)。このまま使うと、このマシン 1 台に hell-mon を入れる。
 # 自分の環境に合わせるときは、これを書き換えるか、inventories/<名前>/ に写して -i inventories/<名前> で選ぶ
-# (例: inventories/home は作者の環境。Mac に入れ、helium のログを受ける)。
+# (例: inventories/mac は Mac 版。Mac に入れ、helium のログを受ける)。
 #
 #   hellmon … hell-mon 本体を入れるマシン (install.yml、uninstall.yml)。macOS か Linux
 #   sources … ログを送ってくるサーバー (sources.yml)。Linux で rsyslog が動くもの
