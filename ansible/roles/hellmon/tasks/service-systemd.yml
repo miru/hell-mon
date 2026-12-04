@@ -1,0 +1,71 @@
+# Linux: systemd に登録する (ingest --follow と serve は常駐、GeoIP は timer で月に 1 回)。
+# system: /etc/systemd/system に置き、hellmon_user で動かす。user: ~/.config/systemd/user に置く (systemd --user)
+- name: systemd の登録先を決める
+  ansible.builtin.set_fact:
+    hellmon_unit_dir: >-
+      {{ '/etc/systemd/system' if hellmon_root else _hellmon_xdg_config ~ '/systemd/user' }}
+    hellmon_units:
+      - name: ingest
+        type: service
+        enabled: true
+        daemon: true
+        args: ["{{ hellmon_bin }}", ingest, --follow, --config, "{{ hellmon_config }}"]
+      - name: serve
+        type: service
+        enabled: true
+        daemon: true
+        args: ["{{ hellmon_bin }}", serve, --config, "{{ hellmon_config }}"]
+      - name: geoip
+        type: service
+        enabled: "{{ hellmon_geoip | bool }}"
+        daemon: false
+        args: [/bin/sh, "{{ hellmon_fetch_geoip }}", "{{ hellmon_geoip_db }}"]
+      - name: geoip
+        type: timer
+        enabled: "{{ hellmon_geoip | bool }}"
+        daemon: false
+
+# ログアウトしても systemd --user が止まらないようにする (再起動のあと、ログインしなくても動く)
+- name: ログアウトしても動き続けるようにする (loginctl enable-linger)
+  become: true
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ ansible_facts.user_id }}"]
+    creates: "/var/lib/systemd/linger/{{ ansible_facts.user_id }}"
+  when: not hellmon_root and hellmon_linger | bool
+
+- name: unit のフォルダを作る
+  ansible.builtin.file:
+    path: "{{ hellmon_unit_dir }}"
+    state: directory
+    mode: "0755"
+  when: not hellmon_root
+
+- name: unit を置く
+  become: "{{ hellmon_root }}"
+  ansible.builtin.template:
+    src: "systemd.{{ item.type }}.j2"
+    dest: "{{ hellmon_unit_dir }}/{{ hellmon_unit_prefix }}-{{ item.name }}.{{ item.type }}"
+    mode: "0644"
+  loop: "{{ hellmon_units | selectattr('enabled') }}"
+  loop_control:
+    label: "{{ hellmon_unit_prefix }}-{{ item.name }}.{{ item.type }}"
+  vars:
+    unit: "{{ item }}"
+  register: units
+
+- name: 有効にして起動する
+  become: "{{ hellmon_root }}"
+  ansible.builtin.systemd_service:
+    name: "{{ hellmon_unit_prefix }}-{{ item.name }}.{{ item.type }}"
+    scope: "{{ 'system' if hellmon_root else 'user' }}"
+    daemon_reload: "{{ units is changed }}"
+    enabled: true
+    # unit かバイナリが新しくなったときと、頼まれたときは起動し直す
+    state: >-
+      {{ 'restarted' if (item.daemon and (units is changed or binary is changed or hellmon_restart | bool
+                         or hellmon_groups_changed | default({}) is changed))
+         else 'started' }}
+  loop: "{{ hellmon_units | selectattr('enabled') | rejectattr('type', 'eq', 'service') | list
+            + hellmon_units | selectattr('enabled') | selectattr('daemon') | list }}"
+  loop_control:
+    label: "{{ hellmon_unit_prefix }}-{{ item.name }}.{{ item.type }}"

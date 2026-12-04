@@ -8,7 +8,7 @@
 
 ファイアウォールが止めた通信、SSH のログインの試み、Web サーバーへのアクセスは、それぞれ別のログに、1 日に何千行も書かれる。行のまま読んでも、どこから何がどれだけ来ているのか、いつもと違うのかは分からない。hell-mon はこれらのログを 1 つにまとめて数え、全体の様子から 1 件の生の行まで、たどって見られるようにする。
 
-- 自分でサーバーを運用している人が、手元のマシン（今は Mac）で動かすためのもの
+- 自分でサーバーを運用している人が、手元のマシンや監視用のサーバー（macOS か Linux）で動かすためのもの
 - ログは外のサービスに預けない。手元の SQLite に置き、元のログファイルは読むだけで書き換えない
 - 人が画面で見るだけでなく、スクリプトや AI（Claude など）が同じ数字を取り出せる
 
@@ -90,79 +90,132 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
-| `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd への登録）と、ログを送ってくるサーバーの側（rsyslog の転送）。下の「インストール」と「ログを送るサーバー」 |
+| `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、Linux ならログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/home` は作者の環境。下の「インストール」と「ログを送るサーバー」 |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
 | `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログと例示用のアドレスで撮ってあり、評判のアイコンも作りものの値（VirusTotal は呼んでいない） |
 
-ログは helium-audit の rsyslog が Mac の `/Volumes/Data/helium-logs/YYYY/MM/DD/<プログラム名>.log` に書いている。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。hell-mon はこのフォルダを読むだけで、書き換えない。
+読むログは `<フォルダ>/YYYY/MM/DD/<プログラム名>.log` の形で置かれたもの。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。この形のフォルダは、下の「ログを送るサーバー」の rsyslog の転送と受け口で作れる（作者の環境では helium-audit の rsyslog が Mac の `/Volumes/Data/helium-logs` に書いている）。hell-mon はこのフォルダを読むだけで、書き換えない。
 
 ## インストール
 
-Mac に入れて常駐させるところまでを、Ansible の playbook 1 つで行う。要るのは Rust（[rustup](https://rustup.rs)）、Node.js、Ansible（`brew install node ansible`）。
+macOS か Linux に入れて常駐させるところまでを、Ansible の playbook 1 つで行う。要るのは次のもの。
+
+| | macOS | Linux |
+|---|---|---|
+| Rust | [rustup](https://rustup.rs) | [rustup](https://rustup.rs)（OS のパッケージの cargo は古いことが多い） |
+| Node.js（20.19 以上か 22.12 以上） | `brew install node` | [nodejs.org](https://nodejs.org/ja/download) の nvm、fnm、NodeSource など |
+| Ansible（ansible-core 2.16 以上） | `brew install ansible` | `sudo apt install ansible-core`、`sudo dnf install ansible-core`、`pipx install ansible-core` など |
+| C コンパイラなど | Xcode のコマンドラインツール | playbook がパッケージマネージャで入れる（Debian / Ubuntu、RHEL / Fedora、openSUSE、Arch、Alpine） |
 
 ```
 cd ansible
-ansible-playbook install.yml
+ansible-playbook install.yml -e hellmon_log_root=/path/to/logs        # macOS
+ansible-playbook install.yml -e hellmon_log_root=/path/to/logs -K     # Linux（sudo のパスワードを聞く）
 ```
+
+`hellmon_log_root` は読むログのフォルダ。設定ファイルを新しく作るときに使う。Linux でほかのサーバーのログを受けるなら、代わりに `-e hellmon_receiver=true`（下の「ログを送るサーバー」）。
 
 これで次のことが済む。もう一度実行すると、変わったところだけをやり直す（更新は `git pull` のあとに同じコマンド）。
 
-1. 画面とバイナリをビルドして、`~/.local/bin/hell-mon` に置く
-2. 設定ファイルを `~/Library/Application Support/hell-mon/config.toml` に用意する。すでにあれば書き換えない。無ければ、リポジトリの `config.toml`（手で動かしていたときのもの）を写し、それも無ければ新しく作る
+1. 画面とバイナリをビルドして置く（Linux では、足りないビルドのパッケージも入れる）
+2. 設定ファイルを用意する。すでにあれば書き換えない。無ければ、リポジトリの `config.toml`（手で動かしていたときのもの）を写し、それも無ければ新しく作る
 3. GeoIP のデータベースを取ってきて、設定に `[geoip]` が無ければ足す
-4. launchd に登録する。`ingest --follow` と `serve` は常駐し、落ちても起動し直される。GeoIP は月に 1 回（3 日の 4:20）新しくする
-5. `serve` が待ち受けるのを確かめて、画面の URL と、Claude Code に登録するコマンドを表示する
+4. 常駐させる（macOS は launchd、Linux は systemd）。`ingest --follow` と `serve` は落ちても起動し直される。GeoIP は月に 1 回（3 日の 4:20）新しくする
+5. `serve` が待ち受けるのを確かめて、画面の URL、トークンの作り方、Claude Code に登録するコマンドを表示する
+
+置き場所は OS と `hellmon_service_scope` で決まる。
+
+| | macOS（`user` が既定、`system`） | Linux `system`（既定） | Linux `user` |
+|---|---|---|---|
+| バイナリ | `~/.local/bin/hell-mon` | `/usr/local/bin/hell-mon` | `~/.local/bin/hell-mon` |
+| 設定 | `~/Library/Application Support/hell-mon/config.toml` | `/etc/hell-mon/config.toml` | `~/.config/hell-mon/config.toml` |
+| データベース、トークン、GeoIP | 設定と同じフォルダ | `/var/lib/hell-mon` | `~/.local/share/hell-mon` |
+| 常駐 | LaunchAgent（`system` なら LaunchDaemon） | systemd の unit `hell-mon-ingest`、`hell-mon-serve`、`hell-mon-geoip.timer` | 同じ名前の `systemctl --user` の unit |
+| 動かすユーザー | 実行したユーザー | 専用のユーザー `hell-mon`（無ければ作る） | 実行したユーザー |
+| hell-mon 自身のログ | `~/Library/Logs/hell-mon/` | `journalctl -u hell-mon-serve` | `journalctl --user -u hell-mon-serve` |
 
 | したいこと | コマンド（`ansible` フォルダで） |
 |---|---|
-| ログのフォルダを変えて入れる | `ansible-playbook install.yml -e hellmon_log_root=/path/to/logs`（設定ファイルを新しく作るときだけ効く） |
 | ほかの端末からも開けるようにして入れる | `ansible-playbook install.yml -e '{"hellmon_listen": ["127.0.0.1:8317", "100.64.0.1:8317"]}'`（設定ファイルを新しく作るときだけ効く。すでにあるなら `config.toml` の `[server] listen` を書き換えて、下の行で起動し直す。「外から開くとき」を参照） |
 | 自己署名の証明書も作って入れる（HTTPS） | `ansible-playbook install.yml -e hellmon_tls=true -e '{"hellmon_listen": ["127.0.0.1:8317", "https://100.64.0.1:8317"]}'`（証明書と秘密鍵が無ければ作り、設定に `[server.tls]` が無ければ足す。`listen` は設定ファイルを新しく作るときだけ効くので、すでにあるなら手で `https://` を付ける。「HTTPS」を参照） |
 | 設定ファイルやトークンを変えたあと、起動し直す | `ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false` |
-| Claude Code への MCP の登録もする | `ansible-playbook install.yml -e hellmon_register_mcp=true` |
-| ログインしていなくても動かす（LaunchDaemon） | `ansible-playbook install.yml -e hellmon_launchd_scope=system -K` |
-| 外す（設定とデータは残す） | `ansible-playbook uninstall.yml` |
+| Claude Code への MCP の登録もする | `ansible-playbook install.yml -e hellmon_register_mcp=true`（Linux の `system` では使えない。serve の `/mcp` を使う） |
+| macOS で、ログインしていなくても動かす（LaunchDaemon） | `ansible-playbook install.yml -e hellmon_service_scope=system -K` |
+| Linux で、sudo を使わずに自分のユーザーで動かす | `ansible-playbook install.yml -e hellmon_service_scope=user`（ログアウトしても動くように `loginctl enable-linger` するときだけ sudo を使う。要らなければ `-e hellmon_linger=false`） |
+| 読むログが特別なグループでしか読めない | `-e '{"hellmon_extra_groups": ["adm"]}'`（Linux。動かすユーザーをそのグループに入れる。macOS では `sudo dseditgroup -o edit -a <ユーザー> -t user <グループ>` を手でする） |
+| 外す（設定とデータは残す） | `ansible-playbook uninstall.yml`（Linux の `system` なら `-K`） |
 
-- 設定できる項目は `ansible/group_vars/hellmon.yml` にまとめてある。いつも同じ値を使うなら、`-e` で渡す代わりにそこを書き換える
-- 既定では LaunchAgent として登録するので、そのユーザーが画面にログインしている間だけ動く。SSH だけで使うユーザーや、再起動のあと誰もログインしなくても動かしたいときは `hellmon_launchd_scope=system` にする（sudo のパスワードを聞かれる。プロセスは root ではなく、実行したユーザーで動く）。途中で切り替えるときは、先に前の形で `uninstall.yml` を実行する
-- 動いているかは `launchctl print gui/$(id -u)/com.github.miru.hell-mon.serve`（`system` なら `launchctl print system/com.github.miru.hell-mon.serve`）で見られる。hell-mon 自身のログは `~/Library/Logs/hell-mon/` の `ingest.log`、`serve.log`、`geoip.log`
-- 設定ファイルを既定の場所に置くので、`hell-mon token add script` のように `--config` なしで使える（いまのフォルダに `config.toml` があれば、そちらを先に使う）
-- ほかの Mac に SSH 越しで入れるときは `ansible/inventory.yml` の `hellmon` に書く。ビルドは入れる先のマシンでするので、そこにリポジトリと Rust、Node.js が要る
+- 設定できる項目と既定の値は [roles/hellmon/defaults/main.yml](ansible/roles/hellmon/defaults/main.yml) にある。いつも同じ値を使うなら、`-e` で渡す代わりに inventory に書く（次の「自分の環境に合わせる」）
+- macOS の既定は LaunchAgent なので、そのユーザーが画面にログインしている間だけ動く。SSH だけで使うユーザーや、再起動のあと誰もログインしなくても動かしたいときは `hellmon_service_scope=system` にする（プロセスは root ではなく、実行したユーザーで動く。前の名前の `hellmon_launchd_scope` も使える）。途中で切り替えるときは、先に前の形で `uninstall.yml` を実行する
+- 動いているかは、macOS なら `launchctl print gui/$(id -u)/com.github.miru.hell-mon.serve`（`system` なら `launchctl print system/com.github.miru.hell-mon.serve`）、Linux なら `systemctl status hell-mon-serve`（`user` なら `systemctl --user status hell-mon-serve`）で見られる
+- 設定ファイルを既定の場所に置くので、`hell-mon token add script` のように `--config` なしで使える（いまのフォルダに `config.toml` があれば、そちらを先に使う）。Linux の `system` では、データベースとトークンが `hell-mon` のユーザーのものなので、`sudo -u hell-mon hell-mon token add script` のように使う（`/etc/hell-mon/config.toml` は `--config` なしでも見つかる）
+- Linux の `system` の unit は、`/usr` と `/etc` を書けなくし（`ProtectSystem=full`）、ホームは読むだけにして動かす。1024 より小さいポートでは待ち受けられない
 - 読むログのフォルダには何も書かない
+
+### 自分の環境に合わせる
+
+`ansible/inventory.yml` は既定の inventory で、このマシン 1 台に入れる。マシンやログを送るサーバーが決まったら、`ansible/inventories/<名前>/` に inventory を作って `-i` で選ぶ。
+
+```
+ansible/inventories/office/
+  hosts.yml                 # hellmon（hell-mon を入れるマシン）と sources（ログを送るサーバー）
+  group_vars/hellmon.yml    # hellmon_log_root、hellmon_receiver、hellmon_listen など
+  group_vars/sources.yml    # logsource_target（送り先）など
+  host_vars/<名前>.yml      # サーバーごとの設定（読むファイル、auditd）
+```
+
+```
+ansible-playbook -i inventories/office install.yml -K
+ansible-playbook -i inventories/office sources.yml --check --diff
+```
+
+- [inventories/home](ansible/inventories/home) は作者の環境（Mac mini に入れ、helium のログを helium-audit の受け口で受ける）。作者はいつも `-i inventories/home` を付ける
+- hell-mon を入れるマシンはほかのものでもよい（SSH で入る）。ビルドは入れる先のマシンでするので、そこにリポジトリと Rust、Node.js が要る（`hellmon_repo_dir` でリポジトリの場所を渡す）
 
 ## ログを送るサーバー
 
-ログを送ってくるサーバーの側（rsyslog の転送）も、同じ `ansible` フォルダの playbook で入れる。対象は `ansible/inventory.yml` の `sources` に並べたサーバーで、いまは helium の 1 台。Mac から SSH で入り、sudo で設定する。
+ログを送ってくるサーバーの側（rsyslog の転送）も、同じ `ansible` フォルダの playbook で入れる。対象は inventory の `sources` に並べた Linux のサーバー。SSH で入り、sudo で設定する。受ける側は、hell-mon を入れた Linux のマシンなら `hellmon_receiver: true` で同じ playbook が用意する（macOS で受けるなら helium-audit の `mac/logs`）。
 
 ```
 cd ansible
-ansible-playbook sources.yml --check --diff   # 何が変わるかを見るだけ。サーバーには何も書かない
-ansible-playbook sources.yml                  # 入れる
+ansible-playbook -i inventories/<名前> install.yml -K               # hellmon_receiver: true にしておくと、受け口も用意する
+ansible-playbook -i inventories/<名前> sources.yml --check --diff   # 何が変わるかを見るだけ。サーバーには何も書かない
+ansible-playbook -i inventories/<名前> sources.yml                  # 入れる
 ```
 
+受け口（hell-mon の Linux のマシン、`hellmon_receiver: true`）では、次のことをする。
+
+1. rsyslog が無ければ入れ、`10514/tcp`（`hellmon_receiver_port`）で待ち受ける。受け付けるのは inventory の `sources` のアドレスだけ（`hellmon_receiver_allowed` で変えられる）。TLS は使わないので、Tailscale や VPN のような閉じた経路で使い、ファイアウォールで送り元からの接続を許す
+2. 受けたログを `/var/log/hell-mon-sources/<ホスト名>/YYYY/MM/DD/<プログラム名>.log` に書く（日付は受け取った日）。ファイルのグループは `hell-mon-logs` で、hell-mon を動かすユーザーをこのグループに入れる
+3. 設定ファイルを新しく作るときは、`sources` のサーバーごとにパイプラインを作る。あとからサーバーを足したときは、`config.toml` に `[[pipeline]]` を手で足して、`-e hellmon_restart=true` で起動し直す
+4. フォルダの名前は、サーバーが名乗るホスト名（`hostname` の出力）。inventory の名前と違うときは、そのサーバーの `logsource_hostname` に書く
+
+送る側（`sources` のサーバー）では、次のことをする。
+
 1. rsyslog が無ければ入れる
-2. 転送の設定を `/etc/rsyslog.d/` に置く。journal とカーネルのログ（ufw・nft の遮断）のすべてと、設定に書いたファイル（nginx など）を、Mac の rsyslog へ TCP で送る。Mac が止まっているあいだはサーバーのディスクにためて、戻ったら順に送る
+2. 転送の設定を `/etc/rsyslog.d/` に置く。journal とカーネルのログ（ufw・nft の遮断）のすべてと、設定に書いたファイル（nginx など）を、受け口へ TCP で送る。受け口が止まっているあいだはサーバーのディスクにためて、戻ったら順に送る
 3. 置いた設定を `rsyslogd -N1` で確かめてから、rsyslog を起動し直す。誤りがあれば元に戻して止まり、起動し直さない
 4. `logsource_auditd: true` のサーバーでは、auditd の syslog プラグインを有効にする（元の設定は控えておく）
-5. テストの行（タグ `hellmon-forward`）を出し、Mac の受け口に届くかを見る
+5. テストの行（タグ `hellmon-forward`）を出し、受け口に届くかを見る
 
 | したいこと | コマンド（`ansible` フォルダで） |
 |---|---|
-| 1 台だけ | `ansible-playbook sources.yml --limit helium` |
-| 外す（元に戻す） | `ansible-playbook sources.yml -e logsource_state=absent --limit helium` |
+| 1 台だけ | `ansible-playbook -i inventories/<名前> sources.yml --limit <サーバー>` |
+| 外す（元に戻す） | `ansible-playbook -i inventories/<名前> sources.yml -e logsource_state=absent --limit <サーバー>` |
 | sudo にパスワードが要るサーバー | `-K` を付ける |
 
-サーバーを増やすときは、次の 3 つをする。
+サーバーを増やすときは、次のことをする。
 
-1. `ansible/inventory.yml` の `sources` にそのサーバーを足す（名前、アドレス、SSH のユーザー）
-2. ファイルにしか出ないログや auditd を送るなら、`ansible/host_vars/<名前>.yml` に書く（[helium の例](ansible/host_vars/helium.yml)。項目の一覧は [roles/log_source/defaults/main.yml](ansible/roles/log_source/defaults/main.yml)）
-3. `ansible-playbook sources.yml --limit <名前>`
+1. inventory の `sources` にそのサーバーを足す（名前、アドレス、SSH のユーザー）
+2. ファイルにしか出ないログや auditd を送るなら、`host_vars/<名前>.yml` に書く（[helium の例](ansible/inventories/home/host_vars/helium.yml)。項目の一覧は [roles/log_source/defaults/main.yml](ansible/roles/log_source/defaults/main.yml)）
+3. 受け口が hell-mon の Linux のマシンなら、`install.yml` をもう一度実行して受け付けるアドレスを足し、`config.toml` にパイプラインを足す
+4. `ansible-playbook -i inventories/<名前> sources.yml --limit <名前>`
 
-- 送り先（Mac のアドレスとポート）は `ansible/group_vars/sources.yml` にある
-- helium は、helium-audit の `server/logforward/apply.sh` で手で入れたものと同じ内容になる。設定ファイルとキューの名前もそのまま使う（`host_vars/helium.yml`）
-- Mac の受け口（helium-audit の `mac/logs`）は、まだこの playbook の外にある。いまは helium からだけ受け付け、サーバーの名前で分けずに保存するので、2 台目を足すときは受け口の側も直す必要がある
+- 送り先（`logsource_target`、`logsource_port`）は inventory の `group_vars/sources.yml` などに書く
+- 作者の環境の helium は、helium-audit の `server/logforward/apply.sh` で手で入れたものと同じ内容になる。設定ファイルとキューの名前もそのまま使う（`inventories/home/host_vars/helium.yml`）
+- macOS の受け口（helium-audit の `mac/logs`）は、この playbook の外にある。helium からだけ受け付け、サーバーの名前で分けずに保存するので、Mac で 2 台目を受けるときは受け口の側も直す必要がある
 - サーバーのログのファイルは読むだけで、書き換えない
 
 ## 手で動かす
@@ -235,7 +288,7 @@ cargo build --release        # web/dist をバイナリに埋め込む
 地図と、国・都市を使う集計（下の「国と都市」）には GeoIP のデータベース（MaxMind DB 形式の `.mmdb`）が要る。無くてもほかの画面はそのまま動き、地図のページには入れ方の案内が出る。
 
 ```
-tools/fetch-geoip.sh        # DB-IP の City Lite を ~/Library/Application Support/hell-mon/geoip/ に置く（リポジトリのフォルダで実行する。インストールの playbook を使ったなら要らない）
+tools/fetch-geoip.sh        # DB-IP の City Lite を ~/Library/Application Support/hell-mon/geoip/（Linux は ~/.local/share/hell-mon/geoip/）に置く（リポジトリのフォルダで実行する。インストールの playbook を使ったなら要らない）
 ```
 
 ```toml
@@ -309,9 +362,9 @@ allowed_hosts = ["mac.example.ts.net"]          # アドレスでなく名前で
 - 外向けのアドレスだけを書くと 127.0.0.1 では開けなくなる。この文書の例や手元のスクリプトをそのまま使うなら、上のように 127.0.0.1 も並べておく
 - 1 回だけ試すなら `hell-mon serve --listen 127.0.0.1:8317 --listen 100.64.0.1:8317`（設定ファイルより優先する）
 - トークンが 1 つも無いまま 127.0.0.1 以外で待ち受けようとすると、`serve` は起動しない
-- 書いたアドレスのどれかで待ち受けられないと、`serve` は起動しない。Mac の起動のすぐあとは Tailscale のアドレスがまだ無いことがあるが、launchd が 10 秒おきに起動し直すので、アドレスが付いたところで動き出す
+- 書いたアドレスのどれかで待ち受けられないと、`serve` は起動しない。起動のすぐあとは Tailscale のアドレスがまだ無いことがあるが、launchd や systemd が 10 秒おきに起動し直すので、アドレスが付いたところで動き出す
 - `Host` ヘッダーがアドレスそのもの、`localhost`、`allowed_hosts` の名前のどれでもない要求は断る（悪意のあるページがブラウザ越しに読むのを防ぐため）
-- macOS のファイアウォールを入れていると、最初に外から届いたときに許可を聞かれることがある
+- macOS のファイアウォールを入れていると、最初に外から届いたときに許可を聞かれることがある。Linux で ufw や firewalld を使っているなら、そのポートを開ける（例: `sudo ufw allow in on tailscale0 to any port 8317 proto tcp`）
 
 外から届くようにしたとき、何が守られているか:
 
@@ -357,7 +410,7 @@ hell-mon tls check                             # いまの証明書と秘密鍵�
 
 - 証明書には `localhost`、`127.0.0.1`、`::1`、設定の `listen` のアドレス、`allowed_hosts` の名前が入る。`0.0.0.0` で待ち受けるときは、開くときに使うアドレスを `--name` で足す。先に `listen` と `allowed_hosts` を書いてから作るとよい
 - 有効な期間は 825 日（`--days` で短くできる。これより長い証明書は macOS や iOS が受け付けない）
-- 自己署名なので、ブラウザは最初に「安全ではない」と警告する。`generate` が表示する SHA-256 と、ブラウザが出す証明書のフィンガープリントが同じことを確かめてから進むか、`cert.pem` を端末に信頼させる（Mac ならキーチェーンアクセスに入れて「常に信頼」）。`cert.pem` は秘密ではないので、ほかの端末に写してよい
+- 自己署名なので、ブラウザは最初に「安全ではない」と警告する。`generate` が表示する SHA-256 と、ブラウザが出す証明書のフィンガープリントが同じことを確かめてから進むか、`cert.pem` を端末に信頼させる（Mac ならキーチェーンアクセスに入れて「常に信頼」。Linux のデスクトップなら `/usr/local/share/ca-certificates/` に置いて `update-ca-certificates` など）。`cert.pem` は秘密ではないので、ほかの端末に写してよい
 - スクリプトからは `curl --cacert cert.pem https://…`、Claude Code から `/mcp` につなぐときは環境変数 `NODE_EXTRA_CA_CERTS=/path/to/cert.pem` で、自己署名の証明書を信頼させる
 
 秘密鍵の扱い:

@@ -14,7 +14,7 @@ logsource_queue_name: hellmon_forward
 logsource_queue_max_disk: 2g
 
 # ファイルにしか出ないログ (nginx など)。path と tag は必ず書く。facility の既定は local5、severity の既定は info。
-# tag が Mac でのファイル名になる (nginx-access なら nginx-access.log)
+# tag が受け口でのファイル名になる (nginx-access なら nginx-access.log)
 #   - path: /var/log/nginx/access.log
 #     tag: nginx-access
 logsource_files: []
@@ -25,3 +25,7 @@ logsource_auditd: false
 logsource_auditd_plugin: /etc/audit/plugins.d/syslog.conf
 # プラグインの元の設定の控え。外すときにここから戻す
 logsource_auditd_backup: /root/audit-plugins-syslog.conf.orig
+
+# このサーバーが名乗るホスト名 (hostname の出力)。inventory の名前と違うときだけ書く。
+# hell-mon の受け口 (hellmon_receiver) はこの名前のフォルダに保存し、install.yml はこの名前でパイプラインを作る
+# logsource_hostname: web1.example.com

@@ -1,0 +1,29 @@
+# ほかのサーバーから送られてくるログを受けて、hell-mon が読む形で保存する。
+# hell-mon の ansible/install.yml (roles/log_receiver) が置く。手で書き換えても、次の実行で元に戻る。
+# 送る側は ansible/sources.yml (roles/log_source)。
+{% if not receiver_imtcp_loaded %}
+
+# TLS は使わない (平文の TCP)。Tailscale や VPN のような閉じた経路で使う
+module(load="imtcp" MaxSessions="200")
+{% endif %}
+{% if receiver_allowed | length > 0 %}
+
+# 受け付ける送り元 (TCP で受けるもの全体に効く)
+$AllowedSender TCP, {{ receiver_allowed | join(', ') }}
+{% endif %}
+
+input(type="imtcp" address="{{ receiver_address }}" port="{{ receiver_port }}" ruleset="hellmon_receiver")
+
+# 保存先: {{ receiver_dir }}/<ホスト名>/年/月/日/<プログラム名>.log (日付はこのマシンが受け取った日)
+template(name="HellmonReceiverFile" type="string"
+         string="{{ receiver_dir }}/%hostname:::lowercase,secpath-replace%/%$year%/%$month%/%$day%/%programname:::secpath-replace%.log")
+# 1 行: 送られた時刻 (送り元の時刻)、ファシリティ.重要度、タグ、本文
+template(name="HellmonReceiverLine" type="string"
+         string="%timereported:::date-rfc3339% %syslogfacility-text%.%syslogseverity-text% %syslogtag%%msg:::sp-if-no-1st-sp%%msg:::drop-last-lf%\n")
+
+# 受け取りと書き込みを分ける (書き込みが詰まっても受け取りを止めない)。このマシン自身のログとは混ぜない
+ruleset(name="hellmon_receiver" queue.type="LinkedList" queue.size="100000") {
+  action(type="omfile" dynaFile="HellmonReceiverFile" template="HellmonReceiverLine"
+         dirCreateMode="0750" fileCreateMode="0640" dynaFileCacheSize="200"
+         asyncWriting="off" flushOnTXEnd="on")
+}

@@ -1,26 +1,36 @@
-# hell-mon が管理するマシン。
-#   hellmon … hell-mon 本体を入れるマシン (install.yml、uninstall.yml)。既定はこの Mac 自身
-#   sources … ログを送ってくるサーバー (sources.yml)。増やすときは hosts に足す
+# hell-mon が管理するマシン。既定の inventory (ansible.cfg)。このまま使うと、このマシン 1 台に hell-mon を入れる。
+# 自分の環境に合わせるときは、これを書き換えるか、inventories/<名前>/ に写して -i inventories/<名前> で選ぶ
+# (例: inventories/home は作者の環境。Mac に入れ、helium のログを受ける)。
+#
+#   hellmon … hell-mon 本体を入れるマシン (install.yml、uninstall.yml)。macOS か Linux
+#   sources … ログを送ってくるサーバー (sources.yml)。Linux で rsyslog が動くもの
+#
+# 項目の一覧と既定の値: hellmon は roles/hellmon/defaults/main.yml、sources は roles/log_source/defaults/main.yml。
+# 値は下の vars か、この inventory の隣の group_vars/<グループ>.yml、host_vars/<名前>.yml に書く。
 all:
   children:
     hellmon:
       hosts:
         localhost:
           ansible_connection: local
-        # ほかの Mac に SSH で入れるときは、上を消してこう書く。
+          # 読むログのフォルダ (<フォルダ>/YYYY/MM/DD/<プログラム名>.log)。下の受け口を使うなら要らない
+          # hellmon_log_root: /srv/logs/web1
+          # hellmon_pipeline_host: web1
+        # ほかのマシンに SSH で入れるときは、上を消してこう書く。
         # そのマシンに hell-mon のリポジトリと Rust、Node.js が要る (ビルドはそのマシンでする)。
-        # macmini:
-        #   ansible_host: mac.example.ts.net
+        # monitor:
+        #   ansible_host: monitor.example.ts.net
         #   ansible_user: me
-        #   hellmon_repo_dir: /Users/me/repos/hell-mon
+        #   hellmon_repo_dir: /home/me/repos/hell-mon
+      # vars:
+      #   # Linux のこのマシンで、sources のサーバーからのログを受ける (rsyslog、10514/tcp)
+      #   hellmon_receiver: true
     sources:
-      hosts:
-        # サーバーごとの設定 (読むファイルなど) は host_vars/<名前>.yml に書く
-        helium:
-          ansible_host: 100.64.0.10
-          ansible_port: 2022
-          ansible_user: miru
-        # 足すときの例。送り先などの共通の設定は group_vars/sources.yml
-        # neon:
+      hosts: {}
+        # ログを送ってくるサーバー。足すときは上の {} を消してこう書く
+        # web1:
         #   ansible_host: 100.x.y.z
         #   ansible_user: me
+      vars:
+        # 送り先: hell-mon のマシンの受け口 (hellmon_receiver を使うなら、そのマシンのアドレス)
+        logsource_target: ""

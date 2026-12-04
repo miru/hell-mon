@@ -1,0 +1,131 @@
+# hell-mon のマシン (Linux) の rsyslog で、ほかのサーバーから送られてくるログを受ける。
+# 送る側は sources.yml (roles/log_source)。受けたログは hell-mon がそのまま読める形で書く:
+#   <receiver_dir>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log  (日付はこのマシンが受け取った日)
+#   1 行: <送り元の時刻 RFC 3339> <facility>.<severity> <タグ><本文>
+- name: rsyslog が入っているか見る
+  ansible.builtin.command:
+    argv: [rsyslogd, -v]
+  register: rsyslogd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: rsyslog を入れる
+  become: true
+  ansible.builtin.package:
+    name: rsyslog
+    state: present
+  when: rsyslogd.rc != 0
+
+- name: rsyslog の様子を見る (権限を落とすユーザー、imtcp を読み込み済みか)
+  become: true
+  ansible.builtin.shell: |
+    files="/etc/rsyslog.conf $(ls /etc/rsyslog.d/*.conf 2>/dev/null | grep -v '/{{ receiver_conf_name }}$')"
+    user=$(sed -n 's/^[[:space:]]*\$PrivDropToUser[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' $files 2>/dev/null | tail -n 1)
+    echo "user=${user:-root}"
+    if grep -Eqs '^[[:space:]]*(module\(load="imtcp"|\$ModLoad[[:space:]]+imtcp)' $files; then echo imtcp=loaded; else echo imtcp=no; fi
+  register: probe
+  changed_when: false
+  check_mode: false
+
+- name: 様子を覚える
+  ansible.builtin.set_fact:
+    receiver_rsyslog_user: "{{ probe.stdout | regex_search('user=(\\S+)', '\\1') | first }}"
+    receiver_imtcp_loaded: "{{ 'imtcp=loaded' in probe.stdout }}"
+
+# rsyslog が書けて、グループの人が読めるフォルダ。setgid なので、中に作られるフォルダとファイルはこのグループになる
+- name: 受けたログを置くフォルダを作る
+  become: true
+  ansible.builtin.file:
+    path: "{{ receiver_dir }}"
+    state: directory
+    owner: "{{ receiver_rsyslog_user }}"
+    group: "{{ receiver_group }}"
+    mode: "2750"
+
+# 送ってくるサーバーのフォルダを先に作っておく (hell-mon の ingest が、最初のログが届く前から読めるように)
+- name: 送ってくるサーバーごとのフォルダを作る
+  become: true
+  ansible.builtin.file:
+    path: "{{ receiver_dir }}/{{ item }}"
+    state: directory
+    owner: "{{ receiver_rsyslog_user }}"
+    group: "{{ receiver_group }}"
+    mode: "2750"
+  loop: "{{ receiver_hosts }}"
+
+- name: いまの受け口の設定があるか見る
+  become: true
+  ansible.builtin.stat:
+    path: "{{ receiver_conf }}"
+  register: old_conf
+
+- name: いまの受け口の設定を覚えておく
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ receiver_conf }}"
+  register: old_conf_body
+  when: old_conf.stat.exists
+
+# 置いたら rsyslogd -N1 で全体を確かめる。誤りがあれば元に戻して止まる (rsyslog は起動し直さない)
+- name: 受け口の設定を置いて確かめる
+  become: true
+  block:
+    - name: 受け口の設定を置く
+      ansible.builtin.template:
+        src: receiver.conf.j2
+        dest: "{{ receiver_conf }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: conf
+      notify: 受け口の rsyslog を起動し直す
+
+    - name: rsyslog の設定を確かめる (rsyslogd -N1)
+      ansible.builtin.command:
+        argv: [rsyslogd, -N1]
+      changed_when: false
+      when: conf is changed
+  rescue:
+    - name: 受け口の設定を元に戻す
+      ansible.builtin.copy:
+        content: "{{ old_conf_body.content | b64decode }}"
+        dest: "{{ receiver_conf }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when: old_conf.stat.exists
+
+    - name: 置いた受け口の設定を消す
+      ansible.builtin.file:
+        path: "{{ receiver_conf }}"
+        state: absent
+      when: not old_conf.stat.exists
+
+    - name: rsyslog の設定に誤りがある
+      ansible.builtin.fail:
+        msg: "rsyslogd -N1 が通らなかったので、{{ receiver_conf }} を元に戻した。rsyslog は起動し直していない"
+
+- name: rsyslog を動かす
+  become: true
+  ansible.builtin.systemd_service:
+    name: rsyslog
+    state: started
+    enabled: true
+
+- name: ここまでの変更を効かせる
+  ansible.builtin.meta: flush_handlers
+
+- name: 受け口が待ち受けるまで待つ
+  ansible.builtin.wait_for:
+    host: "{{ '127.0.0.1' if receiver_address in ['0.0.0.0', ''] else ('::1' if receiver_address == '::' else receiver_address) }}"
+    port: "{{ receiver_port }}"
+    timeout: 15
+    msg: "rsyslog が {{ receiver_address }}:{{ receiver_port }} で待ち受けない。journalctl -u rsyslog を見ること"
+
+- name: 送り元を絞っていない
+  ansible.builtin.debug:
+    msg: >-
+      注意: receiver_allowed (hellmon_receiver_allowed) が空なので、{{ receiver_port }}/tcp に届くどこからでも受け付ける。
+      ファイアウォールか、Tailscale のような閉じた経路で守ること
+  when: receiver_allowed | length == 0

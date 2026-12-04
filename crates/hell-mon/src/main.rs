@@ -25,7 +25,7 @@ struct Cli {
 enum Command {
     /// ログを読み、解析して SQLite に保存する
     Ingest {
-        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所 (Mac は ~/Library/Application Support/hell-mon、ほかは ~/.config/hell-mon) のもの、Linux ではそれも無ければ /etc/hell-mon/config.toml
         #[arg(short, long)]
         config: Option<PathBuf>,
         /// 読み終えても終わらず、新しい行を待ち続ける
@@ -37,7 +37,7 @@ enum Command {
     },
     /// 画面、REST API、MCP (/mcp) を配る
     Serve {
-        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所 (Mac は ~/Library/Application Support/hell-mon、ほかは ~/.config/hell-mon) のもの、Linux ではそれも無ければ /etc/hell-mon/config.toml
         #[arg(short, long)]
         config: Option<PathBuf>,
         /// 待ち受けるアドレス (127.0.0.1:8317 か https://127.0.0.1:8317 の形)。何度も書ける。
@@ -47,13 +47,13 @@ enum Command {
     },
     /// AI のクライアントから起動して使う MCP サーバー (標準入出力で話す)
     Mcp {
-        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所 (Mac は ~/Library/Application Support/hell-mon、ほかは ~/.config/hell-mon) のもの、Linux ではそれも無ければ /etc/hell-mon/config.toml
         #[arg(short, long)]
         config: Option<PathBuf>,
     },
     /// API のトークンを作る、一覧する、消す
     Token {
-        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所 (Mac は ~/Library/Application Support/hell-mon、ほかは ~/.config/hell-mon) のもの、Linux ではそれも無ければ /etc/hell-mon/config.toml
         #[arg(short, long, global = true)]
         config: Option<PathBuf>,
         #[command(subcommand)]
@@ -61,7 +61,7 @@ enum Command {
     },
     /// HTTPS の証明書を作る、確かめる
     Tls {
-        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所のもの
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所 (Mac は ~/Library/Application Support/hell-mon、ほかは ~/.config/hell-mon) のもの、Linux ではそれも無ければ /etc/hell-mon/config.toml
         #[arg(short, long, global = true)]
         config: Option<PathBuf>,
         #[command(subcommand)]
