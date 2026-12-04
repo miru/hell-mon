@@ -28,12 +28,13 @@ fn write(root: &Path, program: &str, lines: &[&str]) {
 }
 
 /// ログ 8 行 (ファイアウォール 3、sshd 2、sudo 1、nginx 2) を取り込んだ状態
-pub async fn state_with(auth: Auth) -> (tempfile::TempDir, AppState) {
-    state_with_geo(auth, geo()).await
+/// ユーザーはいない (認証なしで動く)。要るなら `state.auth` で作る
+pub async fn state() -> (tempfile::TempDir, AppState) {
+    state_with_geo(geo()).await
 }
 
 /// 同じログを、渡した GeoIP で読む状態
-pub async fn state_with_geo(auth: Auth, geo: Geo) -> (tempfile::TempDir, AppState) {
+pub async fn state_with_geo(geo: Geo) -> (tempfile::TempDir, AppState) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("logs");
     write(
@@ -83,7 +84,7 @@ pub async fn state_with_geo(auth: Auth, geo: Geo) -> (tempfile::TempDir, AppStat
         queries: Queries::new(store.pool().clone()).with_geo(geo.clone()),
         parsers: Arc::new(parsers),
         allowed_hosts: Arc::new(vec!["mac.example".into()]),
-        auth: Arc::new(auth),
+        auth: Arc::new(Auth::new(store.pool().clone())),
         geo,
         reputation: Arc::new(hell_mon::reputation::Reputation::new(
             store.pool().clone(),

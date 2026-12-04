@@ -32,6 +32,10 @@ utoipa = "5"
 utoipa-swagger-ui = { version = "9.0.2", features = ["axum", "vendored"] }
 sha2 = "0.10.9"
 getrandom = "0.3.4"
+# 画面のログインのパスワード (Argon2id)
+argon2 = "0.6"
+# パスワードを打つときに画面に出さない
+rpassword = "7"
 rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "transport-io", "transport-streamable-http-server"] }
 schemars = "1"
 maxminddb = "0.33.0"

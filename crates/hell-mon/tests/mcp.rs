@@ -5,14 +5,14 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{FROM, TO};
-use hell_mon::auth::{Auth, TokenFile};
+use hell_mon::auth::Role;
 use hell_mon::web::router;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 async fn app() -> (tempfile::TempDir, axum::Router) {
-    let (dir, state) = common::state_with(Auth::disabled()).await;
+    let (dir, state) = common::state().await;
     (dir, router(state))
 }
 
@@ -442,9 +442,13 @@ async fn sources_resources_and_prompts() {
 
 #[tokio::test]
 async fn http_needs_a_token_once_one_exists_and_checks_the_host() {
-    let mut tokens = TokenFile::default();
-    let token = tokens.add("mcp").unwrap();
-    let (_dir, state) = common::state_with(Auth::new(&tokens)).await;
+    let (_dir, state) = common::state().await;
+    state
+        .auth
+        .add_user("miru", Role::Viewer, None)
+        .await
+        .unwrap();
+    let token = state.auth.add_token("miru", "mcp").await.unwrap().token;
     let app = router(state);
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
 
@@ -612,8 +616,7 @@ async fn other_tools_filter_and_group_by_country() {
 
 #[tokio::test]
 async fn without_geoip_country_questions_explain_what_is_missing() {
-    let (_dir, state) =
-        common::state_with_geo(Auth::disabled(), hell_mon::geo::Geo::disabled()).await;
+    let (_dir, state) = common::state_with_geo(hell_mon::geo::Geo::disabled()).await;
     let app = router(state);
     let geo = call(&app, "geo_summary", day()).await;
     assert_eq!(geo["available"], false);
@@ -635,7 +638,7 @@ async fn without_geoip_country_questions_explain_what_is_missing() {
 /// 結果の長さの上限は設定で変えられ、大きくすると 1 回に読めるイベントが増える
 #[tokio::test]
 async fn output_cap_follows_the_setting() {
-    let (_dir, mut state) = common::state_with(Auth::disabled()).await;
+    let (_dir, mut state) = common::state().await;
     state.mcp_max_output_chars = 10_000;
     let small = router(state.clone());
     state.mcp_max_output_chars = 1_000_000;

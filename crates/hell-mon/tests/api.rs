@@ -4,20 +4,16 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use hell_mon::auth::{Auth, TokenFile};
+use hell_mon::auth::Role;
 use hell_mon::web::router;
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const RANGE: &str = "from=1796137200&to=1796223600";
 
 async fn app() -> (tempfile::TempDir, axum::Router) {
-    app_with(Auth::disabled()).await
-}
-
-async fn app_with(auth: Auth) -> (tempfile::TempDir, axum::Router) {
-    let (dir, state) = common::state_with(auth).await;
+    let (dir, state) = common::state().await;
     (dir, router(state))
 }
 
@@ -357,10 +353,15 @@ fn request(method: &str, path: &str) -> axum::http::request::Builder {
 }
 
 #[tokio::test]
-async fn data_needs_a_token_once_one_exists() {
-    let mut tokens = TokenFile::default();
-    let token = tokens.add("script").unwrap();
-    let (_dir, app) = app_with(Auth::new(&tokens)).await;
+async fn data_needs_a_login_or_token_once_a_user_exists() {
+    let (_dir, state) = common::state().await;
+    state
+        .auth
+        .add_user("miru", Role::Admin, Some("correct horse"))
+        .await
+        .unwrap();
+    let token = state.auth.add_token("miru", "script").await.unwrap().token;
+    let app = router(state);
 
     // データを返す入口はどれも断る
     for path in [
@@ -375,6 +376,8 @@ async fn data_needs_a_token_once_one_exists() {
         "/api/v1/entities/ip/203.0.113.5",
         "/api/v1/sources",
         "/api/v1/stream",
+        "/api/v1/account",
+        "/api/v1/users",
     ] {
         let res = send(&app, request("GET", path).body(Body::empty()).unwrap()).await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{path}");
@@ -383,27 +386,46 @@ async fn data_needs_a_token_once_one_exists() {
             .unwrap()
             .starts_with("Bearer"));
     }
-    let with = |value: String| {
+    let with = |value: String, path: &'static str| {
         let app = app.clone();
         async move {
-            let req = request("GET", "/api/v1/sources")
+            let req = request("GET", path)
                 .header("authorization", value)
                 .body(Body::empty())
                 .unwrap();
             send(&app, req).await.status()
         }
     };
-    assert_eq!(with(format!("Bearer {token}")).await, StatusCode::OK);
-    assert_eq!(with(format!("bearer {token}")).await, StatusCode::OK);
+    let sources = "/api/v1/sources";
     assert_eq!(
-        with(format!("Bearer {token}x")).await,
+        with(format!("Bearer {token}"), sources).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        with(format!("bearer {token}"), sources).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        with(format!("Bearer {token}x"), sources).await,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        with(format!("Basic {token}")).await,
+        with(format!("Basic {token}"), sources).await,
         StatusCode::UNAUTHORIZED
     );
-    assert_eq!(with("Bearer ".into()).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        with("Bearer ".into(), sources).await,
+        StatusCode::UNAUTHORIZED
+    );
+    // トークンではアカウントを触れない (漏れても、パスワードやほかのトークンは変えられない)
+    assert_eq!(
+        with(format!("Bearer {token}"), "/api/v1/account/tokens").await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        with(format!("Bearer {token}"), "/api/v1/users").await,
+        StatusCode::FORBIDDEN
+    );
 
     // 文書と画面は認証なしで読める
     for path in ["/api/v1/openapi.json", "/api/v1/session"] {
@@ -413,29 +435,42 @@ async fn data_needs_a_token_once_one_exists() {
     let body = get(&app, "/api/v1/session").await;
     assert_eq!(body["auth_required"], true);
     assert_eq!(body["authenticated"], false);
+    assert_eq!(body["user"], Value::Null);
 
-    // 画面はトークンをクッキーに引き換える
-    let login = |token: String| {
+    // 画面はユーザー名とパスワードをクッキーに引き換える
+    let login = |username: &'static str, password: &'static str| {
         let app = app.clone();
         async move {
             let req = request("POST", "/api/v1/session")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    serde_json::json!({ "token": token }).to_string(),
+                    serde_json::json!({ "username": username, "password": password }).to_string(),
                 ))
                 .unwrap();
             send(&app, req).await
         }
     };
     assert_eq!(
-        login("wrong".into()).await.status(),
+        login("miru", "wrong password").await.status(),
         StatusCode::UNAUTHORIZED
     );
-    let res = login(token.clone()).await;
+    assert_eq!(
+        login("nobody", "correct horse").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    // 前の版の形 (トークン) は断る
+    let req = request("POST", "/api/v1/session")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({ "token": token }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(send(&app, req).await.status(), StatusCode::BAD_REQUEST);
+
+    let res = login("miru", "correct horse").await;
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let set_cookie = res.headers()["set-cookie"].to_str().unwrap().to_owned();
     assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
-    assert!(!set_cookie.contains(&token));
     let cookie = set_cookie.split(';').next().unwrap().to_owned();
 
     let with_cookie = |method: &'static str, path: &'static str| {
@@ -450,6 +485,7 @@ async fn data_needs_a_token_once_one_exists() {
         }
     };
     assert_eq!(with_cookie("GET", "/api/v1/summary").await, StatusCode::OK);
+    assert_eq!(with_cookie("GET", "/api/v1/account").await, StatusCode::OK);
     assert_eq!(
         with_cookie("DELETE", "/api/v1/session").await,
         StatusCode::NO_CONTENT
@@ -458,6 +494,229 @@ async fn data_needs_a_token_once_one_exists() {
         with_cookie("GET", "/api/v1/summary").await,
         StatusCode::UNAUTHORIZED
     );
+}
+
+/// ログインして、クッキーを返す
+async fn log_in(app: &axum::Router, username: &str, password: &str) -> String {
+    let req = request("POST", "/api/v1/session")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({ "username": username, "password": password }).to_string(),
+        ))
+        .unwrap();
+    let res = send(app, req).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT, "{username}");
+    let set_cookie = res.headers()["set-cookie"].to_str().unwrap();
+    set_cookie.split(';').next().unwrap().to_owned()
+}
+
+/// クッキーを付けて呼び、ステータスと本文を返す
+async fn call(
+    app: &axum::Router,
+    cookie: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let req = request(method, path).header("cookie", cookie);
+    let req = match body {
+        Some(b) => req
+            .header("content-type", "application/json")
+            .body(Body::from(b.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let res = send(app, req).await;
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn users_manage_their_tokens_and_admins_manage_users() {
+    let (_dir, state) = common::state().await;
+    state
+        .auth
+        .add_user("miru", Role::Admin, Some("correct horse"))
+        .await
+        .unwrap();
+    let app = router(state);
+    let admin = log_in(&app, "miru", "correct horse").await;
+
+    let (status, me) = call(&app, &admin, "GET", "/api/v1/session", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["user"], json!({ "name": "miru", "role": "admin" }));
+
+    // 管理者が閲覧者を作る
+    let (status, made) = call(
+        &app,
+        &admin,
+        "POST",
+        "/api/v1/users",
+        Some(json!({ "name": "guest", "role": "viewer", "password": "guest password" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["role"], "viewer");
+    let (status, _) = call(
+        &app,
+        &admin,
+        "POST",
+        "/api/v1/users",
+        Some(json!({ "name": "guest", "role": "viewer", "password": "guest password" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(
+        &app,
+        &admin,
+        "POST",
+        "/api/v1/users",
+        Some(json!({ "name": "short", "role": "viewer", "password": "1234" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 閲覧者は自分のトークンを作り、データを読める。ユーザーの管理はできない
+    let guest = log_in(&app, "guest", "guest password").await;
+    let (status, _) = call(&app, &guest, "GET", "/api/v1/users", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, token) = call(
+        &app,
+        &guest,
+        "POST",
+        "/api/v1/account/tokens",
+        Some(json!({ "name": "mcp" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let secret = token["token"].as_str().unwrap().to_owned();
+    let bearer = |secret: String| {
+        let app = app.clone();
+        async move {
+            let req = request("GET", "/api/v1/sources")
+                .header("authorization", format!("Bearer {secret}"))
+                .body(Body::empty())
+                .unwrap();
+            send(&app, req).await.status()
+        }
+    };
+    assert_eq!(bearer(secret.clone()).await, StatusCode::OK);
+    let (_, list) = call(&app, &guest, "GET", "/api/v1/account/tokens", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    // 一覧にトークンそのものは出ない
+    assert!(!list.to_string().contains(&secret));
+
+    // 管理者は人のトークンを見て消せる
+    let (_, theirs) = call(&app, &admin, "GET", "/api/v1/users/guest/tokens", None).await;
+    assert_eq!(theirs[0]["name"], "mcp");
+    // 自分のものでないトークンは、自分の入口からは消せない
+    let id = theirs[0]["id"].as_i64().unwrap();
+    let (status, _) = call(
+        &app,
+        &admin,
+        "DELETE",
+        &format!("/api/v1/account/tokens/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // 止めると、閲覧者のセッションもトークンも通らない
+    let (status, user) = call(
+        &app,
+        &admin,
+        "PATCH",
+        "/api/v1/users/guest",
+        Some(json!({ "disabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user["disabled"], true);
+    assert_eq!(bearer(secret.clone()).await, StatusCode::UNAUTHORIZED);
+    let (status, _) = call(&app, &guest, "GET", "/api/v1/account", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    call(
+        &app,
+        &admin,
+        "PATCH",
+        "/api/v1/users/guest",
+        Some(json!({ "disabled": false })),
+    )
+    .await;
+    assert_eq!(bearer(secret.clone()).await, StatusCode::OK);
+    let (status, _) = call(
+        &app,
+        &admin,
+        "DELETE",
+        &format!("/api/v1/users/guest/tokens/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(bearer(secret).await, StatusCode::UNAUTHORIZED);
+
+    // 最後の管理者は閲覧者にできず、自分は消せない
+    let (status, _) = call(
+        &app,
+        &admin,
+        "PATCH",
+        "/api/v1/users/miru",
+        Some(json!({ "role": "viewer" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(&app, &admin, "DELETE", "/api/v1/users/miru", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // パスワードを変えると、ほかの端末のセッションは終わる
+    let other = log_in(&app, "miru", "correct horse").await;
+    let (status, _) = call(
+        &app,
+        &admin,
+        "PUT",
+        "/api/v1/account/password",
+        Some(json!({ "current": "wrong", "new": "battery staple" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &app,
+        &admin,
+        "PUT",
+        "/api/v1/account/password",
+        Some(json!({ "current": "correct horse", "new": "battery staple" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(&app, &admin, "GET", "/api/v1/account", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, &other, "GET", "/api/v1/account", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // すべての端末からログアウト
+    let (status, _) = call(&app, &admin, "DELETE", "/api/v1/account/sessions", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(&app, &admin, "GET", "/api/v1/account", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 管理者がユーザーを消す
+    let admin = log_in(&app, "miru", "battery staple").await;
+    let (status, _) = call(&app, &admin, "DELETE", "/api/v1/users/guest", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, users) = call(&app, &admin, "GET", "/api/v1/users", None).await;
+    assert_eq!(users.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn account_needs_a_user_even_without_auth() {
+    let (_dir, app) = app().await;
+    let (status, body) = call(&app, "", "GET", "/api/v1/account", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.to_string().contains("hell-mon user add"));
 }
 
 #[tokio::test]
@@ -476,10 +735,14 @@ async fn openapi_describes_every_route() {
         "/api/v1/sources",
         "/api/v1/stream",
         "/api/v1/session",
+        "/api/v1/account",
+        "/api/v1/account/tokens",
+        "/api/v1/users",
+        "/api/v1/users/{name}",
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 12);
+    assert_eq!(paths.len(), 22);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"
@@ -656,8 +919,7 @@ async fn country_and_city_work_as_filter_and_group() {
 
 #[tokio::test]
 async fn country_needs_a_geoip_database() {
-    let (_dir, state) =
-        common::state_with_geo(Auth::disabled(), hell_mon::geo::Geo::disabled()).await;
+    let (_dir, state) = common::state_with_geo(hell_mon::geo::Geo::disabled()).await;
     let app = router(state);
     for query in ["group_by=country", "filter=city:Tokyo"] {
         let (status, body) = get_from(

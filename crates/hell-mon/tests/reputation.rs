@@ -13,7 +13,6 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::get;
 use axum::Json;
 use common::{FROM, TO};
-use hell_mon::auth::Auth;
 use hell_mon::reputation::{Level, Reputation, Secret, Settings};
 use hell_mon::store::SqliteStore;
 use hell_mon::web::router;
@@ -98,7 +97,7 @@ struct Setup {
 
 async fn setup(settings: Settings) -> Setup {
     let (url, hits) = fake_virustotal().await;
-    let (dir, mut state) = common::state_with(Auth::disabled()).await;
+    let (dir, mut state) = common::state().await;
     let store = SqliteStore::open(&dir.path().join("hell-mon.db"))
         .await
         .unwrap();

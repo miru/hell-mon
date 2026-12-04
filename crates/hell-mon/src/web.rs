@@ -1,8 +1,8 @@
 //! 画面と REST API (`/api/v1`)、MCP (`/mcp`) を配る HTTP サーバー。
 //!
 //! API は [`crate::query`] の薄い入口で、データを返すものはどれも GET だけ。データベースには
-//! 書かない。トークンが 1 つでも登録してあれば、データを返す入口はすべて認証を求める
-//! ([`crate::auth`])。API の文書は utoipa で作り、`/api/v1/openapi.json` と `/api/docs` で配る。
+//! 書かない。ユーザーが 1 人でもいれば、データを返す入口はすべて認証を求める
+//! ([`crate::auth`])。ユーザーとトークンを扱う入口は [`account`] にある。API の文書は utoipa で作り、`/api/v1/openapi.json` と `/api/docs` で配る。
 //! 画面のファイルは `web/dist` をバイナリに埋め込んで配る。
 
 use std::collections::HashMap;
@@ -30,7 +30,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use axum_server::tls_rustls::RustlsConfig;
 
-use crate::auth::{Auth, SESSION_COOKIE, SESSION_SECONDS};
+use crate::auth::{AccountError, Auth, Principal, Role, SESSION_COOKIE, SESSION_SECONDS};
 use crate::config::Listen;
 use crate::filter::{self, Column, Field, Filter};
 use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Place};
@@ -40,6 +40,8 @@ use crate::query::{
     IpProfile, Metric, ParseErrorRow, PipelineStatus, Queries, Summary, TimeRange,
 };
 use crate::reputation::{IpReputation, Reputation};
+
+mod account;
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../web/dist"]
@@ -51,7 +53,7 @@ pub struct AppState {
     pub parsers: Arc<ParserSet>,
     /// `Host` ヘッダーに来てよい名前 (アドレスそのものと localhost は常に通す)
     pub allowed_hosts: Arc<Vec<String>>,
-    /// トークンと画面のセッション。トークンが無ければ認証なしで動く
+    /// ユーザーとトークン、画面のセッション。ユーザーがいなければ認証なしで動く
     pub auth: Arc<Auth>,
     /// 送信元アドレスから国と都市を引く。データベースが無ければ何も引けない
     pub geo: Arc<Geo>,
@@ -70,7 +72,11 @@ pub struct AppState {
     paths(
         summary, aggregate, geo_map, geo_lookup, reputations, events, event, ip_profile,
         ip_reputation, sources, stream,
-        session, login, logout
+        session, login, logout,
+        account::me, account::change_password, account::end_my_sessions,
+        account::my_tokens, account::add_my_token, account::remove_my_token,
+        account::users, account::add_user, account::update_user, account::remove_user,
+        account::user_tokens, account::remove_user_token, account::end_user_sessions
     ),
     components(schemas(ErrorBody)),
     modifiers(&ApiDocExtras),
@@ -80,7 +86,9 @@ pub struct AppState {
         (name = "評判", description = "送信元アドレスの評判 (VirusTotal)。赤・黄・緑の 3 段"),
         (name = "イベント", description = "1 件ずつのイベント"),
         (name = "状態", description = "リーダーと取り込みの状態"),
-        (name = "認証", description = "画面のログイン。スクリプトは Authorization ヘッダーを使う")
+        (name = "認証", description = "画面のログイン。スクリプトは Authorization ヘッダーを使う"),
+        (name = "アカウント", description = "自分のパスワード、トークン、ログインしている端末。画面のログインからだけ使える"),
+        (name = "ユーザー", description = "ユーザーの管理。管理者が画面のログインからだけ使える")
     )
 )]
 pub struct ApiDoc;
@@ -92,8 +100,9 @@ impl Modify for ApiDocExtras {
         openapi.info.description = Some(format!(
             "ログを集計して可視化する hell-mon の REST API。データを返す入口はどれも読み取り専用。\n\n\
              ## 認証\n\n\
-             `hell-mon token add <名前>` で作ったトークンを `Authorization: Bearer <トークン>` で送る。\
-             トークンを 1 つも作っていなければ、認証なしで使える (このマシンの中からだけ)。\n\n\
+             トークンを `Authorization: Bearer <トークン>` で送る。トークンはユーザーごとに持ち、\
+             画面の「アカウント」か `hell-mon token add <名前> --user <ユーザー>` で作る。\
+             ユーザーを 1 人も作っていなければ、認証なしで使える (このマシンの中からだけ)。\n\n\
              ## 期間\n\n\
              `range=24h` (今までの長さ。`m` / `h` / `d`) か、`from` と `to` (UNIX 時刻の秒)。\
              既定は `range=24h`。\n\n\
@@ -110,7 +119,9 @@ impl Modify for ApiDocExtras {
             SecurityScheme::Http(
                 HttpBuilder::new()
                     .scheme(HttpAuthScheme::Bearer)
-                    .description(Some("`hell-mon token add <名前>` で作ったトークン"))
+                    .description(Some(
+                        "画面の「アカウント」か `hell-mon token add` で作ったトークン",
+                    ))
                     .build(),
             ),
         );
@@ -134,6 +145,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/session", get(session).post(login).delete(logout))
         .merge(data)
+        .merge(account::routes().layer(middleware::from_fn_with_state(state.clone(), require_auth)))
         .fallback(|| async { ApiError::not_found("そのパスは無い") });
     // MCP (Streamable HTTP)。REST API と同じトークンで認証する
     let mcp = Router::new()
@@ -281,24 +293,35 @@ fn host_name(host: &str) -> &str {
     }
 }
 
-/// データを返す入口の前に立ち、トークンか画面のセッションを確かめる
-async fn require_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    if state.auth.required() && !authenticated(&state.auth, req.headers()) {
-        let mut res = ApiError(
-            StatusCode::UNAUTHORIZED,
-            "トークンが要る。Authorization: Bearer <トークン> を付ける".into(),
-        )
-        .into_response();
-        res.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            HeaderValue::from_static("Bearer realm=\"hell-mon\""),
-        );
-        return res;
+/// データを返す入口の前に立ち、トークンか画面のセッションを確かめる。
+/// 通った相手 ([`Principal`]) は要求の extensions に入れる (ユーザーがいなければ入れない)
+async fn require_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    match state.auth.required().await {
+        Ok(false) => {}
+        Ok(true) => match authenticate(&state.auth, req.headers()).await {
+            Ok(Some(who)) => {
+                req.extensions_mut().insert(who);
+            }
+            Ok(None) => {
+                let mut res = ApiError(
+                    StatusCode::UNAUTHORIZED,
+                    "ログインするか、Authorization: Bearer <トークン> を付ける".into(),
+                )
+                .into_response();
+                res.headers_mut().insert(
+                    header::WWW_AUTHENTICATE,
+                    HeaderValue::from_static("Bearer realm=\"hell-mon\""),
+                );
+                return res;
+            }
+            Err(e) => return ApiError::from(e).into_response(),
+        },
+        Err(e) => return ApiError::from(e).into_response(),
     }
     next.run(req).await
 }
 
-fn authenticated(auth: &Auth, headers: &HeaderMap) -> bool {
+async fn authenticate(auth: &Auth, headers: &HeaderMap) -> anyhow::Result<Option<Principal>> {
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -306,10 +329,11 @@ fn authenticated(auth: &Auth, headers: &HeaderMap) -> bool {
             let (scheme, token) = h.split_once(' ')?;
             scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
         });
-    match bearer {
+    match (bearer, session_cookie(headers)) {
         // ヘッダーがあるならそれだけで決める (間違ったトークンをクッキーで救わない)
-        Some(token) => auth.check_token(token),
-        None => session_cookie(headers).is_some_and(|id| auth.check_session(id)),
+        (Some(token), _) => auth.check_token(token).await,
+        (None, Some(id)) => auth.check_session(id).await,
+        (None, None) => Ok(None),
     }
 }
 
@@ -352,6 +376,12 @@ struct ErrorDetail {
 struct ApiError(StatusCode, String);
 
 impl ApiError {
+    fn forbidden(message: impl Into<String>) -> Self {
+        ApiError(StatusCode::FORBIDDEN, message.into())
+    }
+}
+
+impl ApiError {
     fn bad_request(message: impl Into<String>) -> Self {
         ApiError(StatusCode::BAD_REQUEST, message.into())
     }
@@ -375,6 +405,14 @@ impl IntoResponse for ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
+        if let Some(e) = e.downcast_ref::<AccountError>() {
+            let status = match e {
+                AccountError::Invalid(_) => StatusCode::BAD_REQUEST,
+                AccountError::NotFound(_) => StatusCode::NOT_FOUND,
+                AccountError::Conflict(_) => StatusCode::CONFLICT,
+            };
+            return ApiError(status, e.to_string());
+        }
         match e.downcast_ref::<Invalid>() {
             Some(invalid) => ApiError::bad_request(invalid.0.clone()),
             None => {
@@ -1022,55 +1060,79 @@ async fn stream(
 
 #[derive(Serialize, ToSchema)]
 struct SessionStatus {
-    /// トークンが要るか (1 つでも登録してあれば true)
+    /// ログインが要るか (ユーザーが 1 人でもいれば true)
     auth_required: bool,
     /// この要求が認証を通っているか。`auth_required` が false なら常に true
     authenticated: bool,
+    /// ログインしているユーザー (トークンで呼んだときはその持ち主)
+    user: Option<SessionUser>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct SessionUser {
+    name: String,
+    role: Role,
 }
 
 #[derive(Deserialize, ToSchema)]
 struct LoginBody {
-    token: String,
+    username: String,
+    password: String,
 }
 
 /// 認証の状態
 ///
-/// 画面が、トークンの入力を求めるかどうかを決めるのに使う。認証なしで呼べる。
+/// 画面が、ログインを求めるかどうかを決めるのに使う。認証なしで呼べる。
 #[utoipa::path(
     get, path = "/api/v1/session", tag = "認証",
     responses((status = 200, body = SessionStatus))
 )]
-async fn session(State(state): State<AppState>, headers: HeaderMap) -> Json<SessionStatus> {
-    let auth_required = state.auth.required();
-    Json(SessionStatus {
+async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<SessionStatus> {
+    let auth_required = state.auth.required().await?;
+    let who = if auth_required {
+        authenticate(&state.auth, &headers).await?
+    } else {
+        None
+    };
+    Ok(Json(SessionStatus {
         auth_required,
-        authenticated: !auth_required || authenticated(&state.auth, &headers),
-    })
+        authenticated: !auth_required || who.is_some(),
+        user: who.map(|w| SessionUser {
+            name: w.name,
+            role: w.role,
+        }),
+    }))
 }
 
 /// 画面のログイン
 ///
-/// トークンが正しければ、セッションのクッキー (30 日) を返す。ブラウザの画面のための入口で、
-/// スクリプトは `Authorization` ヘッダーを使えばよい。
+/// ユーザー名とパスワードが正しければ、セッションのクッキーを返す。セッションは最後に使ってから
+/// 30 日で切れ、`serve` を再起動しても残る。ブラウザの画面のための入口で、スクリプトはトークンを
+/// `Authorization` ヘッダーで送ればよい。
 #[utoipa::path(
     post, path = "/api/v1/session", tag = "認証",
     request_body = LoginBody,
     responses(
         (status = 204, description = "ログインした。クッキーが付く"),
         (status = 400, body = ErrorBody, description = "本文の形が違う"),
-        (status = 401, body = ErrorBody, description = "トークンが正しくない"),
+        (status = 401, body = ErrorBody, description = "ユーザー名かパスワードが違う"),
     )
 )]
 async fn login(
     State(state): State<AppState>,
     body: Result<Json<LoginBody>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    let Json(body) =
-        body.map_err(|_| ApiError::bad_request("本文は {\"token\": \"…\"} の JSON にする"))?;
-    if !state.auth.required() {
+    let Json(body) = body.map_err(|_| {
+        ApiError::bad_request("本文は {\"username\": \"…\", \"password\": \"…\"} の JSON にする")
+    })?;
+    if !state.auth.required().await? {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    match state.auth.login(body.token.trim())? {
+    match state
+        .auth
+        .login(body.username.trim(), &body.password)
+        .await?
+    {
         Some(id) => Ok((
             StatusCode::NO_CONTENT,
             [(
@@ -1084,7 +1146,7 @@ async fn login(
             tokio::time::sleep(Duration::from_millis(300)).await;
             Err(ApiError(
                 StatusCode::UNAUTHORIZED,
-                "トークンが正しくない".into(),
+                "ユーザー名かパスワードが違う".into(),
             ))
         }
     }
@@ -1095,10 +1157,15 @@ async fn login(
     delete, path = "/api/v1/session", tag = "認証",
     responses((status = 204, description = "セッションを終えた"))
 )]
-async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     if let Some(id) = session_cookie(&headers) {
-        state.auth.logout(id);
+        state.auth.logout(id).await?;
     }
+    Ok(clear_cookie(&state))
+}
+
+/// クッキーを消して 204 を返す
+fn clear_cookie(state: &AppState) -> Response {
     (
         StatusCode::NO_CONTENT,
         [(header::SET_COOKIE, cookie("", 0, state.secure))],
