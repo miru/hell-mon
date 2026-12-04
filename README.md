@@ -157,6 +157,41 @@ ansible-playbook install.yml -e hellmon_log_root=/path/to/logs -K     # Linux（
 - Linux の `system` の unit は、`/usr` と `/etc` を書けなくし（`ProtectSystem=full`）、ホームは読むだけにして動かす。1024 より小さいポートでは待ち受けられない
 - 読むログのフォルダには何も書かない
 
+### 起動し直す
+
+設定ファイルやトークンを変えたら、それを使うプロセスを起動し直す（どの項目でどれを起動し直すかは [設定ファイルの説明書](docs/config.md#変えたあとの手順)）。`ingest` と `serve` は別のプロセスなので、両方を起動し直すときは 2 行とも打つ。
+
+macOS（LaunchAgent、既定）:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/com.github.miru.hell-mon.serve
+launchctl kickstart -k gui/$(id -u)/com.github.miru.hell-mon.ingest
+```
+
+macOS（`hellmon_service_scope=system`、LaunchDaemon）:
+
+```sh
+sudo launchctl kickstart -k system/com.github.miru.hell-mon.serve
+sudo launchctl kickstart -k system/com.github.miru.hell-mon.ingest
+```
+
+Linux（`system`、既定）:
+
+```sh
+sudo systemctl restart hell-mon-serve hell-mon-ingest
+```
+
+Linux（`hellmon_service_scope=user`）:
+
+```sh
+systemctl --user restart hell-mon-serve hell-mon-ingest
+```
+
+- `-k` は、動いているプロセスを止めてから起動するという意味。付けないと、すでに動いているときは何もしない
+- どの OS でも、`ansible` フォルダで `ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false` を実行すれば両方を起動し直す（自分の inventory を使っているなら `-i inventories/mac` などを付ける）
+- `hell-mon mcp`（標準入出力の MCP サーバー）は AI のクライアントが起動するので、Claude Code や Claude Desktop を起動し直す
+- 起動し直したあと、設定に誤りがあるとすぐ終わり、10 秒おきに起動し直し続ける。macOS は `~/Library/Logs/hell-mon/serve.log`（`ingest.log`）、Linux は `journalctl -u hell-mon-serve -e`（`user` なら `journalctl --user -u hell-mon-serve -e`）で確かめる
+
 ### 自分の環境に合わせる
 
 `ansible/inventory.yml` は既定の inventory で、このマシン 1 台に入れる。マシンやログを送るサーバーが決まったら、`ansible/inventories/<名前>/` に inventory を作って `-i` で選ぶ。
