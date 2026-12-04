@@ -95,6 +95,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
+| `docs/config.md` | 設定ファイルの説明書。項目ごとの意味、既定の値、変えたあとに起動し直すもの |
 | `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログと例示用のアドレスで撮ってあり、評判のアイコンも作りものの値（VirusTotal は呼んでいない） |
 
 読むログは `<フォルダ>/YYYY/MM/DD/<プログラム名>.log` の形で置かれたもの。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。この形のフォルダは、下の「ログを送るサーバー」の rsyslog の転送と受け口で作れる（作者の環境では helium-audit の rsyslog が Mac の `/Volumes/Data/helium-logs` に書いている）。hell-mon はこのフォルダを読むだけで、書き換えない。
@@ -148,6 +149,7 @@ ansible-playbook install.yml -e hellmon_log_root=/path/to/logs -K     # Linux（
 | 読むログが特別なグループでしか読めない | `-e '{"hellmon_extra_groups": ["adm"]}'`（Linux。動かすユーザーをそのグループに入れる。macOS では `sudo dseditgroup -o edit -a <ユーザー> -t user <グループ>` を手でする） |
 | 外す（設定とデータは残す） | `ansible-playbook uninstall.yml`（Linux の `system` なら `-K`） |
 
+- 入れたあとに `config.toml` を書き換えるときは [設定ファイルの説明書](docs/config.md) を見る（項目ごとの意味と既定の値、変えたあとに何を起動し直すか）
 - 設定できる項目と既定の値は [roles/hellmon/defaults/main.yml](ansible/roles/hellmon/defaults/main.yml) にある。いつも同じ値を使うなら、`-e` で渡す代わりに inventory に書く（次の「自分の環境に合わせる」）
 - macOS の既定は LaunchAgent なので、そのユーザーが画面にログインしている間だけ動く。SSH だけで使うユーザーや、再起動のあと誰もログインしなくても動かしたいときは `hellmon_service_scope=system` にする（プロセスは root ではなく、実行したユーザーで動く。前の名前の `hellmon_launchd_scope` も使える）。途中で切り替えるときは、先に前の形で `uninstall.yml` を実行する
 - 動いているかは、macOS なら `launchctl print gui/$(id -u)/com.github.miru.hell-mon.serve`（`system` なら `launchctl print system/com.github.miru.hell-mon.serve`）、Linux なら `systemctl status hell-mon-serve`（`user` なら `systemctl --user status hell-mon-serve`）で見られる

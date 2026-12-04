@@ -1,0 +1,374 @@
+# 設定ファイル（config.toml）の説明書
+
+インストールしたあとに設定を変えるときに読むもの。どの項目が何を決めるか、既定の値、書き方の例、変えたあとに何を起動し直すかをまとめた。項目の名前と既定の値は `crates/hell-mon/src/config.rs` から取っている。
+
+- [設定ファイルの場所](#設定ファイルの場所)
+- [変えたあとの手順](#変えたあとの手順)（確かめる、起動し直す）
+- [項目の一覧](#項目の一覧)
+- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
+- [設定ファイルの外にあるもの](#設定ファイルの外にあるもの)（トークン、環境変数）
+- [よくある変更](#よくある変更)
+
+## 設定ファイルの場所
+
+`ansible/install.yml` で入れたときは次の場所にある。
+
+| | 設定ファイル | データ（データベース、トークン、GeoIP、証明書） |
+|---|---|---|
+| macOS | `~/Library/Application Support/hell-mon/config.toml` | 設定と同じフォルダ |
+| Linux `system`（既定） | `/etc/hell-mon/config.toml` | `/var/lib/hell-mon` |
+| Linux `user` | `~/.config/hell-mon/config.toml`（`$XDG_CONFIG_HOME` があればその下） | `~/.local/share/hell-mon` |
+
+`hell-mon` のコマンドは、`--config` を付けなければ次の順に探す。
+
+1. いまのフォルダの `config.toml`
+2. 既定の場所（macOS は `~/Library/Application Support/hell-mon/config.toml`、ほかは `$XDG_CONFIG_HOME/hell-mon/config.toml`、無ければ `~/.config/hell-mon/config.toml`）
+3. Linux では、2 が無ければ `/etc/hell-mon/config.toml`
+
+常駐のプロセス（launchd、systemd）は `--config` で設定ファイルをはっきり渡しているので、いまのフォルダに関係なく上の表のファイルを読む。手でコマンドを打つときは、リポジトリのフォルダなど `config.toml` があるところで打つと、そちらを読んでしまうので気をつける。
+
+### Ansible は、すでにある設定ファイルを書き換えない
+
+`install.yml` は、設定ファイルが無いときだけ作る。もう一度実行しても（更新のときも）、手で書き換えた内容はそのまま残る。例外は次の 2 つで、どちらも「その節が無いときに、末尾に足す」だけ。
+
+- `[geoip]` が無ければ、`database = ".../geoip/dbip-city-lite.mmdb"` を足す（`hellmon_geoip=true`、既定）
+- `[server.tls]` が無ければ、`cert` と `key` を足す（`hellmon_tls=true` のときだけ）
+
+足したところは `# BEGIN ansible/install.yml が足した ...` と `# END ...` の行で囲んである。囲みの中は書き換えてよい（`[geoip]` や `[server.tls]` の見出しが残っていれば、次の実行でも手を付けない）。節を見出しごと消すと、次の実行でまた足される。GeoIP が要らないときは `-e hellmon_geoip=false` で実行する。
+
+そのため、`hellmon_log_root`、`hellmon_pipelines`、`hellmon_listen` などの Ansible の変数は、設定ファイルを新しく作るときにしか効かない。入れたあとは、この説明書を見て `config.toml` を手で直す。
+
+ファイルの権限は、macOS と Linux `user` では `600`（持ち主だけ）、Linux `system` では `640`（持ち主は root、グループは `hell-mon`）。VirusTotal の API キーを書くので、ほかの人が読めるようにしない。Linux `system` で書き換えるときは `sudo` を使う（`sudoedit /etc/hell-mon/config.toml`）。
+
+## 変えたあとの手順
+
+### 1. 書いた内容を確かめる
+
+設定ファイルを読めるかは、何も変えないコマンドで確かめられる。誤りがあれば、どの項目がおかしいかを表示して止まる。
+
+```sh
+hell-mon parsers > /dev/null && echo OK          # 設定全体を読み、[formats] と format も確かめる
+hell-mon tls check                               # [server.tls] の証明書と秘密鍵を読めるか（HTTPS のとき）
+```
+
+Linux `system` では `sudo -u hell-mon hell-mon parsers > /dev/null` のように、`hell-mon` のユーザーで打つ。
+
+知らない項目（書き間違い）があると、`unknown field` と出て起動しない。項目の名前は下の一覧と同じ綴りで書く。
+
+### 2. 起動し直す
+
+設定ファイルは、プロセスが起動するときに 1 回だけ読む。変えたら、その項目を使うプロセスを起動し直す（どのプロセスが使うかは[項目の一覧](#項目の一覧)の「効く先」）。
+
+いちばん簡単なのは playbook で両方を起動し直すこと（`ansible` フォルダで）:
+
+```sh
+ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
+# 自分の inventory を使っているなら -i を付ける（例: -i inventories/mac）
+```
+
+1 つだけ起動し直すなら、直接こうする。
+
+| | `serve` を起動し直す | `ingest` を起動し直す |
+|---|---|---|
+| macOS（LaunchAgent、既定） | `launchctl kickstart -k gui/$(id -u)/com.github.miru.hell-mon.serve` | `launchctl kickstart -k gui/$(id -u)/com.github.miru.hell-mon.ingest` |
+| macOS（`system`） | `sudo launchctl kickstart -k system/com.github.miru.hell-mon.serve` | `sudo launchctl kickstart -k system/com.github.miru.hell-mon.ingest` |
+| Linux `system` | `sudo systemctl restart hell-mon-serve` | `sudo systemctl restart hell-mon-ingest` |
+| Linux `user` | `systemctl --user restart hell-mon-serve` | `systemctl --user restart hell-mon-ingest` |
+
+`hell-mon mcp`（標準入出力の MCP サーバー）は AI のクライアントが起動するので、Claude Code や Claude Desktop を起動し直すと新しい設定で動く。
+
+起動し直したあと、設定に誤りがあるとプロセスはすぐ終わり、launchd や systemd が 10 秒おきに起動し直し続ける。そうなっていないかは、ログで確かめる。
+
+| | ログ |
+|---|---|
+| macOS | `~/Library/Logs/hell-mon/serve.log`、`ingest.log` |
+| Linux | `journalctl -u hell-mon-serve -e`（`user` なら `journalctl --user -u hell-mon-serve -e`） |
+
+### 起動し直さなくてよいもの
+
+- 証明書と秘密鍵のファイルの中身（`[server.tls]` の `cert`、`key` が指すファイル）。`serve` は 30 秒おきに見て、新しくなっていれば読み直す
+- GeoIP のデータベースのファイルの中身（`[geoip] database` が指すファイル）。`serve` と `mcp` は 60 秒おきに見て、新しくなっていれば読み直す
+
+どちらも「ファイルの中身が変わったとき」の話で、設定ファイルに書いたパスを変えたときは起動し直す。
+
+## 項目の一覧
+
+「効く先」は、その項目を読むプロセス。そのプロセスを起動し直すと変更が効く。
+
+| 項目 | 型 | 既定 | 効く先 |
+|---|---|---|---|
+| [`database`](#database) | パス | （必須） | ingest、serve、mcp |
+| [`[[pipeline]]`](#pipeline) `name` | 文字列 | （必須） | ingest |
+| `[[pipeline]]` `host` | 文字列 | 無し | ingest |
+| `[[pipeline]]` `root` | パス | （必須） | ingest |
+| `[[pipeline]]` `format` | 文字列 | 無し | ingest（serve、mcp も存在を確かめる） |
+| [`[formats]`](#formats) `dir` | パス | 無し | ingest、serve、mcp |
+| [`[server]`](#server) `listen` | 文字列か配列 | `"127.0.0.1:8317"` | serve |
+| `[server]` `allowed_hosts` | 文字列の配列 | `[]` | serve |
+| `[server]` `token_file` | パス | データベースと同じフォルダの `tokens` | serve、`hell-mon token` |
+| [`[server.tls]`](#servertls) `cert` | パス | （節を書くなら必須） | serve |
+| `[server.tls]` `key` | パス | （節を書くなら必須） | serve |
+| [`[geoip]`](#geoip) `database` | パス | 無し（地図と国は出ない） | serve、mcp |
+| `[geoip]` `home` | `{ lat, lon, label }` | 無し（宛先アドレスから引く） | serve |
+| [`[mcp]`](#mcp) `max_output_chars` | 整数 | `50000` | serve（`/mcp`）、mcp |
+| [`[virustotal]`](#virustotal) `api_key` | 文字列 | 無し（引かない） | serve、mcp |
+| `[virustotal]` `cache_days` | 整数 | `7` | serve、mcp |
+| `[virustotal]` `requests_per_minute` | 整数 | `4` | serve、mcp |
+| `[virustotal]` `requests_per_day` | 整数 | `500` | serve、mcp |
+| `[virustotal]` `auto_top` | 整数 | `50` | serve |
+
+パスはどれも、先頭の `~/` をホームのフォルダに置き換える。常駐のプロセスは別のフォルダで動くので、相対パスは使わず、`/` か `~/` で始める。
+
+TOML の書き方の注意: `[server]` などの節の見出しのあとに書いた行は、次の見出しまでその節に入る。`database` のような節に入らない項目は、ファイルの先頭（最初の見出しより前）に書く。
+
+---
+
+## `database`
+
+イベントや集計を入れる SQLite のファイル。無ければ作る。
+
+```toml
+database = "~/Library/Application Support/hell-mon/hell-mon.db"
+```
+
+- 必須。`[[pipeline]]` などの節より前に書く
+- 同じフォルダに `-wal`、`-shm` のファイルもできる。トークン（`tokens`）と自己署名の証明書（`tls/`）も、ほかに書かなければこのフォルダに置かれる
+- 別のファイルにすると、取り込みは最初からやり直しになる（どこまで読んだかの控えもデータベースの中にあるため）。前のデータベースを移すなら、`ingest` と `serve` を止めてからファイルを動かし、パスを書き換えて起動する
+
+## `[[pipeline]]`
+
+読むログのフォルダ 1 つと、その読み方。読むフォルダの数だけ書く。1 つは要る。
+
+```toml
+[[pipeline]]
+name = "helium"
+host = "helium"
+root = "/Volumes/Data/helium-logs"
+
+[[pipeline]]
+name = "fortigate"
+host = "fgt-edge"
+root = "/Volumes/Data/fortigate-logs"
+format = "fortigate"
+```
+
+| 項目 | 意味 |
+|---|---|
+| `name` | このパイプラインの名前。イベントの `source` に入り、画面や API の絞り込みに使う。空にせず、パイプラインどうしで重ねない |
+| `host` | ログを出したホストの名前。rsyslog が書いた行にはホスト名が無いので、ここで与える。行の中にホスト名の項目があるもの（FortiGate の `devname` など）は、そちらを使う |
+| `root` | `<root>/YYYY/MM/DD/<プログラム名>.log` の `<root>`。hell-mon はこのフォルダを読むだけで、何も書かない |
+| `format` | このフォルダのログの形式（パーサーの id）。書くと、ファイル名に関わらずすべての `*.log` をこの形式で読む。書かなければ、ファイル名（プログラム名）に合うパーサーが読み、合うものが無いファイルは読まない。使える id は `hell-mon parsers` で一覧できる |
+
+変えるときの注意:
+
+- `name` はあとから変えない。どこまで読んだかの控えは「パイプラインの名前 + `YYYY/MM/DD/<プログラム名>.log`」で覚えているので、名前を変えるとすべてのファイルを頭から読み直し、同じイベントが二重に入る。前の名前で入ったイベントも、前の名前のまま残る
+- `root` は変えてもよい。控えは `root` からの相対パスで覚えているので、ログを別のディスクに移して `root` を書き換えても、続きから読む
+- `host` と `format` を変えると、そのあとに読む行から新しい値で入る。すでに入ったイベントは変わらない
+- パイプラインを足すと、新しいパイプラインはそのフォルダのいちばん古いファイルから読む。ログが多いと、追いつくまでしばらくかかる
+- 存在しない `format` を書くと、`ingest` も `serve` も起動しない
+
+## `[formats]`
+
+自分で書いたログの形式の定義（`*.toml`）を置くフォルダ。書き方は [formats/README.md](../formats/README.md)。
+
+```toml
+[formats]
+dir = "~/Library/Application Support/hell-mon/formats"
+```
+
+- 書かなければ、組み込みの定義（`fortigate`、`arista-eos`）だけを使う
+- 組み込みと同じ id の定義を置くと、自分のものを使う
+- フォルダが無いか、定義に誤りがあると、`ingest`、`serve`、`mcp` は起動しない。置く前に `hell-mon formats check <定義.toml> <サンプルのログ>` で確かめる
+- 定義を足したり直したりしたら、`ingest` と `serve` を起動し直す
+
+## `[server]`
+
+画面、REST API、MCP（`/mcp`）を配る `hell-mon serve` の設定。節ごと書かなければ、`127.0.0.1:8317` で待ち受ける。
+
+```toml
+[server]
+listen = ["127.0.0.1:8317", "https://100.64.0.1:8317"]
+allowed_hosts = ["mac.example.ts.net"]
+# token_file = "~/Library/Application Support/hell-mon/tokens"
+```
+
+### `listen`
+
+待ち受けるアドレスとポート。1 つなら文字列、いくつもあるなら配列で書く。
+
+| 書き方 | 意味 |
+|---|---|
+| `"127.0.0.1:8317"` | このマシンの中からだけ届く（既定） |
+| `"100.64.0.1:8317"` | そのアドレス（Tailscale のアドレスなど）で、平文の HTTP |
+| `"http://100.64.0.1:8317"` | 上と同じ |
+| `"https://100.64.0.1:8317"` | そのアドレスで HTTPS。`[server.tls]` が要る |
+| `"0.0.0.0:8317"` / `"[::]:8317"` | このマシンのすべての IPv4 / IPv6 アドレス |
+
+- アドレスとポートの両方を書く。名前（`mac.local:8317`）は書けない。名前で開くときは `allowed_hosts` に書く
+- 127.0.0.1（と `::1`）以外のアドレスを書いたら、トークンが 1 つは要る（[トークン](#トークン)）。トークンが無いと `serve` は起動しない
+- 平文の HTTP を外に向けるのは、Tailscale のような閉じた経路だけにする。ほかの経路なら `https://` にする
+- 書いたアドレスのどれか 1 つでも待ち受けられないと、`serve` は起動しない（launchd や systemd が 10 秒おきに起動し直すので、Tailscale のアドレスがあとから付いたときは、そこで動き出す）
+- 手で動かすときは `hell-mon serve --listen 127.0.0.1:9000` のように渡すと、設定の `listen` の代わりに使う（何度も書ける）
+- Linux `system` では、1024 より小さいポート（443 など）では待ち受けられない
+
+### `allowed_hosts`
+
+アドレスでなく名前（`https://mac.example.ts.net:8317` など）で開くとき、その名前。ここに無い名前で開くと `403` と「この名前では開けない」が返る（DNS リバインディングを防ぐため）。
+
+- アドレスそのもの（`100.64.0.1`）と `localhost` は書かなくても通る
+- 大文字と小文字は区別しない。ポートは書かない
+- `hell-mon tls generate` で自己署名の証明書を作ると、ここに書いた名前も証明書に入る。名前を足したら証明書も作り直す（`hell-mon tls generate --force`）
+
+### `token_file`
+
+API と画面のトークン（のハッシュ）を置くファイル。書かなければ、`database` と同じフォルダの `tokens`。ふつうは書かない。変えるなら、前のファイルを新しい場所に動かしてから書き換える（動かさないと、トークンが無いことになる）。
+
+## `[server.tls]`
+
+HTTPS の証明書と秘密鍵（PEM）。`listen` に `https://` のアドレスがあるときに要る。
+
+```toml
+[server.tls]
+cert = "~/Library/Application Support/hell-mon/tls/cert.pem"
+key = "~/Library/Application Support/hell-mon/tls/key.pem"
+```
+
+| 項目 | 意味 |
+|---|---|
+| `cert` | 証明書。中間の証明書があれば、続けて同じファイルに入れる |
+| `key` | 秘密鍵。持ち主だけが読めるようにする（`chmod 600`）。グループやほかの人にも読めると `serve` は起動しない |
+
+- 自己署名のものは `hell-mon tls generate` で作れる（置く先はこの節の `cert` と `key`、節が無ければ `database` と同じフォルダの `tls/cert.pem` と `tls/key.pem`）。`tailscale cert` や certbot で取ったものを使うなら、そのファイルを指す
+- ファイルの中身が新しくなると、`serve` は 30 秒以内に読み直す。証明書の更新のために起動し直さなくてよい。読み直せないとき（鍵と証明書が対になっていないなど）は、前の証明書のまま動き続け、ログにエラーを出す
+- いまの証明書のフィンガープリントは `hell-mon tls check` で見られる
+- 秘密鍵をリポジトリに入れたり、ほかの人に送ったりしない
+
+## `[geoip]`
+
+送信元アドレスから国と都市を引くデータベース。地図、国別の集計、アドレスの横の国に使う。
+
+```toml
+[geoip]
+database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"
+home = { lat = 35.68, lon = 139.76, label = "helium" }
+```
+
+| 項目 | 意味 |
+|---|---|
+| `database` | MaxMind DB 形式（`.mmdb`）の City のデータベース。DB-IP City Lite（`tools/fetch-geoip.sh` が取ってくるもの）か GeoLite2 City。書かなければ地図と国は出ないが、ほかは動く |
+| `home` | 地図で線が集まる先（サーバーのある場所）。`lat` は緯度（北が正、-90〜90）、`lon` は経度（東が正、-180〜180）、`label` は地図に出す名前（省いてよい）。書かなければ、ファイアウォールのログでいちばん多い宛先アドレスの場所を使う |
+
+- `install.yml` が `database` の行を足し、月に 1 回（3 日の 4:20）ファイルを新しくする。ファイルが新しくなると、`serve` と `mcp` は 60 秒以内に読み直す
+- 国はイベントに保存しているのではなく、集計のときに引いている。データベースを新しくすると、過去のイベントの国も新しいデータで出る
+- サーバーの場所が宛先アドレスからうまく引けない（プライベートなアドレス、NAT の内側など）ときは `home` を書く
+
+## `[mcp]`
+
+MCP サーバー（`hell-mon mcp` と、`serve` の `/mcp`）の設定。
+
+```toml
+[mcp]
+max_output_chars = 50000
+```
+
+| 項目 | 意味 |
+|---|---|
+| `max_output_chars` | 1 つのツールの結果の長さの上限（文字数）。10,000〜1,000,000。大きくすると 1 回に読めるイベントが増えるが、AI の文脈を多く使う |
+
+- 既定の 50,000 は、Claude Code が既定で受け取れる長さ（25,000 トークン）に収まる値。これより大きくするなら、クライアントの上限も上げる（Claude Code は環境変数 `MAX_MCP_OUTPUT_TOKENS`）
+- `serve` の `/mcp` を使っているなら `serve` を、`hell-mon mcp` を使っているなら AI のクライアントを起動し直す
+
+## `[virustotal]`
+
+送信元アドレスの評判を VirusTotal で引き、画面のアドレスの横に赤・黄・緑で出す（MCP の答えにも入る）。`api_key` が無ければ引かず、VirusTotal のページへのリンクだけを出す。
+
+```toml
+[virustotal]
+api_key = "（VirusTotal の API キー）"
+cache_days = 7
+requests_per_minute = 4
+requests_per_day = 500
+auto_top = 50
+```
+
+| 項目 | 意味 | 範囲 |
+|---|---|---|
+| `api_key` | VirusTotal の API キー。画面にもログにも出さない | |
+| `cache_days` | 引いた結果を覚えておく日数。過ぎたら引き直す | 1〜90 |
+| `requests_per_minute` | 1 分に問い合わせる回数の上限。無料のキーは 4 | 1 以上 |
+| `requests_per_day` | 24 時間に問い合わせる回数の上限。無料のキーは 500 | 1 以上 |
+| `auto_top` | この 24 時間で件数の多い送信元を、いくつまで自動で引くか。0 なら自動では引かない（画面で見たアドレスだけを引く） | 0〜200 |
+
+- キーは環境変数 `HELL_MON_VIRUSTOTAL_API_KEY` でも渡せる。両方あれば環境変数を使う。ただし launchd の plist と systemd の unit は `install.yml` が書き直すので、常駐のプロセスに渡すなら設定ファイルに書くのが簡単（Linux なら `systemctl edit hell-mon-serve` で `Environment=` を足す方法もあり、これは書き直されない）
+- キーを書いたら、設定ファイルをほかの人が読めないようにしておく（`install.yml` が作ったファイルは最初からそうなっている）。設定ファイルをリポジトリに入れたり、人に見せたりするときはキーの行を消す
+- 有料のキーなら、`requests_per_minute` と `requests_per_day` を契約の上限に合わせて上げる。上限より大きくすると VirusTotal に断られる
+- 引いた結果は `database` に覚える（`serve` と `mcp` が書く）
+
+## 設定ファイルの外にあるもの
+
+### トークン
+
+API と、外から開いたときの画面のログインに使う。設定ファイルではなく `token_file`（既定は `database` と同じフォルダの `tokens`）に、ハッシュだけを置く。コマンドで扱う。
+
+```sh
+hell-mon token add <名前>      # 作る。トークンはこのときに 1 回だけ表示される
+hell-mon token list            # 名前の一覧
+hell-mon token remove <名前>   # 消す
+```
+
+Linux `system` では `sudo -u hell-mon hell-mon token add <名前>` のように打つ。足しても消しても、`serve` を起動し直すまでは前のトークンのまま動く（消したトークンも、起動し直すまで通る）。
+
+### 環境変数
+
+| 変数 | 意味 |
+|---|---|
+| `HELL_MON_VIRUSTOTAL_API_KEY` | `[virustotal] api_key` の代わり。設定ファイルより優先する |
+| `XDG_CONFIG_HOME` | Linux で、設定ファイルを探す場所（[設定ファイルの場所](#設定ファイルの場所)） |
+
+### Ansible が持っているもの
+
+launchd の plist（`~/Library/LaunchAgents/com.github.miru.hell-mon.*.plist`）と systemd の unit（`hell-mon-*.service`、`hell-mon-geoip.timer`）は `install.yml` が作ったもので、手で書き換えても次の実行で元に戻る。起動のしかたを変えたいときは、[ansible/roles/hellmon/defaults/main.yml](../ansible/roles/hellmon/defaults/main.yml) の変数を inventory に書いて実行し直す。
+
+## よくある変更
+
+### ほかの端末から開けるようにする
+
+```sh
+hell-mon token add phone                    # 1. トークンを作って控える
+```
+
+```toml
+[server]                                     # 2. config.toml
+listen = ["127.0.0.1:8317", "100.64.0.1:8317"]   # Tailscale のアドレスを足す
+```
+
+3. `serve` を起動し直す。名前（`mac.example.ts.net`）で開くなら `allowed_hosts` にも足す。
+
+### HTTPS にする
+
+```sh
+hell-mon tls generate --name mac.example.ts.net   # 自己署名の証明書と鍵を作る（表示される [server.tls] を設定に足す）
+```
+
+```toml
+[server]
+listen = ["127.0.0.1:8317", "https://100.64.0.1:8317"]
+
+[server.tls]
+cert = "~/Library/Application Support/hell-mon/tls/cert.pem"
+key = "~/Library/Application Support/hell-mon/tls/key.pem"
+```
+
+`hell-mon tls check` で確かめてから `serve` を起動し直す。
+
+### 読むログのフォルダを足す
+
+`[[pipeline]]` を 1 つ足し、`hell-mon parsers > /dev/null` で確かめてから `ingest` を起動し直す（`format` を使ったなら `serve` も）。
+
+### VirusTotal を使い始める
+
+`[virustotal]` に `api_key` を書き、`serve` を起動し直す（`hell-mon mcp` を使っているなら AI のクライアントも）。
+
+### MCP で 1 回に読める量を増やす
+
+`[mcp] max_output_chars` を上げ、Claude Code の `MAX_MCP_OUTPUT_TOKENS` も合わせて上げる。`serve`（`/mcp` のとき）か AI のクライアントを起動し直す。

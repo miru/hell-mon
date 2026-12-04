@@ -1,5 +1,6 @@
 # hell-mon の設定の例。config.toml にコピーして使う。
 # ansible/install.yml で入れるなら、設定ファイルは playbook が用意するので、コピーは要らない。
+# 項目ごとの詳しい説明と、変えたあとに何を起動し直すかは docs/config.md にある。
 
 # 例のパスは macOS のもの。Linux なら ~/Library/Application Support/hell-mon の代わりに
 # ~/.local/share/hell-mon (または /var/lib/hell-mon) を使う。設定ファイル自身は、--config が無ければ
