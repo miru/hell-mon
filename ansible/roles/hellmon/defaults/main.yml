@@ -1,6 +1,6 @@
 # hell-mon 本体を入れるマシン (inventory の hellmon) の設定と、その既定の値。
 # 変えるときは、ここを書き換えずに inventory の group_vars/hellmon.yml や host_vars/<名前>.yml に書くか、
-# 実行のときに -e hellmon_log_root=/path/to/logs のように渡す (例は inventories/home/)。
+# 実行のときに -e hellmon_log_root=/path/to/logs のように渡す (例は inventories/mac/)。
 # macOS と Linux のどちらでも動く。置き場所の既定は OS と hellmon_service_scope で決まる (下の「置き場所」)。
 
 # ---- 読むログ。設定ファイルを新しく作るときだけ使う (すでにある設定ファイルは書き換えない)
