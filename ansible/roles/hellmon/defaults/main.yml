@@ -81,8 +81,8 @@ hellmon_user: "{{ 'hell-mon' if hellmon_layout == 'linux_system' else ansible_fa
 #   hellmon_listen: ["127.0.0.1:8317", "100.64.0.1:8317"]
 # 先頭に https:// を付けたアドレスは HTTPS で待ち受ける (証明書が要る。下の hellmon_tls):
 #   hellmon_listen: ["127.0.0.1:8317", "https://100.64.0.1:8317"]
-# 127.0.0.1 以外を書いたら、入れたあとに hell-mon token add <名前> でトークンを作り、
-# -e hellmon_restart=true で起動し直す (トークンが無いと serve は起動しない)
+# 127.0.0.1 以外を書いたら、入れたあとに hell-mon user add <名前> でユーザーを作り、
+# -e hellmon_restart=true で起動し直す (ユーザーがいないと serve は起動しない)
 hellmon_listen: ["127.0.0.1:8317"]
 
 # true にすると、HTTPS のための自己署名の証明書と秘密鍵を作り (すでにあれば何もしない)、

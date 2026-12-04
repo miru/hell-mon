@@ -153,7 +153,7 @@ ansible-playbook install.yml -e hellmon_log_root=/path/to/logs -K     # Linux（
 - 設定できる項目と既定の値は [roles/hellmon/defaults/main.yml](ansible/roles/hellmon/defaults/main.yml) にある。いつも同じ値を使うなら、`-e` で渡す代わりに inventory に書く（次の「自分の環境に合わせる」）
 - macOS の既定は LaunchAgent なので、そのユーザーが画面にログインしている間だけ動く。SSH だけで使うユーザーや、再起動のあと誰もログインしなくても動かしたいときは `hellmon_service_scope=system` にする（プロセスは root ではなく、実行したユーザーで動く。前の名前の `hellmon_launchd_scope` も使える）。途中で切り替えるときは、先に前の形で `uninstall.yml` を実行する
 - 動いているかは、macOS なら `launchctl print gui/$(id -u)/com.github.miru.hell-mon.serve`（`system` なら `launchctl print system/com.github.miru.hell-mon.serve`）、Linux なら `systemctl status hell-mon-serve`（`user` なら `systemctl --user status hell-mon-serve`）で見られる
-- 設定ファイルを既定の場所に置くので、`hell-mon token add script` のように `--config` なしで使える（いまのフォルダに `config.toml` があれば、そちらを先に使う）。Linux の `system` では、データベースとトークンが `hell-mon` のユーザーのものなので、`sudo -u hell-mon hell-mon token add script` のように使う（`/etc/hell-mon/config.toml` は `--config` なしでも見つかる）
+- 設定ファイルを既定の場所に置くので、`hell-mon user add miru` のように `--config` なしで使える（いまのフォルダに `config.toml` があれば、そちらを先に使う）。Linux の `system` では、データベースとトークンが `hell-mon` のユーザーのものなので、`sudo -u hell-mon hell-mon user add miru` のように使う（`/etc/hell-mon/config.toml` は `--config` なしでも見つかる）
 - Linux の `system` の unit は、`/usr` と `/etc` を書けなくし（`ProtectSystem=full`）、ホームは読むだけにして動かす。1024 より小さいポートでは待ち受けられない
 - 読むログのフォルダには何も書かない
 
@@ -270,7 +270,7 @@ cargo run --release -- parsers               # リーダーと、それぞれが
 cargo run --release -- formats check <定義.toml> <サンプル.log>   # 形式の定義ファイルを試す（保存はしない）
 cargo run --release -- serve                 # 画面、API、MCP (/mcp) を http://127.0.0.1:8317 で配る
 cargo run --release -- mcp                   # MCP サーバー (標準入出力)。AI のクライアントが起動する（下の「MCP サーバー」）
-cargo run --release -- token add <名前>      # API のトークンを作る（下の「認証」）
+cargo run --release -- user add <名前>       # 画面にログインするユーザーを作る（下の「認証」）
 ```
 
 `serve` の前に画面を 1 回ビルドしておく（Node.js が要るのはビルドのときだけで、動かすときは要らない）:
@@ -399,7 +399,7 @@ allowed_hosts = ["mac.example.ts.net"]          # アドレスでなく名前で
 
 - 外向けのアドレスだけを書くと 127.0.0.1 では開けなくなる。この文書の例や手元のスクリプトをそのまま使うなら、上のように 127.0.0.1 も並べておく
 - 1 回だけ試すなら `hell-mon serve --listen 127.0.0.1:8317 --listen 100.64.0.1:8317`（設定ファイルより優先する）
-- トークンが 1 つも無いまま 127.0.0.1 以外で待ち受けようとすると、`serve` は起動しない
+- ユーザーが 1 人もいないまま 127.0.0.1 以外で待ち受けようとすると、`serve` は起動しない（先に `hell-mon user add <名前>`。下の「認証」）
 - 書いたアドレスのどれかで待ち受けられないと、`serve` は起動しない。起動のすぐあとは Tailscale のアドレスがまだ無いことがあるが、launchd や systemd が 10 秒おきに起動し直すので、アドレスが付いたところで動き出す
 - `Host` ヘッダーがアドレスそのもの、`localhost`、`allowed_hosts` の名前のどれでもない要求は断る（悪意のあるページがブラウザ越しに読むのを防ぐため）
 - macOS のファイアウォールを入れていると、最初に外から届いたときに許可を聞かれることがある。Linux で ufw や firewalld を使っているなら、そのポートを開ける（例: `sudo ufw allow in on tailscale0 to any port 8317 proto tcp`）
@@ -408,12 +408,14 @@ allowed_hosts = ["mac.example.ts.net"]          # アドレスでなく名前で
 
 | 入口 | 認証 |
 |---|---|
-| データを返す API（`/api/v1/…`）と MCP（`/mcp`） | トークンが要る |
-| 画面 | 画面そのもの（HTML と JavaScript）は誰でも取れるが、ログの中身は入っていない。データは API から取るので、トークンを入れるまで何も出ない |
+| データを返す API（`/api/v1/…`）と MCP（`/mcp`） | 画面のログインか、トークンが要る |
+| 画面 | 画面そのもの（HTML と JavaScript）は誰でも取れるが、ログの中身は入っていない。データは API から取るので、ログインするまで何も出ない |
+| アカウントとユーザーの管理（`/api/v1/account/…`、`/api/v1/users/…`） | 画面のログインだけ。トークンでは使えない |
 | API の文書（`/api/docs/`、`/api/v1/openapi.json`） | 認証なし。どんな API があるかは読めるが、データは返さない |
 
-- **平文の HTTP では、途中の経路を見られる相手にトークンもログの中身もそのまま読める**。HTTP のまま外に向けるのは、Tailscale（WireGuard で暗号化される）のような閉じた経路か、信用できる LAN の中だけにする。それ以外は HTTPS にする。127.0.0.1 以外を HTTP で待ち受けると、`serve` は起動のときに警告をログに出す
-- トークンは 256 ビットの乱数なので、総当たりで当てられる心配はない。漏れたと思ったら `hell-mon token remove` で消して作り直す
+- **平文の HTTP では、途中の経路を見られる相手にパスワードもトークンもログの中身もそのまま読める**。HTTP のまま外に向けるのは、Tailscale（WireGuard で暗号化される）のような閉じた経路か、信用できる LAN の中だけにする。それ以外は HTTPS にする。127.0.0.1 以外を HTTP で待ち受けると、`serve` は起動のときに警告をログに出す
+- トークンは 256 ビットの乱数なので、総当たりで当てられる心配はない。漏れたと思ったら画面の「アカウント」か `hell-mon token remove` で消して作り直す（動いている `serve` にもすぐ効く）
+- パスワードは推測されにくいものにする（8 文字以上でないと受け付けない）。ログインに失敗すると少し待たせるが、回数でロックはしない
 
 ### HTTPS
 
@@ -461,20 +463,52 @@ hell-mon tls check                             # いまの証明書と秘密鍵�
 
 ## 認証
 
-API のトークンは `token` コマンドで作る。名前は、何に使うトークンかを見分けるためのもの。
+画面はユーザー名とパスワードでログインする。スクリプトと MCP はトークンを使い、トークンはユーザーごとに持つ。
+
+最初の管理者はサーバーで作る（パスワードは聞かれたときに打つ。画面には出ない）:
 
 ```
-hell-mon token add script      # トークンを作って表示する。表示はこの 1 回だけ
-hell-mon token list            # 名前の一覧
-hell-mon token remove script   # 消す
+hell-mon user add miru                  # 最初のユーザーは管理者 (admin) になる
 ```
 
-- トークンが 1 つでもあれば、データを返す API はすべてトークンを求める。1 つも無ければ、これまでどおり認証なしで動く（127.0.0.1 でしか待ち受けられない）
-- スクリプトからは `Authorization: Bearer <トークン>` を付ける
-- 画面は最初にトークンの入力を求め、ブラウザにはセッションのクッキー（30 日）だけが残る。`serve` を再起動すると、もう一度入力する
-- ファイルに残るのはトークンの SHA-256 のハッシュだけ。場所はデータベースと同じフォルダの `tokens`（`[server] token_file` で変えられる）で、持ち主だけが読める
-- トークンを作ったり消したりしたら、`serve` を再起動する
-- MCP サーバーを HTTP でつなぐとき（`/mcp`）も同じトークンを使う
+あとは画面の右上のユーザー名から「アカウント」を開いて、パスワードの変更、トークンの作成と削除、すべての端末からのログアウトができる。管理者には「ユーザー」の欄が出て、ユーザーを作る、役割を変える、止める、パスワードを決め直す、消す、人のトークンを消すことができる。
+
+| 役割 | できること |
+|---|---|
+| 管理者 (admin) | データを読む。自分のトークンとパスワード。ユーザーの管理 |
+| 閲覧者 (viewer) | データを読む。自分のトークンとパスワード |
+
+コマンドでも同じことができる（画面を使わないとき、パスワードを忘れたとき）:
+
+```
+hell-mon user add guest --role viewer   # ユーザーを作る。--role を省くと、管理者がもういれば viewer
+hell-mon user list                      # 一覧 (役割、トークンの数、ログインしている端末の数)
+hell-mon user passwd miru               # パスワードを決め直す。その人はすべての端末からログアウトする
+hell-mon user role guest admin          # 役割を変える
+hell-mon user disable guest             # 止める。ログインもトークンも通らない (enable で戻す)
+hell-mon user logout guest              # すべての端末からログアウトさせる
+hell-mon user remove guest              # 消す。その人のトークンも消える
+
+hell-mon token add claude --user miru   # トークンを作って表示する。表示はこの 1 回だけ
+hell-mon token list                     # 全員のトークン (--user で絞れる)
+hell-mon token remove claude --user miru
+```
+
+- ユーザーが 1 人でもいれば、データを返す API はすべてログインかトークンを求める。1 人もいなければ、これまでどおり認証なしで動く（127.0.0.1 でしか待ち受けられない）
+- スクリプトからは `Authorization: Bearer <トークン>` を付ける。MCP を HTTP でつなぐとき（`/mcp`）も同じ
+- ユーザーが 1 人だけなら、`token` の `--user` は省ける。スクリプトからパスワードを渡すときは `--password-stdin`（標準入力の 1 行目）
+- 止めたユーザーと消したユーザーのトークンは通らない。止めていない管理者が最後の 1 人なら、閲覧者にも、止めることも、消すこともできない
+- ユーザー、パスワード（Argon2id のハッシュ）、トークン（SHA-256）、セッション（id の SHA-256）は `database` の SQLite に入る。パスワードとトークンそのものはどこにも残らず、ログにも出ない
+- 画面のセッションのクッキーは、最後に使ってから 30 日で切れる。`serve` を再起動してもログインしたまま
+- コマンドで変えたこと（ユーザー、トークン）は、動いている `serve` にもすぐに効く。再起動は要らない
+- アカウントとユーザーの管理は、画面のログインからだけできる。MCP に渡したトークンが漏れても、パスワードやほかのトークンは変えられない
+
+### 前の版のトークンから移るとき
+
+前の版はトークンを `tokens` のファイル（データベースと同じフォルダ）に置いていた。新しい版の `serve`、`user`、`token` を最初に動かしたとき、そのファイルのトークンを管理者のものとして取り込み、ファイルの名前を `tokens.imported` に変える。いままでのトークンはそのまま通る。
+
+- 管理者がまだいなければ、パスワードの無い管理者 `admin` を作って持ち主にする。画面にログインするには `hell-mon user passwd admin` でパスワードを決める（名前を変えたければ、別の管理者を作ってから `admin` を消す。トークンも消えるので作り直す）
+- 先に `hell-mon user add <名前>` で管理者を作っておけば、その人のものになる
 
 ## REST API
 
@@ -599,7 +633,7 @@ claude mcp add --scope user hell-mon -- /path/to/hell-mon mcp --config /path/to/
 - あとは「hell-mon で昨日からの状況を要約して」のように頼む。プロンプトは `/` を打つと候補に出る（`daily_report`、`investigate_ip`）
 - やめるときは `claude mcp remove hell-mon`
 
-ほかのマシンからは HTTP でつなぐ。先に hell-mon のマシンでトークンを作り（`hell-mon token add claude` のあと `serve` を再起動）、`serve` を Tailscale のアドレスで待ち受けさせておく（上の「外から開くとき」）。
+ほかのマシンからは HTTP でつなぐ。先に画面の「アカウント」か `hell-mon token add claude` でトークンを作り、`serve` を Tailscale のアドレスで待ち受けさせておく（上の「外から開くとき」）。
 
 ```
 claude mcp add --transport http hell-mon http://<アドレス>:8317/mcp \

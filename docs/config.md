@@ -105,7 +105,7 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | [`[formats]`](#formats) `dir` | パス | 無し | ingest、serve、mcp |
 | [`[server]`](#server) `listen` | 文字列か配列 | `"127.0.0.1:8317"` | serve |
 | `[server]` `allowed_hosts` | 文字列の配列 | `[]` | serve |
-| `[server]` `token_file` | パス | データベースと同じフォルダの `tokens` | serve、`hell-mon token` |
+| `[server]` `token_file` | パス | データベースと同じフォルダの `tokens` | 前の版のトークンを取り込むときだけ |
 | [`[server.tls]`](#servertls) `cert` | パス | （節を書くなら必須） | serve |
 | `[server.tls]` `key` | パス | （節を書くなら必須） | serve |
 | [`[geoip]`](#geoip) `database` | パス | 無し（地図と国は出ない） | serve、mcp |
@@ -132,7 +132,7 @@ database = "~/Library/Application Support/hell-mon/hell-mon.db"
 ```
 
 - 必須。`[[pipeline]]` などの節より前に書く
-- 同じフォルダに `-wal`、`-shm` のファイルもできる。トークン（`tokens`）と自己署名の証明書（`tls/`）も、ほかに書かなければこのフォルダに置かれる
+- 同じフォルダに `-wal`、`-shm` のファイルもできる。自己署名の証明書（`tls/`）も、ほかに書かなければこのフォルダに置かれる。ユーザーとトークンはデータベースの中にある
 - 別のファイルにすると、取り込みは最初からやり直しになる（どこまで読んだかの控えもデータベースの中にあるため）。前のデータベースを移すなら、`ingest` と `serve` を止めてからファイルを動かし、パスを書き換えて起動する
 
 ## `[[pipeline]]`
@@ -221,7 +221,7 @@ allowed_hosts = ["mac.example.ts.net"]
 
 ### `token_file`
 
-API と画面のトークン（のハッシュ）を置くファイル。書かなければ、`database` と同じフォルダの `tokens`。ふつうは書かない。変えるなら、前のファイルを新しい場所に動かしてから書き換える（動かさないと、トークンが無いことになる）。
+前の版がトークン（のハッシュ）を置いていたファイル。書かなければ、`database` と同じフォルダの `tokens`。いまのトークンはデータベースに入っていて、このファイルは、あれば最初に一度だけ取り込んで `tokens.imported` に名前を変える（README の「前の版のトークンから移るとき」）。ふつうは書かない。
 
 ## `[server.tls]`
 
@@ -306,17 +306,20 @@ auto_top = 50
 
 ## 設定ファイルの外にあるもの
 
-### トークン
+### ユーザーとトークン
 
-API と、外から開いたときの画面のログインに使う。設定ファイルではなく `token_file`（既定は `database` と同じフォルダの `tokens`）に、ハッシュだけを置く。コマンドで扱う。
+画面のログイン（ユーザー名とパスワード）と、API と MCP のトークンに使う。設定ファイルではなく `database` の SQLite に入っていて（パスワードとトークンはハッシュだけ）、画面の「アカウント」かコマンドで扱う。くわしくは README の「認証」。
 
 ```sh
-hell-mon token add <名前>      # 作る。トークンはこのときに 1 回だけ表示される
-hell-mon token list            # 名前の一覧
-hell-mon token remove <名前>   # 消す
+hell-mon user add <名前>                 # ユーザーを作る。最初のユーザーは管理者になる
+hell-mon user list                       # 一覧
+hell-mon user passwd <名前>              # パスワードを決め直す
+hell-mon token add <名前> --user <ユーザー>   # トークンを作る。このときに 1 回だけ表示される
+hell-mon token list                      # 一覧
+hell-mon token remove <名前> --user <ユーザー>
 ```
 
-Linux `system` では `sudo -u hell-mon hell-mon token add <名前>` のように打つ。足しても消しても、`serve` を起動し直すまでは前のトークンのまま動く（消したトークンも、起動し直すまで通る）。
+Linux `system` では `sudo -u hell-mon hell-mon user add <名前>` のように打つ。コマンドで変えたことは、動いている `serve` にもすぐに効く（起動し直さなくてよい）。
 
 ### 環境変数
 
@@ -334,7 +337,7 @@ launchd の plist（`~/Library/LaunchAgents/com.github.miru.hell-mon.*.plist`）
 ### ほかの端末から開けるようにする
 
 ```sh
-hell-mon token add phone                    # 1. トークンを作って控える
+hell-mon user add miru                      # 1. ログインするユーザーを作る (まだいなければ)
 ```
 
 ```toml

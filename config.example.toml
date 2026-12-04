@@ -37,10 +37,10 @@ root = "/Volumes/Data/helium-logs"
 #                             # 先頭に https:// を付けたアドレスは HTTPS で待ち受ける (下の [server.tls] が要る)。
 #                             # 付けないか http:// なら平文の HTTP。
 #                             # "0.0.0.0:8317" はこのマシンのすべての IPv4 アドレス、"[::]:8317" は IPv6。
-#                             # 127.0.0.1 以外で待ち受けるには、先に hell-mon token add でトークンを作る。
+#                             # 127.0.0.1 以外で待ち受けるには、先に hell-mon user add でユーザーを作る。
 #                             # 平文の HTTP を外に向けるのは、Tailscale などの閉じた経路だけにする
 # allowed_hosts = []          # アドレスでなく名前で開くとき、その名前を書く
-# token_file = "~/Library/Application Support/hell-mon/tokens"   # 既定はデータベースと同じフォルダの tokens
+# token_file = "~/Library/Application Support/hell-mon/tokens"   # 前の版のトークンのファイル (あれば取り込む)。既定はデータベースと同じフォルダの tokens
 
 # HTTPS の証明書と秘密鍵 (PEM)。listen に https:// のアドレスがあるときに要る。
 # 自己署名のものは hell-mon tls generate で作れる。ファイルが新しくなると、起動し直さなくても読み直す
