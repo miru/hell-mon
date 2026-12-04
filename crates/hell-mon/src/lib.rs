@@ -64,7 +64,9 @@ fn with_definitions(user: Vec<hell_mon_formats::DefinedParser>) -> ParserSet {
         .with(hell_mon_reader_firewall::FirewallParser)
         .with(hell_mon_reader_auth::SshdParser)
         .with(hell_mon_reader_auth::SudoParser)
-        .with(hell_mon_reader_nginx::NginxAccessParser);
+        .with(hell_mon_reader_nginx::NginxAccessParser)
+        .with(hell_mon_reader_webscan::WebscanParser)
+        .with(hell_mon_reader_webscan::WebscanBanParser);
     // 自分で書いた定義を先に。同じ id の組み込みの定義は入れない
     for p in user.into_iter().chain(hell_mon_formats::builtin()) {
         if !set.has(p.id()) {

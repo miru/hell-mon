@@ -12,6 +12,7 @@ hell-mon-formats.workspace = true
 hell-mon-reader-firewall.workspace = true
 hell-mon-reader-auth.workspace = true
 hell-mon-reader-nginx.workspace = true
+hell-mon-reader-webscan.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true

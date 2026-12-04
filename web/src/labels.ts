@@ -2,24 +2,35 @@
 
 import type { Key } from "./api";
 
-export const KINDS = ["firewall", "sshd", "sudo", "nginx_access"];
+export const KINDS = ["firewall", "sshd", "sudo", "nginx_access", "webscan", "webscan_ban"];
 
 const KIND_LABEL: Record<string, string> = {
   firewall: "ファイアウォール",
   sshd: "SSH",
   sudo: "sudo",
   nginx_access: "nginx",
+  webscan: "Web 探査の印",
+  webscan_ban: "Web 探査の遮断",
 };
 
 const ACTION_LABEL: Record<string, string> = {
   drop: "遮断",
-  ban: "ポートスキャン登録",
+  ban: "遮断の登録",
   login_ok: "ログイン成功",
   login_fail: "ログイン失敗",
   invalid_user: "存在しないユーザー",
   sudo: "コマンド実行",
   sudo_denied: "実行の拒否",
   request: "リクエスト",
+  probe: "探査",
+  bad: "壊れた要求",
+  waf: "WAF が止めた",
+  attack: "攻撃",
+  ban_net: "/24 ごと登録",
+  restore: "登録の復元",
+  skip: "登録しない",
+  start: "起動",
+  error: "エラー",
 };
 
 const FIELD_LABEL: Record<string, string> = {
@@ -57,6 +68,12 @@ const FIELD_LABEL: Record<string, string> = {
   "attr.referer": "リファラー",
   "attr.user_agent": "User-Agent",
   "attr.remote_user": "認証ユーザー",
+  "attr.class": "印",
+  "attr.hits": "回数",
+  "attr.prefix": "範囲",
+  "attr.sources": "送信元の数",
+  "attr.remaining": "残りの秒数",
+  "attr.message": "本文",
 };
 
 // 地図の凡例に出す、攻撃としての呼び名
@@ -64,6 +81,7 @@ const ATTACK_LABEL: Record<string, string> = {
   firewall: "ファイアウォールが止めた通信",
   sshd: "SSH のログインの試み",
   nginx_access: "Web の探り (断った要求)",
+  webscan_ban: "Web 探査で遮断した送信元",
 };
 
 export const attackLabel = (kind: string) => ATTACK_LABEL[kind] ?? (KIND_LABEL[kind] ?? kind);
@@ -82,7 +100,7 @@ export function valueLabel(field: string, value: Key): string {
 /** 絞り込みの値として URL に入れる文字列 */
 export const filterValue = (value: Key) => String(value);
 
-// 種類ごとの色の枠。1 から 4 は今あるリーダー、5 以降は足したリーダーに順に割り当てる
+// 種類ごとの色の枠。KINDS の順に 1 から割り当て、それ以外の種類は残りの枠から選ぶ
 const SLOT_COUNT = 8;
 
 export function kindSlot(kind: string): number {
@@ -90,7 +108,7 @@ export function kindSlot(kind: string): number {
   if (known >= 0) return known + 1;
   let hash = 0;
   for (const ch of kind) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  return 5 + (hash % (SLOT_COUNT - 4));
+  return KINDS.length + 1 + (hash % (SLOT_COUNT - KINDS.length));
 }
 
 export const kindVar = (kind: string) => `var(--series-${kindSlot(kind)})`;

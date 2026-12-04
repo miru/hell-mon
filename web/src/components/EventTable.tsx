@@ -20,6 +20,14 @@ function gist(e: LogEvent): string {
       return `${a.user ?? ""}: ${a.command ?? a.reason ?? ""}`;
     case "firewall":
       return [a.rule, e.proto, a.tcp_flags].filter(Boolean).join(" ");
+    case "webscan":
+      return `${a.class ?? ""} ${a.method ?? ""} ${a.path ?? ""} ${a.status ?? ""}`.trim();
+    case "webscan_ban":
+      return a.message !== undefined
+        ? String(a.message)
+        : [a.prefix !== undefined ? `/${a.prefix}` : "", a.class, a.hits !== undefined ? `${a.hits} 回` : "", a.reason]
+            .filter(Boolean)
+            .join(" ");
     default:
       return "";
   }

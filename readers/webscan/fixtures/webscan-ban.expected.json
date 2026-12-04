@@ -1,0 +1,143 @@
+[
+  {
+    "events": [
+      {
+        "action": "start",
+        "attrs": {
+          "message": "allow=3 probe>=3 bad>=10 waf>=3 attack>=1 window=600s net>=2"
+        },
+        "kind": "webscan_ban",
+        "severity": "info",
+        "ts": "2026-12-03T15:46:48.133813Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "restore",
+        "attrs": {
+          "remaining": 77937
+        },
+        "kind": "webscan_ban",
+        "severity": "info",
+        "src_ip": "192.0.2.159",
+        "ts": "2026-12-03T15:46:48.208604Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "skip",
+        "attrs": {
+          "reason": "tailnet"
+        },
+        "kind": "webscan_ban",
+        "severity": "info",
+        "src_ip": "100.64.0.22",
+        "ts": "2026-12-03T15:58:30.982738Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban",
+        "attrs": {
+          "class": "probe",
+          "hits": 3
+        },
+        "kind": "webscan_ban",
+        "severity": "notice",
+        "src_ip": "198.51.100.243",
+        "ts": "2026-12-03T20:44:41.008071Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban",
+        "attrs": {
+          "class": "bad",
+          "hits": 10
+        },
+        "kind": "webscan_ban",
+        "severity": "notice",
+        "src_ip": "198.51.100.188",
+        "ts": "2026-12-04T16:51:05.545253Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban_net",
+        "attrs": {
+          "prefix": 24,
+          "sources": 2
+        },
+        "kind": "webscan_ban",
+        "severity": "notice",
+        "src_ip": "198.51.100.0",
+        "ts": "2026-12-04T16:52:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban",
+        "attrs": {
+          "class": "attack",
+          "hits": 1,
+          "prefix": 64
+        },
+        "kind": "webscan_ban",
+        "severity": "notice",
+        "src_ip": "2001:db8:1:2::",
+        "ts": "2026-12-04T16:53:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "error",
+        "attrs": {
+          "message": "nft add ban4 192.0.2.1: Error: Could not process rule"
+        },
+        "kind": "webscan_ban",
+        "severity": "warn",
+        "ts": "2026-12-04T16:54:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "error",
+        "attrs": {
+          "message": "journalctl exited (1)"
+        },
+        "kind": "webscan_ban",
+        "severity": "warn",
+        "ts": "2026-12-03T11:10:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "start",
+        "attrs": {
+          "message": "allow=3 probe>=3 bad>=10 window=600s net>=2"
+        },
+        "kind": "webscan_ban",
+        "severity": "info",
+        "ts": "2026-12-03T11:10:01Z"
+      }
+    ]
+  }
+]

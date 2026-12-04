@@ -956,6 +956,7 @@ dependencies = [
  "hell-mon-reader-auth",
  "hell-mon-reader-firewall",
  "hell-mon-reader-nginx",
+ "hell-mon-reader-webscan",
  "http-body-util",
  "maxminddb",
  "mime_guess",
@@ -1034,6 +1035,15 @@ dependencies = [
  "regex",
  "serde_json",
  "time",
+]
+
+[[package]]
+name = "hell-mon-reader-webscan"
+version = "0.1.0"
+dependencies = [
+ "hell-mon-core",
+ "regex",
+ "serde_json",
 ]
 
 [[package]]
