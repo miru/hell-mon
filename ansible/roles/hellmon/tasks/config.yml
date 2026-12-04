@@ -1,0 +1,173 @@
+# 設定ファイルを用意する。すでにあれば書き換えない (足すのは [geoip] と [server.tls] だけ)
+- name: 設定ファイルがあるか見る
+  become: "{{ hellmon_root }}"
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ hellmon_config }}"
+    - "{{ hellmon_repo_dir }}/config.toml"
+  register: configs
+
+- name: 読むログが決まっていない
+  ansible.builtin.fail:
+    msg: >-
+      設定ファイルを新しく作るのに、読むログのフォルダが決まっていない。
+      hellmon_log_root (<フォルダ>/YYYY/MM/DD/<プログラム名>.log のフォルダ) を inventory か -e で渡すか、
+      hellmon_receiver=true にしてこのマシンでログを受けること
+      {{ '(受け口を使うなら、inventory の sources にログを送るサーバーを書く)' if hellmon_receiver | bool else '' }}
+  when:
+    - not configs.results[0].stat.exists
+    - not configs.results[1].stat.exists
+    - hellmon_pipelines | length == 0
+
+- name: いま使っている設定ファイル (リポジトリの config.toml) を写す
+  become: "{{ hellmon_root }}"
+  ansible.builtin.copy:
+    src: "{{ hellmon_repo_dir }}/config.toml"
+    dest: "{{ hellmon_config }}"
+    remote_src: true
+    force: false
+    mode: "{{ '0640' if hellmon_root else '0600' }}"
+    owner: "{{ 'root' if hellmon_root else omit }}"
+    group: "{{ hellmon_user if hellmon_root else omit }}"
+  when: not configs.results[0].stat.exists and configs.results[1].stat.exists
+
+- name: 設定ファイルを作る
+  become: "{{ hellmon_root }}"
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: "{{ hellmon_config }}"
+    force: false
+    mode: "{{ '0640' if hellmon_root else '0600' }}"
+    owner: "{{ 'root' if hellmon_root else omit }}"
+    group: "{{ hellmon_user if hellmon_root else omit }}"
+  when: not configs.results[0].stat.exists and not configs.results[1].stat.exists
+
+- name: 設定ファイルを読む
+  become: "{{ hellmon_root }}"
+  ansible.builtin.slurp:
+    src: "{{ hellmon_config }}"
+  register: config_file
+
+- name: 設定ファイルの中身を見る
+  ansible.builtin.set_fact:
+    hellmon_config_text: "{{ config_file.content | b64decode }}"
+
+- name: 待ち受けのアドレスと、案内に使うコマンドを決める
+  vars:
+    _listen_re: '(?m)^\s*listen\s*=\s*\[?\s*["''](?:https?://)?([^"''/]+)/?["'']'
+    _https_re: '(?m)^\s*listen\s*=\s*\[?\s*["'']https://'
+  ansible.builtin.set_fact:
+    # 設定ファイルの listen の最初のアドレス (配列でも 1 つの文字列でも)。待ち受けの確認に使う。
+    # 0.0.0.0 と [::] はすべてのアドレスという意味なので、このマシン自身のアドレスで確かめる
+    hellmon_first_listen: >-
+      {{ hellmon_config_text | regex_search(_listen_re, '\1') | default(['127.0.0.1:8317'], true) | first }}
+    hellmon_first_scheme: >-
+      {{ 'https' if hellmon_config_text is search(_https_re) else 'http' }}
+    # hell-mon のコマンドを手で使うときの形。system では hell-mon のユーザーで動かす
+    hellmon_cli: >-
+      {{ ('sudo -u ' ~ hellmon_user ~ ' ' ~ hellmon_bin) if hellmon_root else 'hell-mon' }}
+    hellmon_log_hint: >-
+      {{ hellmon_log_dir ~ '/serve.log' if ansible_facts.system == 'Darwin'
+         else ('journalctl ' ~ ('' if hellmon_root else '--user ') ~ '-u ' ~ hellmon_unit_prefix ~ '-serve') }}
+
+- name: 待ち受けを確かめる先を決める
+  ansible.builtin.set_fact:
+    hellmon_check_host: >-
+      {{ hellmon_first_listen | regex_replace(':[0-9]+$', '') | regex_replace('^\[(.*)\]$', '\1') | regex_replace('^0\.0\.0\.0$', '127.0.0.1') | regex_replace('^::$', '::1') }}
+    hellmon_check_port: "{{ hellmon_first_listen | regex_search('[0-9]+$') }}"
+
+- name: 相対パスがあれば知らせる
+  ansible.builtin.debug:
+    msg: >-
+      注意: {{ hellmon_config }} に相対パスがある。常駐のプロセスは別のフォルダで動くので、絶対パスに直すこと:
+      {{ hellmon_config_text | regex_findall('(?m)^\s*(?:database|root|token_file)\s*=\s*"[^/~"][^"]*"') | join(' / ') }}
+  when: hellmon_config_text is search('(?m)^\s*(?:database|root|token_file)\s*=\s*"[^/~"]')
+
+# ---- GeoIP
+
+- name: GeoIP を取ってくるスクリプトを置く
+  become: "{{ hellmon_root }}"
+  ansible.builtin.copy:
+    src: "{{ hellmon_repo_dir }}/tools/fetch-geoip.sh"
+    dest: "{{ hellmon_fetch_geoip }}"
+    remote_src: true
+    mode: "0755"
+    owner: "{{ 'root' if hellmon_root else omit }}"
+    group: "{{ 'root' if hellmon_root else omit }}"
+  when: hellmon_geoip | bool
+
+- name: 設定ファイルに [geoip] が無ければ足す
+  become: "{{ hellmon_root }}"
+  ansible.builtin.blockinfile:
+    path: "{{ hellmon_config }}"
+    marker: "# {mark} ansible/install.yml が足した GeoIP の設定"
+    prepend_newline: true
+    block: |
+      [geoip]
+      database = {{ hellmon_geoip_db | to_json }}
+  when:
+    - hellmon_geoip | bool
+    - hellmon_config_text is not search('(?m)^\s*\[geoip\]')
+
+- name: GeoIP のデータベースを取ってくる (100 MB あまり。すでにあれば何もしない)
+  become: "{{ hellmon_root }}"
+  become_user: "{{ hellmon_user if hellmon_root else omit }}"
+  ansible.builtin.command:
+    argv: [/bin/sh, "{{ hellmon_fetch_geoip }}", "{{ hellmon_geoip_db }}"]
+    creates: "{{ hellmon_geoip_db }}"
+  register: geoip_fetch
+  changed_when: geoip_fetch is changed and geoip_fetch.rc == 0
+  failed_when: false
+  when: hellmon_geoip | bool
+
+- name: GeoIP を取れなかった
+  ansible.builtin.debug:
+    msg: >-
+      注意: GeoIP のデータベースを取れなかった。地図は出ないが、ほかは動く。
+      もう一度この playbook を実行すれば取り直す。
+  when: hellmon_geoip | bool and geoip_fetch.rc | default(0) != 0
+
+# ---- HTTPS の証明書 (自己署名)。秘密鍵の中身は表示しない
+
+- name: 設定ファイルに [server.tls] が無ければ足す
+  become: "{{ hellmon_root }}"
+  ansible.builtin.blockinfile:
+    path: "{{ hellmon_config }}"
+    marker: "# {mark} ansible/install.yml が足した HTTPS の設定"
+    prepend_newline: true
+    block: |
+      [server.tls]
+      cert = {{ (hellmon_data_dir ~ '/tls/cert.pem') | to_json }}
+      key = {{ (hellmon_data_dir ~ '/tls/key.pem') | to_json }}
+  when:
+    - hellmon_tls | bool
+    - hellmon_config_text is not search('(?m)^\s*\[server\.tls\]')
+
+- name: 自己署名の証明書と秘密鍵を作る (すでにあれば何もしない)
+  become: "{{ hellmon_root }}"
+  become_user: "{{ hellmon_user if hellmon_root else omit }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ [hellmon_bin, 'tls', 'generate', '--config', hellmon_config]
+         + (hellmon_tls_names | map('regex_replace', '^', '--name=') | list) }}
+    creates: "{{ hellmon_data_dir }}/tls/key.pem"
+  register: tls_generate
+  # 使う人が自分で [server.tls] を書いた設定には手を出さない
+  when:
+    - hellmon_tls | bool
+    - >-
+      hellmon_config_text is not search('(?m)^\s*\[server\.tls\]')
+      or hellmon_config_text is search('ansible/install.yml が足した HTTPS の設定')
+
+- name: 証明書のフィンガープリント
+  ansible.builtin.debug:
+    msg: "{{ tls_generate.stdout_lines }}"
+  when: tls_generate is changed
+
+- name: 設定ファイルを hell-mon が読めるか確かめる
+  become: "{{ hellmon_root }}"
+  become_user: "{{ hellmon_user if hellmon_root else omit }}"
+  ansible.builtin.command:
+    argv: ["{{ hellmon_bin }}", token, list, --config, "{{ hellmon_config }}"]
+  changed_when: false

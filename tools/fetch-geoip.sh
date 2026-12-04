@@ -3,7 +3,8 @@
 #
 #     tools/fetch-geoip.sh [置き場所]
 #
-# 置き場所を書かなければ ~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb。
+# 置き場所を書かなければ、Mac では ~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb、
+# ほかでは ${XDG_DATA_HOME:-~/.local/share}/hell-mon/geoip/dbip-city-lite.mmdb。
 # 同じ場所を config.toml の [geoip] database に書く。データは月に 1 回新しくなるので、
 # ときどき (月の初めに) もう一度実行する。動いている hell-mon serve は、ファイルが
 # 入れ替わると 1 分ほどで読み直す。
@@ -12,7 +13,12 @@
 # 出どころ (IP Geolocation by DB-IP、https://db-ip.com) を書く決まりで、地図の下に出している。
 set -eu
 
-dest="${1:-$HOME/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb}"
+if [ "$(uname -s)" = Darwin ]; then
+    base="$HOME/Library/Application Support/hell-mon"
+else
+    base="${XDG_DATA_HOME:-$HOME/.local/share}/hell-mon"
+fi
+dest="${1:-$base/geoip/dbip-city-lite.mmdb}"
 dir=$(dirname "$dest")
 mkdir -p "$dir"
 tmp=$(mktemp "$dir/.fetch-geoip.XXXXXX")

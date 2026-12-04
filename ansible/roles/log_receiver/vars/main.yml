@@ -1,0 +1,1 @@
+receiver_conf: "/etc/rsyslog.d/{{ receiver_conf_name }}"

@@ -1,0 +1,12 @@
+# ansible/install.yml が作った。手で書き換えても、次の実行で元に戻る
+[Unit]
+Description=hell-mon {{ unit.name }} (月に 1 回)
+
+[Timer]
+# 毎月 3 日の 4:20。止まっていて逃したときは、次に起動したときに実行する
+OnCalendar=*-*-03 04:20
+Persistent=true
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target

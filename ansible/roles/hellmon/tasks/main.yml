@@ -1,0 +1,149 @@
+# hell-mon を入れる。install.yml から呼ばれる。macOS と Linux で違うところは、
+# build.yml (道具の確かめ方)、service-launchd.yml と service-systemd.yml (常駐) に分けてある。
+- name: 入れ方の設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.system in ['Darwin', 'Linux']
+      - hellmon_service_scope in ['user', 'system']
+      - hellmon_layout in _hellmon_layouts
+      - hellmon_listen is sequence and hellmon_listen is not string and hellmon_listen | length > 0
+      - not (hellmon_receiver | bool) or ansible_facts.system == 'Linux'
+    fail_msg: >-
+      この playbook は macOS と Linux 用。hellmon_service_scope は user か system。
+      hellmon_listen は ["127.0.0.1:8317"] のような配列。
+      hellmon_receiver (ログの受け口) は Linux だけ (macOS では helium-audit の mac/logs を使う)
+    quiet: true
+
+- name: 置き場所を決める
+  ansible.builtin.set_fact:
+    hellmon_root: "{{ hellmon_layout == 'linux_system' }}"
+    hellmon_bin: "{{ hellmon_bin_dir }}/hell-mon"
+    hellmon_config: "{{ hellmon_config_dir }}/config.toml"
+    hellmon_geoip_db: "{{ hellmon_data_dir }}/geoip/dbip-city-lite.mmdb"
+    hellmon_fetch_geoip: "{{ hellmon_data_dir }}/fetch-geoip.sh"
+    # rustup と Homebrew が入れる場所。SSH 越しだと PATH に入っていないことがある
+    hellmon_tool_env:
+      PATH: "{{ ansible_facts.user_dir }}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:{{ ansible_facts.env.PATH }}"
+
+# inventory の sources のサーバーごとに、受け口のフォルダとパイプラインを決める。
+# 受け口のフォルダの名前は、サーバーが名乗るホスト名 (logsource_hostname、既定は inventory の名前)
+- name: ログを送ってくるサーバーを数える
+  ansible.builtin.set_fact:
+    hellmon_receiver_pipelines: >-
+      {{ hellmon_receiver_pipelines | default([]) + [{
+           'name': item,
+           'host': hostvars[item].logsource_hostname | default(item),
+           'root': hellmon_receiver_dir ~ '/' ~ (hostvars[item].logsource_hostname | default(item) | lower)}] }}
+    hellmon_receiver_senders: >-
+      {{ hellmon_receiver_senders | default([]) + [hostvars[item].ansible_host | default(item)] }}
+  loop: "{{ groups.get('sources', []) }}"
+  when: hellmon_receiver | bool
+
+- name: ビルドする
+  ansible.builtin.include_tasks: build.yml
+  when: hellmon_build | bool
+
+- name: Linux のユーザーとグループを用意する
+  ansible.builtin.include_tasks: users-linux.yml
+  when: ansible_facts.system == 'Linux'
+
+- name: ログの受け口を用意する
+  ansible.builtin.include_role:
+    name: log_receiver
+  vars:
+    receiver_dir: "{{ hellmon_receiver_dir }}"
+    receiver_address: "{{ hellmon_receiver_address }}"
+    receiver_port: "{{ hellmon_receiver_port }}"
+    receiver_allowed: "{{ hellmon_receiver_allowed if hellmon_receiver_allowed is not none else hellmon_receiver_senders | default([]) }}"
+    receiver_group: "{{ hellmon_log_group }}"
+    receiver_hosts: "{{ hellmon_receiver_pipelines | default([]) | map(attribute='root') | map('basename') | list }}"
+  when: hellmon_receiver | bool
+
+# ---- 配置
+
+- name: フォルダを作る
+  become: "{{ hellmon_root }}"
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default(omit) }}"
+    group: "{{ item.group | default(omit) }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop: >-
+    {{ [{'path': hellmon_bin_dir}]
+       + ([{'path': hellmon_config_dir, 'owner': 'root', 'group': hellmon_user, 'mode': '0750'},
+           {'path': hellmon_data_dir, 'owner': hellmon_user, 'group': hellmon_user, 'mode': '0750'},
+           {'path': hellmon_data_dir ~ '/geoip', 'owner': hellmon_user, 'group': hellmon_user}]
+          if hellmon_root else
+          [{'path': hellmon_config_dir}, {'path': hellmon_data_dir}, {'path': hellmon_data_dir ~ '/geoip'}])
+       + ([{'path': hellmon_log_dir}] if ansible_facts.system == 'Darwin' else []) }}
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: hell-mon を置く
+  become: "{{ hellmon_root }}"
+  ansible.builtin.copy:
+    src: "{{ hellmon_repo_dir }}/target/release/hell-mon"
+    dest: "{{ hellmon_bin }}"
+    remote_src: true
+    mode: "0755"
+    owner: "{{ 'root' if hellmon_root else omit }}"
+    group: "{{ 'root' if hellmon_root else omit }}"
+  register: binary
+
+- name: 設定ファイルを用意する
+  ansible.builtin.include_tasks: config.yml
+
+# ---- 常駐
+
+- name: launchd に登録する
+  ansible.builtin.include_tasks: service-launchd.yml
+  when: hellmon_service | bool and ansible_facts.system == 'Darwin'
+
+- name: systemd に登録する
+  ansible.builtin.include_tasks: service-systemd.yml
+  when: hellmon_service | bool and ansible_facts.system == 'Linux'
+
+- name: serve が待ち受けるまで待つ
+  ansible.builtin.wait_for:
+    host: "{{ hellmon_check_host }}"
+    port: "{{ hellmon_check_port }}"
+    timeout: 30
+    msg: >-
+      serve が {{ hellmon_first_listen }} で待ち受けない。{{ hellmon_log_hint }} を見ること
+      (127.0.0.1 以外で待ち受けるなら、先に hell-mon token add <名前> でトークンを作る)
+  when: hellmon_service | bool
+
+# ---- Claude Code
+
+- name: Claude Code に登録する
+  when: hellmon_register_mcp | bool and not hellmon_root
+  environment: "{{ hellmon_tool_env }}"
+  block:
+    - name: Claude Code に登録してあるか見る
+      ansible.builtin.command:
+        argv: [claude, mcp, get, hell-mon]
+      register: mcp
+      changed_when: false
+      failed_when: false
+
+    - name: Claude Code に MCP サーバーとして登録する
+      ansible.builtin.command:
+        argv: [claude, mcp, add, --scope, user, hell-mon, --, "{{ hellmon_bin }}", mcp, --config, "{{ hellmon_config }}"]
+      when: mcp.rc != 0
+
+- name: 終わり
+  ansible.builtin.debug:
+    msg: >-
+      {{ [
+        '画面: ' ~ hellmon_first_scheme ~ '://' ~ ('[' ~ hellmon_check_host ~ ']' if ':' in hellmon_check_host else hellmon_check_host) ~ ':' ~ hellmon_check_port,
+        '設定: ' ~ hellmon_config,
+        'ログ: ' ~ hellmon_log_hint,
+        'トークン: ' ~ hellmon_cli ~ ' token add <名前>',
+      ] + ([
+        'MCP: serve の /mcp を使う (README の「MCP サーバー」)。stdio なら hell-mon のユーザーで ' ~ hellmon_bin ~ ' mcp --config ' ~ hellmon_config
+      ] if hellmon_root else [
+        "MCP: claude mcp add --scope user hell-mon -- '" ~ hellmon_bin ~ "' mcp --config '" ~ hellmon_config ~ "'"
+      ]) + ([
+        '受け口: ' ~ hellmon_receiver_dir ~ ' (' ~ hellmon_receiver_address ~ ':' ~ hellmon_receiver_port ~ '/tcp)。ファイアウォールで送り元からの接続を許すこと'
+      ] if hellmon_receiver | bool else []) }}

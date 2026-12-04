@@ -1,0 +1,73 @@
+# 画面とバイナリをビルドする。ビルドは playbook を実行したユーザーで、hellmon_repo_dir の中でする
+- name: ビルドに要るパッケージを入れる (Linux)
+  become: true
+  ansible.builtin.package:
+    name: "{{ _packages[ansible_facts.os_family] | default(_packages.default) }}"
+    state: present
+  vars:
+    _packages:
+      Debian: [build-essential, pkg-config, git, curl, ca-certificates]
+      RedHat: [gcc, gcc-c++, make, pkgconf-pkg-config, git, curl, ca-certificates]
+      Suse: [gcc, gcc-c++, make, pkg-config, git, curl, ca-certificates]
+      Archlinux: [base-devel, git, curl, ca-certificates]
+      Alpine: [build-base, pkgconf, git, curl, ca-certificates]
+      default: [gcc, make, git, curl]
+  when: ansible_facts.system == 'Linux' and hellmon_build_packages | bool
+
+- name: ビルドの道具を確かめる
+  environment: "{{ hellmon_tool_env }}"
+  block:
+    # 画面のビルド (Vite) は Node.js 20.19 以上か 22.12 以上が要る
+    - name: ビルドの道具 (cargo、npm、Node.js の版) があるか見る
+      ansible.builtin.shell: |
+        command -v cargo >/dev/null || { echo "cargo が無い"; exit 1; }
+        command -v npm >/dev/null || { echo "npm が無い"; exit 1; }
+        node -e '
+          const [a, b] = process.versions.node.split(".").map(Number);
+          if (!((a === 20 && b >= 19) || (a === 22 && b >= 12) || a >= 23)) {
+            console.log("Node.js " + process.versions.node + " は古い (20.19 以上か 22.12 以上が要る)");
+            process.exit(1);
+          }'
+      register: tools
+      changed_when: false
+      failed_when: false
+
+    - name: 道具が足りない
+      ansible.builtin.fail:
+        msg: >-
+          {{ tools.stdout | trim }}。
+          Rust は https://rustup.rs の 1 行で入れる。
+          Node.js は {{ 'brew install node' if ansible_facts.system == 'Darwin'
+                        else 'https://nodejs.org/ja/download (nvm や fnm、NodeSource のパッケージ) から新しいもの' }} を入れる。
+          入れたら、もう一度実行すること
+      when: tools.rc != 0
+
+- name: ビルドする
+  environment: "{{ hellmon_tool_env }}"
+  block:
+    - name: リポジトリを新しくする (git pull)
+      ansible.builtin.command:
+        argv: [git, pull, --ff-only]
+        chdir: "{{ hellmon_repo_dir }}"
+      register: pull
+      changed_when: "'Already up to date' not in pull.stdout"
+      when: hellmon_git_update | bool
+
+    # ビルドは毎回走らせる (変わっていなければすぐ終わる)。変わったかどうかは、バイナリの配置で分かる
+    - name: 画面の依存を入れる (npm ci)
+      ansible.builtin.command:
+        argv: [npm, ci, --no-audit, --no-fund]
+        chdir: "{{ hellmon_repo_dir }}/web"
+      changed_when: false
+
+    - name: 画面をビルドする
+      ansible.builtin.command:
+        argv: [npm, run, build]
+        chdir: "{{ hellmon_repo_dir }}/web"
+      changed_when: false
+
+    - name: hell-mon をビルドする (初回は数分かかる)
+      ansible.builtin.command:
+        argv: [cargo, build, --release, --locked, -p, hell-mon]
+        chdir: "{{ hellmon_repo_dir }}"
+      changed_when: false

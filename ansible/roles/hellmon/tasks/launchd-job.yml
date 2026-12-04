@@ -1,4 +1,4 @@
-# launchd のジョブ 1 つを置いて、登録する。install.yml から job ごとに呼ばれる
+# launchd のジョブ 1 つを置いて、登録する。service-launchd.yml から job ごとに呼ばれる
 - name: "{{ job.name }}: plist を置く"
   vars: &paths
     plist_path: "{{ hellmon_plist_dir }}/{{ hellmon_label }}.{{ job.name }}.plist"

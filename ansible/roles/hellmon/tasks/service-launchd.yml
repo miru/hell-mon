@@ -1,0 +1,35 @@
+# macOS: launchd に登録する (ingest --follow と serve は常駐、GeoIP は月に 1 回)
+- name: launchd の登録先を決める
+  ansible.builtin.set_fact:
+    hellmon_system: "{{ hellmon_service_scope == 'system' }}"
+    hellmon_domain: "{{ 'system' if hellmon_service_scope == 'system' else 'gui/' ~ ansible_facts.user_uid }}"
+    hellmon_plist_dir: >-
+      {{ '/Library/LaunchDaemons' if hellmon_service_scope == 'system' else ansible_facts.user_dir ~ '/Library/LaunchAgents' }}
+
+- name: LaunchAgents のフォルダを作る
+  ansible.builtin.file:
+    path: "{{ hellmon_plist_dir }}"
+    state: directory
+    mode: "0755"
+  when: not hellmon_system
+
+- name: launchd のジョブを登録する
+  ansible.builtin.include_tasks: launchd-job.yml
+  loop: "{{ hellmon_jobs | selectattr('enabled') }}"
+  loop_control:
+    loop_var: job
+    label: "{{ job.name }}"
+  vars:
+    hellmon_jobs:
+      - name: ingest
+        daemon: true
+        enabled: true
+        args: ["{{ hellmon_bin }}", ingest, --follow, --config, "{{ hellmon_config }}"]
+      - name: serve
+        daemon: true
+        enabled: true
+        args: ["{{ hellmon_bin }}", serve, --config, "{{ hellmon_config }}"]
+      - name: geoip
+        daemon: false
+        enabled: "{{ hellmon_geoip | bool }}"
+        args: [/bin/sh, "{{ hellmon_fetch_geoip }}", "{{ hellmon_geoip_db }}"]

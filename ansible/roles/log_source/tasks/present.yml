@@ -121,7 +121,7 @@
 - name: 送り先に届かない
   ansible.builtin.debug:
     msg: >-
-      注意: {{ logsource_target }}:{{ logsource_port }} に届かない。受け口 (Mac の rsyslog) が動いているか、
+      注意: {{ logsource_target }}:{{ logsource_port }} に届かない。受け口 (hell-mon のマシンの rsyslog) が動いているか、
       そちらでこのサーバーからの接続を許しているかを見ること。
       届くようになるまで、ログは /var/spool/rsyslog/{{ logsource_queue_name }}* にたまる
   when: reach.state is not defined

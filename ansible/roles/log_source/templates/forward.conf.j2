@@ -1,4 +1,4 @@
-# このサーバーのログを hell-mon のある Mac ({{ logsource_target }}:{{ logsource_port }}) にリアルタイムで送る。
+# このサーバーのログを hell-mon の受け口 ({{ logsource_target }}:{{ logsource_port }}) にリアルタイムで送る。
 # hell-mon の ansible/sources.yml (roles/log_source) が置く。手で書き換えても、次の実行で元に戻る。
 {% if logsource_files %}
 

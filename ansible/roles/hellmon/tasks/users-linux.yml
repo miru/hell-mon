@@ -1,0 +1,30 @@
+# Linux: hell-mon を動かすユーザーと、ログを読むためのグループを用意する
+- name: 受けたログのグループを作る
+  become: true
+  ansible.builtin.group:
+    name: "{{ hellmon_log_group }}"
+    system: true
+  when: hellmon_receiver | bool
+
+- name: hell-mon を動かすユーザーを作る (system のとき。すでにあれば何もしない)
+  become: true
+  ansible.builtin.user:
+    name: "{{ hellmon_user }}"
+    system: true
+    home: "{{ hellmon_data_dir }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+    comment: hell-mon
+  when: hellmon_layout == 'linux_system'
+
+# 入れたあとに効くのは、新しく起動したプロセスから (system の unit は起動し直すので、すぐ効く)
+- name: ログを読めるグループに入れる
+  become: true
+  ansible.builtin.user:
+    name: "{{ hellmon_user }}"
+    groups: "{{ ([hellmon_log_group] if hellmon_receiver | bool else []) + hellmon_extra_groups }}"
+    append: true
+    # ホームのフォルダ (system ではデータのフォルダ) を作らせない
+    create_home: false
+  register: hellmon_groups_changed
+  when: hellmon_receiver | bool or hellmon_extra_groups | length > 0

@@ -1,11 +1,16 @@
 # hell-mon の設定。ansible/install.yml が作った。このあとは手で書き換えてよい
 # (playbook は、すでにある設定ファイルを書き換えない)。項目の説明は config.example.toml にある。
 database = {{ (hellmon_data_dir ~ '/hell-mon.db') | to_json }}
+{% for p in hellmon_pipelines %}
 
 [[pipeline]]
-name = {{ hellmon_pipeline_name | to_json }}
-host = {{ hellmon_pipeline_host | to_json }}
-root = {{ hellmon_log_root | to_json }}
+name = {{ p.name | to_json }}
+host = {{ (p.host | default(p.name)) | to_json }}
+root = {{ p.root | to_json }}
+{% if p.format is defined %}
+format = {{ p.format | to_json }}
+{% endif %}
+{% endfor %}
 {% if hellmon_listen != ['127.0.0.1:8317'] %}
 
 [server]

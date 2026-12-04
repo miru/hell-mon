@@ -1,0 +1,75 @@
+# hell-mon の常駐をやめ、入れたプログラムを消す。設定、データベース、トークン、GeoIP、ログは残す。
+# uninstall.yml から呼ばれる
+- name: 置き場所を決める
+  ansible.builtin.set_fact:
+    hellmon_root: "{{ hellmon_layout == 'linux_system' }}"
+
+- name: launchd の登録を外す (macOS)
+  when: ansible_facts.system == 'Darwin'
+  vars:
+    hellmon_system: "{{ hellmon_service_scope == 'system' }}"
+    hellmon_domain: "{{ 'system' if hellmon_system else 'gui/' ~ ansible_facts.user_uid }}"
+    hellmon_plist_dir: "{{ '/Library/LaunchDaemons' if hellmon_system else ansible_facts.user_dir ~ '/Library/LaunchAgents' }}"
+  block:
+    - name: launchd の登録を外す
+      ansible.builtin.command:
+        argv: [launchctl, bootout, "{{ hellmon_domain }}/{{ hellmon_label }}.{{ item }}"]
+      become: "{{ hellmon_system }}"
+      loop: [ingest, serve, geoip]
+      register: bootout
+      changed_when: bootout.rc == 0
+      failed_when: false
+
+    - name: plist を消す
+      ansible.builtin.file:
+        path: "{{ hellmon_plist_dir }}/{{ hellmon_label }}.{{ item }}.plist"
+        state: absent
+      become: "{{ hellmon_system }}"
+      loop: [ingest, serve, geoip]
+
+- name: systemd の登録を外す (Linux)
+  when: ansible_facts.system == 'Linux'
+  become: "{{ hellmon_root }}"
+  vars:
+    hellmon_unit_dir: "{{ '/etc/systemd/system' if hellmon_root else _hellmon_xdg_config ~ '/systemd/user' }}"
+    hellmon_unit_files: "{{ ['ingest.service', 'serve.service', 'geoip.timer', 'geoip.service'] | map('regex_replace', '^', hellmon_unit_prefix ~ '-') | list }}"
+  block:
+    - name: 止めて無効にする
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        scope: "{{ 'system' if hellmon_root else 'user' }}"
+        state: stopped
+        enabled: false
+      loop: "{{ hellmon_unit_files }}"
+      failed_when: false
+
+    - name: unit を消す
+      ansible.builtin.file:
+        path: "{{ hellmon_unit_dir }}/{{ item }}"
+        state: absent
+      loop: "{{ hellmon_unit_files }}"
+      register: removed
+
+    - name: systemd に読み直させる
+      ansible.builtin.systemd_service:
+        scope: "{{ 'system' if hellmon_root else 'user' }}"
+        daemon_reload: true
+      when: removed is changed
+
+- name: プログラムを消す
+  become: "{{ hellmon_root }}"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ hellmon_bin_dir }}/hell-mon"
+    - "{{ hellmon_data_dir }}/fetch-geoip.sh"
+
+- name: 残したもの
+  ansible.builtin.debug:
+    msg: >-
+      {{ ['設定は ' ~ hellmon_config_dir ~ ' に、データベース、トークン、GeoIP は ' ~ hellmon_data_dir ~ ' に残してある']
+         + (['hell-mon 自身のログは ' ~ hellmon_log_dir] if ansible_facts.system == 'Darwin' else [])
+         + (['hell-mon のユーザー、受けたログ (' ~ hellmon_receiver_dir ~ ')、受け口の rsyslog の設定 (/etc/rsyslog.d/'
+             ~ hellmon_receiver_conf_name ~ ') も残してある'] if hellmon_root or hellmon_receiver | bool else [])
+         + ['要らなければ手で消す'] }}

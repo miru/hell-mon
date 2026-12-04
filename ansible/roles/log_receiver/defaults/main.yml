@@ -1,0 +1,14 @@
+# hell-mon のマシン (Linux) でログを受ける rsyslog の設定。ふつうは hellmon ロールが hellmon_receiver_* から渡す
+# (項目の説明は roles/hellmon/defaults/main.yml)。
+
+# 受けたログを置くフォルダ。<ここ>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log に書く
+receiver_dir: /var/log/hell-mon-sources
+receiver_address: 0.0.0.0
+receiver_port: 10514
+# 受け付ける送り元 (アドレスか名前)。空ならどこからでも受け付ける
+receiver_allowed: []
+# 受けたログのファイルのグループ (hell-mon を動かすユーザーが入っているもの)
+receiver_group: hell-mon-logs
+# 送ってくるサーバーのホスト名 (フォルダを先に作る)
+receiver_hosts: []
+receiver_conf_name: "{{ hellmon_receiver_conf_name | default('10-hellmon-receiver.conf') }}"

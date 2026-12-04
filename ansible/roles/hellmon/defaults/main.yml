@@ -1,0 +1,132 @@
+# hell-mon 本体を入れるマシン (inventory の hellmon) の設定と、その既定の値。
+# 変えるときは、ここを書き換えずに inventory の group_vars/hellmon.yml や host_vars/<名前>.yml に書くか、
+# 実行のときに -e hellmon_log_root=/path/to/logs のように渡す (例は inventories/home/)。
+# macOS と Linux のどちらでも動く。置き場所の既定は OS と hellmon_service_scope で決まる (下の「置き場所」)。
+
+# ---- 読むログ。設定ファイルを新しく作るときだけ使う (すでにある設定ファイルは書き換えない)
+
+# <フォルダ>/YYYY/MM/DD/<プログラム名>.log の形でログが置いてあるフォルダ。
+# 下の hellmon_receiver を true にしてこのマシンでログを受けるなら、書かなくてよい
+hellmon_log_root: ""
+# イベントの source に入る名前 (あとから変えない) と、ログを出したホスト名
+hellmon_pipeline_name: "{{ hellmon_pipeline_host }}"
+hellmon_pipeline_host: "{{ ansible_facts.hostname }}"
+# 2 つ以上のフォルダを読むときは、上の 3 つの代わりにこれを書く。
+# root 以外は config.example.toml の [[pipeline]] と同じ (format は書かなくてよい)。
+#   hellmon_pipelines:
+#     - { name: web1, host: web1, root: /srv/logs/web1 }
+#     - { name: fgt, host: fgt-edge, root: /srv/logs/fortigate, format: fortigate }
+hellmon_pipelines: >-
+  {{ hellmon_receiver_pipelines if hellmon_receiver | bool
+     else ([{'name': hellmon_pipeline_name, 'host': hellmon_pipeline_host, 'root': hellmon_log_root}]
+           if hellmon_log_root | length > 0 else []) }}
+
+# ---- ログの受け口 (Linux だけ)
+
+# true にすると、このマシンの rsyslog でログを受ける (roles/log_receiver)。inventory の sources のサーバーが
+# sources.yml で送ってくるログを <hellmon_receiver_dir>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log に保存する。
+# 設定ファイルを新しく作るときは、sources のサーバーごとにパイプラインを作る。
+# macOS で受けるときは helium-audit の mac/logs を使う (この playbook の外)
+hellmon_receiver: false
+hellmon_receiver_dir: /var/log/hell-mon-sources
+# 待ち受けるアドレスとポート。sources の logsource_target と logsource_port を、ここに合わせる
+hellmon_receiver_address: 0.0.0.0
+hellmon_receiver_port: 10514
+# 置く rsyslog の設定ファイルの名前 (/etc/rsyslog.d/ の中)
+hellmon_receiver_conf_name: 10-hellmon-receiver.conf
+# 受け付ける送り元 (アドレスか名前) の配列。null なら inventory の sources の ansible_host (無ければ名前)。
+# [] にすると、どこからでも受け付ける (閉じたネットワークのときだけ)
+hellmon_receiver_allowed: null
+# 受けたログのファイルのグループ。hell-mon を動かすユーザーをこのグループに入れて、読めるようにする
+hellmon_log_group: hell-mon-logs
+# 読むログのファイルが特別なグループでしか読めないとき、そのグループ (例: _heliumlog、adm)。
+# hell-mon を動かすユーザーを入れる (Linux だけ。macOS では手で dseditgroup する)
+hellmon_extra_groups: []
+
+# ---- ビルド
+
+# hell-mon のリポジトリ (ビルドする場所)。既定はこの playbook があるリポジトリ
+hellmon_repo_dir: "{{ playbook_dir | dirname }}"
+# true にすると、ビルドの前に git pull --ff-only する
+hellmon_git_update: false
+# false にするとビルドしない (target/release/hell-mon がすでにあるとき)
+hellmon_build: true
+# Linux で、ビルドに要るパッケージ (C コンパイラ、pkg-config、git、curl) をパッケージマネージャで入れる。
+# Rust と Node.js は入れない (OS のものは古いことが多い。足りなければ入れ方を表示して止まる)
+hellmon_build_packages: true
+
+# ---- 置き場所
+#
+# hellmon_service_scope が決める (既定は macOS なら user、Linux なら system):
+#   macOS  (user/system): ~/.local/bin、~/Library/Application Support/hell-mon、~/Library/Logs/hell-mon。
+#                         プロセスは実行したユーザーで動く
+#   Linux  system: /usr/local/bin、/etc/hell-mon (設定)、/var/lib/hell-mon (データ)、ログは journald。
+#                  専用のユーザー hell-mon で動く。sudo が要る
+#   Linux  user:   ~/.local/bin、~/.config/hell-mon (設定)、~/.local/share/hell-mon (データ)、ログは journald。
+#                  実行したユーザーで動く (systemd --user)
+hellmon_service_scope: "{{ hellmon_launchd_scope | default('user' if ansible_facts.system == 'Darwin' else 'system') }}"
+hellmon_bin_dir: "{{ _hellmon_layouts[hellmon_layout].bin_dir }}"
+# 設定ファイル (config.toml) を置くフォルダ。hell-mon が --config なしで探す場所なので、変えないほうがよい
+hellmon_config_dir: "{{ _hellmon_layouts[hellmon_layout].config_dir }}"
+# データベース、トークン、GeoIP、HTTPS の証明書を置くフォルダ
+hellmon_data_dir: "{{ _hellmon_layouts[hellmon_layout].data_dir }}"
+# 常駐のプロセスが出すログ (hell-mon 自身のログ) を書くフォルダ。macOS だけ (Linux は journald)
+hellmon_log_dir: "{{ ansible_facts.user_dir }}/Library/Logs/hell-mon"
+# プロセスを動かすユーザー。Linux の system のときだけ変えられる (無ければ作る)
+hellmon_user: "{{ 'hell-mon' if hellmon_layout == 'linux_system' else ansible_facts.user_id }}"
+
+# ---- 待ち受け。設定ファイルを新しく作るときだけ使う
+# (すでにある設定ファイルは書き換えない。そのときは config.toml の [server] listen を手で直す)。
+# 既定はこのマシンの中からだけ届く 127.0.0.1。ほかの端末から開くなら、Tailscale のアドレスなどを足す:
+#   hellmon_listen: ["127.0.0.1:8317", "100.64.0.1:8317"]
+# 先頭に https:// を付けたアドレスは HTTPS で待ち受ける (証明書が要る。下の hellmon_tls):
+#   hellmon_listen: ["127.0.0.1:8317", "https://100.64.0.1:8317"]
+# 127.0.0.1 以外を書いたら、入れたあとに hell-mon token add <名前> でトークンを作り、
+# -e hellmon_restart=true で起動し直す (トークンが無いと serve は起動しない)
+hellmon_listen: ["127.0.0.1:8317"]
+
+# true にすると、HTTPS のための自己署名の証明書と秘密鍵を作り (すでにあれば何もしない)、
+# 設定ファイルに [server.tls] が無ければ足す。置く先は hellmon_data_dir の tls/cert.pem と tls/key.pem。
+# tailscale cert などで用意した証明書を使うなら false のままにして、設定ファイルに [server.tls] を手で書く
+hellmon_tls: false
+# 自己署名の証明書に足す名前やアドレス (開くときに使うもの)。listen のアドレスと allowed_hosts は書かなくても入る
+hellmon_tls_names: []
+
+# GeoIP のデータベース (地図と国別の集計) を取ってきて、月に 1 回新しくする
+hellmon_geoip: true
+
+# ---- 常駐 (macOS は launchd、Linux は systemd)
+
+hellmon_service: true
+# true にすると、ingest と serve を必ず起動し直す (設定ファイルやトークンを変えたあと)
+hellmon_restart: false
+# Linux の user のとき、ログアウトしていても動き続けるように loginctl enable-linger する (sudo が要る)
+hellmon_linger: true
+
+# true にすると、Claude Code に MCP サーバーとして登録する (claude コマンドが要る)。
+# Linux の system では、データベースが hell-mon のユーザーにしか読めないので、serve の /mcp を使う
+hellmon_register_mcp: false
+
+# launchd のラベルの頭 (macOS) と、systemd の unit の名前の頭 (Linux)
+hellmon_label: com.github.miru.hell-mon
+hellmon_unit_prefix: hell-mon
+
+# ---- ここから下は、ほかの値から決まるもの。ふつうは変えない
+
+hellmon_layout: >-
+  {{ 'macos' if ansible_facts.system == 'Darwin' else 'linux_' ~ hellmon_service_scope }}
+_hellmon_xdg_config: "{{ ansible_facts.env.XDG_CONFIG_HOME | default(ansible_facts.user_dir ~ '/.config', true) }}"
+_hellmon_xdg_data: "{{ ansible_facts.env.XDG_DATA_HOME | default(ansible_facts.user_dir ~ '/.local/share', true) }}"
+_hellmon_layouts:
+  macos:
+    bin_dir: "{{ ansible_facts.user_dir }}/.local/bin"
+    config_dir: "{{ ansible_facts.user_dir }}/Library/Application Support/hell-mon"
+    data_dir: "{{ ansible_facts.user_dir }}/Library/Application Support/hell-mon"
+  linux_system:
+    bin_dir: /usr/local/bin
+    config_dir: /etc/hell-mon
+    data_dir: /var/lib/hell-mon
+  linux_user:
+    bin_dir: "{{ ansible_facts.user_dir }}/.local/bin"
+    config_dir: "{{ _hellmon_xdg_config }}/hell-mon"
+    data_dir: "{{ _hellmon_xdg_data }}/hell-mon"

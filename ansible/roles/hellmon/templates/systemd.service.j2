@@ -1,0 +1,32 @@
+# ansible/install.yml が作った。手で書き換えても、次の実行で元に戻る
+[Unit]
+Description=hell-mon {{ unit.name }}
+Documentation=https://github.com/miru/hell-mon
+{% if unit.daemon %}
+Wants=network-online.target
+After=network-online.target
+{% endif %}
+
+[Service]
+{% if unit.daemon %}
+Type=simple
+{% else %}
+Type=oneshot
+{% endif %}
+ExecStart={{ unit.args | map('regex_replace', '%', '%%') | map('to_json') | join(' ') }}
+WorkingDirectory={{ hellmon_data_dir }}
+{% if unit.daemon %}
+Restart=always
+RestartSec=10
+{% endif %}
+{% if hellmon_root %}
+User={{ hellmon_user }}
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+{% endif %}
+
+[Install]
+WantedBy={{ 'multi-user.target' if hellmon_root else 'default.target' }}

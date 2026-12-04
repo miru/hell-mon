@@ -1,0 +1,4 @@
+# 作者の Mac。helium-audit の mac/logs が外付け SSD に書いているログを読む
+hellmon_log_root: /Volumes/Data/helium-logs
+hellmon_pipeline_name: helium
+hellmon_pipeline_host: helium

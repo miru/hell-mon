@@ -267,25 +267,40 @@ pub struct Pipeline {
 
 impl Config {
     /// 設定ファイルの場所を決める。`--config` があればそれ。無ければ、いまのフォルダの
-    /// `config.toml`、それも無ければ既定の置き場所 ([`Config::default_path`])
+    /// `config.toml`、それも無ければ既定の置き場所 ([`Config::default_path`])。そこにも無く、
+    /// `/etc/hell-mon/config.toml` があれば (Linux でサービスとして入れたとき) それ
     pub fn locate(given: Option<PathBuf>) -> PathBuf {
         let local = PathBuf::from("config.toml");
         match given {
             Some(path) => path,
             None if local.exists() => local,
-            None => Self::default_path(),
+            None => {
+                let user = Self::default_path();
+                let system = PathBuf::from(SYSTEM_CONFIG);
+                if !user.exists() && cfg!(not(target_os = "macos")) && system.exists() {
+                    system
+                } else {
+                    user
+                }
+            }
         }
     }
 
     /// 既定の置き場所。Mac では `~/Library/Application Support/hell-mon/config.toml`、
-    /// ほかでは `~/.config/hell-mon/config.toml`。`tools/install.sh` はここに置く
+    /// ほかでは `$XDG_CONFIG_HOME/hell-mon/config.toml` (無ければ `~/.config/hell-mon/config.toml`)
     pub fn default_path() -> PathBuf {
-        let dir = if cfg!(target_os = "macos") {
-            "~/Library/Application Support/hell-mon"
-        } else {
-            "~/.config/hell-mon"
-        };
-        expand_home(Path::new(dir)).join("config.toml")
+        if cfg!(target_os = "macos") {
+            return expand_home(Path::new(
+                "~/Library/Application Support/hell-mon/config.toml",
+            ));
+        }
+        let xdg = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            // XDG の決まりでは、絶対パスでないものは無いものとして扱う
+            .filter(|p| p.is_absolute());
+        xdg.unwrap_or_else(|| expand_home(Path::new("~/.config")))
+            .join("hell-mon")
+            .join("config.toml")
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -370,6 +385,9 @@ impl Config {
         }
     }
 }
+
+/// Linux でサービスとして入れたとき (ansible の install.yml) の設定ファイル
+const SYSTEM_CONFIG: &str = "/etc/hell-mon/config.toml";
 
 fn expand_home(path: &Path) -> PathBuf {
     match (path.strip_prefix("~"), std::env::var_os("HOME")) {
