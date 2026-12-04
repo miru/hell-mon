@@ -112,6 +112,39 @@ CREATE TABLE ip_reputation (
 CREATE TABLE vt_requests (ts INTEGER NOT NULL);
 CREATE INDEX vt_requests_ts ON vt_requests (ts);
 "#,
+    r#"
+-- 画面にログインするユーザー。グループは後で足す (users.id を参照する表を作る)
+CREATE TABLE users (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    role          TEXT NOT NULL CHECK (role IN ('admin', 'viewer')),
+    password_hash TEXT,                -- Argon2id の PHC 文字列。NULL ならパスワードではログインできない
+    disabled      INTEGER NOT NULL DEFAULT 0,
+    created_at    INTEGER NOT NULL,    -- UNIX 時刻の秒
+    last_login_at INTEGER
+);
+
+-- 画面のセッション。id そのものは持たず、SHA-256 だけを残す
+CREATE TABLE sessions (
+    id_hash      BLOB PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX sessions_user ON sessions (user_id);
+
+-- API と MCP のトークン。ユーザーごとに持つ。トークンそのものは持たず、SHA-256 だけを残す
+CREATE TABLE api_tokens (
+    id           INTEGER PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    hash         BLOB NOT NULL UNIQUE,
+    created_at   INTEGER NOT NULL,
+    last_used_at INTEGER,
+    UNIQUE (user_id, name)
+);
+"#,
 ];
 
 /// 事前集計の表と、区間の長さ (秒)

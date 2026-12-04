@@ -111,7 +111,7 @@
     timeout: 30
     msg: >-
       serve が {{ hellmon_first_listen }} で待ち受けない。{{ hellmon_log_hint }} を見ること
-      (127.0.0.1 以外で待ち受けるなら、先に hell-mon token add <名前> でトークンを作る)
+      (127.0.0.1 以外で待ち受けるなら、先に hell-mon user add <名前> でユーザーを作る)
   when: hellmon_service | bool
 
 # ---- Claude Code
@@ -139,7 +139,7 @@
         '画面: ' ~ hellmon_first_scheme ~ '://' ~ ('[' ~ hellmon_check_host ~ ']' if ':' in hellmon_check_host else hellmon_check_host) ~ ':' ~ hellmon_check_port,
         '設定: ' ~ hellmon_config,
         'ログ: ' ~ hellmon_log_hint,
-        'トークン: ' ~ hellmon_cli ~ ' token add <名前>',
+        'ログイン: ' ~ hellmon_cli ~ ' user add <名前> (最初のユーザーは管理者)',
       ] + ([
         'MCP: serve の /mcp を使う (README の「MCP サーバー」)。stdio なら hell-mon のユーザーで ' ~ hellmon_bin ~ ' mcp --config ' ~ hellmon_config
       ] if hellmon_root else [

@@ -1,17 +1,21 @@
 import { useState, type FormEvent } from "react";
 import { login } from "../auth";
 
-/** トークンの入力。サーバーにトークンが登録してあり、まだログインしていないときに出す */
+/** ユーザー名とパスワードの入力。サーバーにユーザーがいて、まだログインしていないときに出す */
 export function Login() {
-  const [token, setToken] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const ready = username.trim() !== "" && password !== "";
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!token.trim() || busy) return;
+    if (!ready || busy) return;
     setBusy(true);
-    setError(await login(token.trim()));
+    const failed = await login(username.trim(), password);
+    setError(failed);
+    if (failed) setPassword("");
     setBusy(false);
   };
 
@@ -19,29 +23,42 @@ export function Login() {
     <main className="login">
       <form className="login-card" onSubmit={submit}>
         <h1 className="login-title">hell-mon</h1>
-        <label className="login-label" htmlFor="token">
-          API トークン
+        <label className="login-label" htmlFor="username">
+          ユーザー名
         </label>
         <input
-          id="token"
+          id="username"
+          className="login-input"
+          type="text"
+          autoComplete="username"
+          autoCapitalize="none"
+          autoFocus
+          spellCheck={false}
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+        />
+        <label className="login-label" htmlFor="password">
+          パスワード
+        </label>
+        <input
+          id="password"
           className="login-input"
           type="password"
           autoComplete="current-password"
-          autoFocus
-          spellCheck={false}
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
         />
         {error && (
           <p className="login-error" role="alert">
             {error}
           </p>
         )}
-        <button className="login-button" type="submit" disabled={busy || !token.trim()}>
-          {busy ? "確かめています" : "開く"}
+        <button className="login-button" type="submit" disabled={busy || !ready}>
+          {busy ? "確かめています" : "ログイン"}
         </button>
         <p className="login-hint">
-          トークンは、サーバーで <code>hell-mon token add 名前</code> を実行して作ります。
+          ユーザーは、管理者が画面の「アカウント」か、サーバーで <code>hell-mon user add 名前</code>{" "}
+          を実行して作ります。
         </p>
       </form>
     </main>

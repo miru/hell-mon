@@ -124,3 +124,54 @@ export async function get<T>(path: string, query: Query = {}, signal?: AbortSign
   }
   return (await res.json()) as T;
 }
+
+/** 書き込む呼び出し (POST / PUT / PATCH / DELETE)。答えの本文があれば返す。失敗はサーバーの文で投げる */
+export async function send<T = null>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(apiUrl(path), {
+    method,
+    headers:
+      body === undefined
+        ? { accept: "application/json" }
+        : { accept: "application/json", "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    if (res.status === 401) markSignedOut();
+    let message = `HTTP ${res.status}`;
+    try {
+      const b = (await res.json()) as { error?: { message?: string } };
+      if (b.error?.message) message = b.error.message;
+    } catch {
+      // JSON でない失敗はステータスだけ伝える
+    }
+    throw new Error(message);
+  }
+  if (res.status === 204) return null as T;
+  return (await res.json()) as T;
+}
+
+export interface UserInfo {
+  name: string;
+  role: "admin" | "viewer";
+  disabled: boolean;
+  has_password: boolean;
+  created_at: number;
+  last_login_at: number | null;
+  tokens: number;
+  sessions: number;
+}
+
+export interface TokenInfo {
+  id: number;
+  user: string;
+  name: string;
+  created_at: number;
+  last_used_at: number | null;
+}
+
+export interface NewToken {
+  id: number;
+  user: string;
+  name: string;
+  token: string;
+}

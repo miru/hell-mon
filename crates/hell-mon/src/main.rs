@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Result};
 use clap::{Parser as _, Subcommand};
-use hell_mon::auth::{Auth, TokenFile};
+use hell_mon::auth::{Auth, Role};
 use hell_mon::config::{Config, Listen};
 use hell_mon::ingest::{run_once, Stats};
 use hell_mon::store::SqliteStore;
@@ -51,7 +51,15 @@ enum Command {
         #[arg(short, long)]
         config: Option<PathBuf>,
     },
-    /// API のトークンを作る、一覧する、消す
+    /// 画面にログインするユーザーを作る、一覧する、変える、消す
+    User {
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所 (Mac は ~/Library/Application Support/hell-mon、ほかは ~/.config/hell-mon) のもの、Linux ではそれも無ければ /etc/hell-mon/config.toml
+        #[arg(short, long, global = true)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        action: UserAction,
+    },
+    /// API と MCP のトークン (ユーザーごと) を作る、一覧する、消す
     Token {
         /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所 (Mac は ~/Library/Application Support/hell-mon、ほかは ~/.config/hell-mon) のもの、Linux ではそれも無ければ /etc/hell-mon/config.toml
         #[arg(short, long, global = true)]
@@ -117,16 +125,66 @@ enum TlsAction {
 }
 
 #[derive(Subcommand)]
+enum UserAction {
+    /// ユーザーを作る。パスワードは聞かれたときに打つ (画面には出ない)
+    Add {
+        /// ユーザー名 (英小文字、数字、- と _)
+        name: String,
+        /// 役割 (admin か viewer)。書かなければ、管理者がまだいないときは admin、いれば viewer
+        #[arg(long)]
+        role: Option<Role>,
+        /// パスワードを標準入力の 1 行目から読む (スクリプトから使うとき)
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// ユーザーの一覧
+    List,
+    /// パスワードを決め直す。そのユーザーはすべての端末からログアウトする
+    Passwd {
+        name: String,
+        /// パスワードを標準入力の 1 行目から読む
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// 役割を変える
+    Role {
+        name: String,
+        /// admin か viewer
+        role: Role,
+    },
+    /// 止める。ログインもトークンも通らなくなる (消さずに残す)
+    Disable { name: String },
+    /// 止めたユーザーを戻す
+    Enable { name: String },
+    /// すべての端末からログアウトさせる
+    Logout { name: String },
+    /// 消す。そのユーザーのトークンも消える
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
 enum TokenAction {
     /// 新しいトークンを作って表示する (表示はこの 1 回だけ)
     Add {
         /// 何に使うトークンか分かる名前 (英小文字、数字、- と _)
         name: String,
+        /// 持ち主のユーザー。ユーザーが 1 人だけなら書かなくてよい
+        #[arg(short, long)]
+        user: Option<String>,
     },
-    /// トークンの名前の一覧
-    List,
+    /// トークンの一覧
+    List {
+        /// このユーザーのものだけ。書かなければ全員の分
+        #[arg(short, long)]
+        user: Option<String>,
+    },
     /// トークンを消す
-    Remove { name: String },
+    Remove {
+        name: String,
+        /// 持ち主のユーザー。ユーザーが 1 人だけなら書かなくてよい
+        #[arg(short, long)]
+        user: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -185,17 +243,26 @@ async fn main() -> Result<()> {
             } else {
                 listen
             };
-            let tokens = TokenFile::load(&config.token_file())?;
-            if tokens.entries.is_empty() {
+            let store = SqliteStore::open(&config.database).await?;
+            let auth = Auth::new(store.pool().clone());
+            import_tokens(&auth, &config).await?;
+            if !auth.required().await? {
                 if let Some(open) = listen.iter().find(|l| !l.addr.ip().is_loopback()) {
                     bail!(
-                        "{open} はこのマシンの外からも届くのに、トークンが 1 つも無い。\
-                         先に `hell-mon token add <名前>` でトークンを作ること"
+                        "{open} はこのマシンの外からも届くのに、ユーザーが 1 人もいない。\
+                         先に `hell-mon user add <名前>` で管理者を作ること"
                     );
                 }
-                tracing::info!("トークンが無いので、認証なしで動く (このマシンの中からだけ届く)");
+                tracing::info!("ユーザーがいないので、認証なしで動く (このマシンの中からだけ届く)");
             } else {
-                tracing::info!("トークン {} 個で認証する", tokens.entries.len());
+                let users = auth.users().await?;
+                tracing::info!("ユーザー {} 人で認証する", users.len());
+                if users.iter().all(|u| !u.has_password || u.disabled) {
+                    tracing::warn!(
+                        "パスワードのあるユーザーがいないので、画面にはログインできない。\
+                         `hell-mon user passwd <名前>` でパスワードを決めること"
+                    );
+                }
             }
             let tls = if listen.iter().any(|l| l.tls) {
                 if config.server.tls.is_none() {
@@ -218,7 +285,6 @@ async fn main() -> Result<()> {
                      閉じた経路 (Tailscale など) でだけ使うこと"
                 );
             }
-            let store = SqliteStore::open(&config.database).await?;
             let home = config.geoip.home.map(|h| hell_mon::geo::Home {
                 lat: h.lat,
                 lon: h.lon,
@@ -240,7 +306,7 @@ async fn main() -> Result<()> {
                 reputation,
                 parsers: Arc::new(parsers),
                 allowed_hosts: Arc::new(config.server.allowed_hosts),
-                auth: Arc::new(Auth::new(&tokens)),
+                auth: Arc::new(auth),
                 geo,
                 mcp_max_output_chars: config.mcp.max_output_chars,
                 secure: false,
@@ -302,37 +368,19 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Command::User { config, action } => {
+            let config = Config::load(&Config::locate(config))?;
+            let store = SqliteStore::open(&config.database).await?;
+            let auth = Auth::new(store.pool().clone());
+            import_tokens(&auth, &config).await?;
+            user_command(&auth, action).await?;
+        }
         Command::Token { config, action } => {
-            let path = Config::load(&Config::locate(config))?.token_file();
-            let mut tokens = TokenFile::load(&path)?;
-            match action {
-                TokenAction::Add { name } => {
-                    let token = tokens.add(&name)?;
-                    tokens.save(&path)?;
-                    println!("{token}");
-                    eprintln!(
-                        "トークン {name} を作った。上の 1 行がトークンで、もう表示できないので控えること。\n\
-                         動いている serve は、再起動すると新しいトークンを受け付ける"
-                    );
-                }
-                TokenAction::List => {
-                    for entry in &tokens.entries {
-                        println!("{}", entry.name);
-                    }
-                    if tokens.entries.is_empty() {
-                        eprintln!("トークンは無い ({})", path.display());
-                    }
-                }
-                TokenAction::Remove { name } => {
-                    if !tokens.remove(&name) {
-                        bail!("名前 {name} のトークンは無い");
-                    }
-                    tokens.save(&path)?;
-                    eprintln!(
-                        "トークン {name} を消した。動いている serve は再起動するまで受け付け続ける"
-                    );
-                }
-            }
+            let config = Config::load(&Config::locate(config))?;
+            let store = SqliteStore::open(&config.database).await?;
+            let auth = Auth::new(store.pool().clone());
+            import_tokens(&auth, &config).await?;
+            token_command(&auth, action).await?;
         }
         Command::Ingest {
             config,
@@ -359,6 +407,186 @@ async fn main() -> Result<()> {
                     _ = tokio::signal::ctrl_c() => break,
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// 前の版のトークンのファイルがあれば、最初の管理者のものとして取り込む
+async fn import_tokens(auth: &Auth, config: &Config) -> Result<()> {
+    let path = config.token_file();
+    if let Some(done) = auth.import_token_file(&path).await? {
+        tracing::info!(
+            "前の版のトークンのファイル {} から、トークン {} 個をユーザー {} のものとして取り込んだ{}",
+            path.display(),
+            done.tokens.len(),
+            done.user,
+            done.moved_to
+                .map(|p| format!(" (元のファイルは {})", p.display()))
+                .unwrap_or_default()
+        );
+        if done.created_user {
+            tracing::warn!(
+                "管理者 {name} を作った。画面にログインするには `hell-mon user passwd {name}` で\
+                 パスワードを決めること (それまではトークンだけが通る)",
+                name = done.user
+            );
+        }
+    }
+    Ok(())
+}
+
+/// パスワードを読む。端末なら 2 回打ってもらい (画面には出さない)、`stdin` なら 1 行目を読む
+fn read_password(stdin: bool) -> Result<String> {
+    if stdin {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_owned());
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("パスワードを聞けない (端末ではない)。--password-stdin で標準入力から渡す");
+    }
+    let first = rpassword::prompt_password("パスワード: ")?;
+    hell_mon::auth::check_password(&first)?;
+    let second = rpassword::prompt_password("もう一度: ")?;
+    if first != second {
+        bail!("2 回のパスワードが違う");
+    }
+    Ok(first)
+}
+
+/// UNIX 時刻の秒を `2026-12-05 00:30Z` (UTC) の形に
+fn when(ts: Option<i64>) -> String {
+    ts.and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok())
+        .and_then(|t| {
+            t.format(time::macros::format_description!(
+                "[year]-[month]-[day] [hour]:[minute]Z"
+            ))
+            .ok()
+        })
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+async fn user_command(auth: &Auth, action: UserAction) -> Result<()> {
+    match action {
+        UserAction::Add {
+            name,
+            role,
+            password_stdin,
+        } => {
+            let role = match role {
+                Some(role) => role,
+                None if auth.users().await?.iter().any(|u| u.role == Role::Admin) => Role::Viewer,
+                None => Role::Admin,
+            };
+            let password = read_password(password_stdin)?;
+            auth.add_user(&name, role, Some(&password)).await?;
+            eprintln!("ユーザー {name} ({role}) を作った。動いている serve にもすぐに効く");
+        }
+        UserAction::List => {
+            let users = auth.users().await?;
+            if users.is_empty() {
+                eprintln!("ユーザーはいない。`hell-mon user add <名前>` で作る");
+            }
+            for u in users {
+                let mut notes = Vec::new();
+                if u.disabled {
+                    notes.push("止めてある");
+                }
+                if !u.has_password {
+                    notes.push("パスワードなし");
+                }
+                let notes = if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!("  ({})", notes.join("、"))
+                };
+                println!(
+                    "{:<20} {:<6}  トークン {:>2}  端末 {:>2}  最後のログイン {}{notes}",
+                    u.name,
+                    u.role.as_str(),
+                    u.tokens,
+                    u.sessions,
+                    when(u.last_login_at),
+                );
+            }
+        }
+        UserAction::Passwd {
+            name,
+            password_stdin,
+        } => {
+            auth.user(&name).await?;
+            let password = read_password(password_stdin)?;
+            auth.set_password(&name, &password).await?;
+            eprintln!("{name} のパスワードを変えた。{name} はすべての端末からログアウトした");
+        }
+        UserAction::Role { name, role } => {
+            auth.set_role(&name, role).await?;
+            eprintln!("{name} を {role} にした");
+        }
+        UserAction::Disable { name } => {
+            auth.set_disabled(&name, true).await?;
+            eprintln!("{name} を止めた。ログインもトークンも通らない (enable で戻せる)");
+        }
+        UserAction::Enable { name } => {
+            auth.set_disabled(&name, false).await?;
+            eprintln!("{name} を戻した");
+        }
+        UserAction::Logout { name } => {
+            let n = auth.end_sessions(&name, None).await?;
+            eprintln!("{name} のセッションを {n} 個終えた");
+        }
+        UserAction::Remove { name } => {
+            auth.remove_user(&name).await?;
+            eprintln!("{name} と、そのトークンを消した");
+        }
+    }
+    Ok(())
+}
+
+/// `--user` を省いたとき、ユーザーが 1 人だけならその人にする
+async fn owner(auth: &Auth, user: Option<String>) -> Result<String> {
+    if let Some(user) = user {
+        return Ok(user);
+    }
+    let users = auth.users().await?;
+    match users.as_slice() {
+        [only] => Ok(only.name.clone()),
+        [] => bail!("ユーザーがいない。先に `hell-mon user add <名前>` で作る"),
+        _ => bail!("ユーザーが何人かいるので、--user <ユーザー> で持ち主を書く"),
+    }
+}
+
+async fn token_command(auth: &Auth, action: TokenAction) -> Result<()> {
+    match action {
+        TokenAction::Add { name, user } => {
+            let user = owner(auth, user).await?;
+            let made = auth.add_token(&user, &name).await?;
+            println!("{}", made.token);
+            eprintln!(
+                "{user} のトークン {name} を作った。上の 1 行がトークンで、もう表示できないので控えること。\
+                 動いている serve にもすぐに効く"
+            );
+        }
+        TokenAction::List { user } => {
+            let tokens = auth.tokens(user.as_deref()).await?;
+            if tokens.is_empty() {
+                eprintln!("トークンは無い");
+            }
+            for t in tokens {
+                println!(
+                    "{:<20} {:<24} 作った日 {}  最後に使った日 {}",
+                    t.user,
+                    t.name,
+                    when(Some(t.created_at)),
+                    when(t.last_used_at)
+                );
+            }
+        }
+        TokenAction::Remove { name, user } => {
+            let user = owner(auth, user).await?;
+            auth.remove_token_named(&user, &name).await?;
+            eprintln!("{user} のトークン {name} を消した。動いている serve でももう通らない");
         }
     }
     Ok(())

@@ -1,18 +1,27 @@
-// 画面のログイン。サーバーにトークンが登録してあるときだけ、トークンを 1 回入力してもらう。
-// トークンはサーバーに渡してクッキーに引き換えるだけで、画面には残さない
+// 画面のログイン。サーバーにユーザーがいるときだけ、ユーザー名とパスワードを入力してもらう。
+// パスワードはサーバーに渡してクッキーに引き換えるだけで、画面には残さない
 // (クッキーはスクリプトから読めない)。
 
 import { useSyncExternalStore } from "react";
 
-/** checking: 確かめている / open: 認証なしで使える / in: ログインしている / out: トークンが要る */
+/** checking: 確かめている / open: 認証なしで使える / in: ログインしている / out: ログインが要る */
 export type AuthState = "checking" | "open" | "in" | "out";
 
+export type Role = "admin" | "viewer";
+
+export interface Me {
+  name: string;
+  role: Role;
+}
+
 let state: AuthState = "checking";
+let me: Me | null = null;
 const listeners = new Set<() => void>();
 
-function set(next: AuthState) {
-  if (state === next) return;
+function set(next: AuthState, user: Me | null = null) {
+  if (state === next && me?.name === user?.name && me?.role === user?.role) return;
   state = next;
+  me = user;
   listeners.forEach((fn) => fn());
 }
 
@@ -27,35 +36,46 @@ export function useAuth(): AuthState {
   return useSyncExternalStore(subscribe, () => state);
 }
 
+/** ログインしているユーザー。認証なしで動いているときは null */
+export function useMe(): Me | null {
+  return useSyncExternalStore(subscribe, () => me);
+}
+
 export async function checkSession(): Promise<void> {
   try {
     const res = await fetch("/api/v1/session", { headers: { accept: "application/json" } });
-    const body = (await res.json()) as { auth_required: boolean; authenticated: boolean };
-    set(!body.auth_required ? "open" : body.authenticated ? "in" : "out");
+    const body = (await res.json()) as {
+      auth_required: boolean;
+      authenticated: boolean;
+      user: Me | null;
+    };
+    if (!body.auth_required) set("open");
+    else if (body.authenticated) set("in", body.user);
+    else set("out");
   } catch {
     // 確かめられないときは画面を出し、個々の読み込みの失敗として見せる
     set("open");
   }
 }
 
-/** API が 401 を返した。セッションが切れたか、サーバーが再起動した */
+/** API が 401 を返した。セッションが切れたか、止められた */
 export function markSignedOut() {
   set("out");
 }
 
 /** 成功なら null、失敗なら見せる文 */
-export async function login(token: string): Promise<string | null> {
+export async function login(username: string, password: string): Promise<string | null> {
   try {
     const res = await fetch("/api/v1/session", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ username, password }),
     });
     if (res.status === 204) {
-      set("in");
+      await checkSession();
       return null;
     }
-    if (res.status === 401) return "トークンが正しくありません。";
+    if (res.status === 401) return "ユーザー名かパスワードが違います。";
     return `ログインできませんでした (HTTP ${res.status})。`;
   } catch {
     return "サーバーに届きませんでした。";

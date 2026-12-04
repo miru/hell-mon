@@ -1,4 +1,4 @@
-import { logout, useAuth } from "../auth";
+import { logout, useAuth, useMe } from "../auth";
 import { fieldLabel, fmtMinute, valueLabel } from "../labels";
 import { setLive, useLive } from "../live";
 import { filtersOf, href, PRESETS, scope, useLoc } from "../nav";
@@ -9,6 +9,8 @@ export function FilterBar() {
   const { path, params } = useLoc();
   const live = useLive();
   const auth = useAuth();
+  const me = useMe();
+  const account = path === "/account";
   const filters = filtersOf(params);
   const custom = params.from && params.to;
   const current = custom ? null : (params.range ?? "24h");
@@ -33,49 +35,60 @@ export function FilterBar() {
         </A>
       </nav>
 
-      <nav className="ranges" aria-label="期間">
-        {PRESETS.map((p) => (
-          <A
-            key={p.id}
-            to={href(path, { ...without("from", "to", "cursor"), range: p.id })}
-            className={`range ${current === p.id ? "is-on" : ""}`}
-            replace
+      {!account && (
+        <>
+          <nav className="ranges" aria-label="期間">
+            {PRESETS.map((p) => (
+              <A
+                key={p.id}
+                to={href(path, { ...without("from", "to", "cursor"), range: p.id })}
+                className={`range ${current === p.id ? "is-on" : ""}`}
+                replace
+              >
+                {p.label}
+              </A>
+            ))}
+            {custom && (
+              <span className="chip">
+                {fmtMinute(Number(params.from) * 1000)} から {fmtMinute(Number(params.to) * 1000)}
+                <A to={href(path, without("from", "to"))} className="chip-x" title="期間の指定を外す">
+                  ×
+                </A>
+              </span>
+            )}
+          </nav>
+
+          <div className="chips">
+            {Object.entries(filters).map(([key, value]) => (
+              <span className="chip" key={key}>
+                <span className="chip-key">{fieldLabel(key)}</span>
+                {valueLabel(key, value)}
+                <A to={href(path, without(key))} className="chip-x" title={`${fieldLabel(key)}の絞り込みを外す`}>
+                  ×
+                </A>
+              </span>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className={`live ${live.on ? "is-on" : ""}`}
+            onClick={() => setLive(!live.on)}
+            aria-pressed={live.on}
+            title={live.on ? "新着の反映を止める" : "新着の反映を再開する"}
           >
-            {p.label}
-          </A>
-        ))}
-        {custom && (
-          <span className="chip">
-            {fmtMinute(Number(params.from) * 1000)} から {fmtMinute(Number(params.to) * 1000)}
-            <A to={href(path, without("from", "to"))} className="chip-x" title="期間の指定を外す">
-              ×
-            </A>
-          </span>
-        )}
-      </nav>
-
-      <div className="chips">
-        {Object.entries(filters).map(([key, value]) => (
-          <span className="chip" key={key}>
-            <span className="chip-key">{fieldLabel(key)}</span>
-            {valueLabel(key, value)}
-            <A to={href(path, without(key))} className="chip-x" title={`${fieldLabel(key)}の絞り込みを外す`}>
-              ×
-            </A>
-          </span>
-        ))}
-      </div>
-
-      <button
-        type="button"
-        className={`live ${live.on ? "is-on" : ""}`}
-        onClick={() => setLive(!live.on)}
-        aria-pressed={live.on}
-        title={live.on ? "新着の反映を止める" : "新着の反映を再開する"}
+            <span className={`live-lamp ${live.on && live.connected ? "is-beating" : ""}`} aria-hidden="true" />
+            {live.on ? (live.connected ? "ライブ" : "接続しています") : "一時停止中"}
+          </button>
+        </>
+      )}
+      <A
+        to={href("/account", scope(params))}
+        className={`account-link ${account ? "is-on" : ""} ${account ? "push-right" : ""}`}
+        title="パスワード、トークン、ユーザーの管理"
       >
-        <span className={`live-lamp ${live.on && live.connected ? "is-beating" : ""}`} aria-hidden="true" />
-        {live.on ? (live.connected ? "ライブ" : "接続しています") : "一時停止中"}
-      </button>
+        {me ? me.name : "アカウント"}
+      </A>
       {auth === "in" && (
         <button type="button" className="logout" onClick={() => void logout()}>
           ログアウト

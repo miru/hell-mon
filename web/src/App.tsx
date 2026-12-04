@@ -10,6 +10,7 @@ import { useLoc } from "./nav";
 import { EventsPage } from "./pages/EventsPage";
 import { IpPage } from "./pages/IpPage";
 import { MapPage } from "./pages/MapPage";
+import { AccountPage } from "./pages/AccountPage";
 import { Overview } from "./pages/Overview";
 
 /** 新着が届いたら集計を読み直す。続けて届いても 5 秒に 1 回まで */
@@ -68,6 +69,7 @@ function Dashboard() {
   if (path.startsWith("/ip/")) page = <IpPage ip={decodeURIComponent(path.slice(4))} />;
   else if (path === "/events") page = <EventsPage />;
   else if (path === "/map") page = <MapPage />;
+  else if (path === "/account") page = <AccountPage />;
 
   return (
     <MotionConfig reducedMotion="user">
