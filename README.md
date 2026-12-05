@@ -824,6 +824,8 @@ hell-mon は、作者が自分の VPS のために書いた監査のツール（
 
 ## 開発
 
+ブランチは 2 つ。`main` はリリースしたもので、直接は変えない。作業は `develop` から作業用のブランチを切り、`develop` へのプルリクエストにする。リリースするときに `develop` を `main` へマージする。
+
 ```
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
