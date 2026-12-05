@@ -102,6 +102,7 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | `[[pipeline]]` `host` | 文字列 | 無し | ingest |
 | `[[pipeline]]` `root` | パス | （必須） | ingest |
 | `[[pipeline]]` `format` | 文字列 | 無し | ingest（serve、mcp も存在を確かめる） |
+| `[[pipeline]]` `per_host` | 真偽 | `false` | ingest |
 | [`[formats]`](#formats) `dir` | パス | 無し | ingest、serve、mcp |
 | [`[server]`](#server) `listen` | 文字列か配列 | `"127.0.0.1:8317"` | serve |
 | `[server]` `allowed_hosts` | 文字列の配列 | `[]` | serve |
@@ -110,6 +111,7 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | `[server.tls]` `key` | パス | （節を書くなら必須） | serve |
 | [`[geoip]`](#geoip) `database` | パス | 無し（地図と国は出ない） | serve、mcp |
 | `[geoip]` `home` | `{ lat, lon, label }` | 無し（宛先アドレスから引く） | serve |
+| `[geoip.homes]` `<ホスト名>` | `{ lat, lon, label }` | 無し（`home`、それも無ければ宛先アドレスから引く） | serve |
 | [`[mcp]`](#mcp) `max_output_chars` | 整数 | `50000` | serve（`/mcp`）、mcp |
 | [`[virustotal]`](#virustotal) `api_key` | 文字列 | 無し（引かない） | serve、mcp |
 | `[virustotal]` `cache_days` | 整数 | `7` | serve、mcp |
@@ -150,6 +152,12 @@ name = "fortigate"
 host = "fgt-edge"
 root = "/Volumes/Data/fortigate-logs"
 format = "fortigate"
+
+# ホストごとに分けたフォルダ (hell-mon の受け口が書く形) を、1 つでまとめて読む
+[[pipeline]]
+name = "sources"
+root = "/var/log/hell-mon-sources"
+per_host = true
 ```
 
 | 項目 | 意味 |
@@ -157,10 +165,12 @@ format = "fortigate"
 | `name` | このパイプラインの名前。イベントの `source` に入り、画面や API の絞り込みに使う。空にせず、パイプラインどうしで重ねない |
 | `host` | ログを出したホストの名前。rsyslog が書いた行にはホスト名が無いので、ここで与える。行の中にホスト名の項目があるもの（FortiGate の `devname` など）は、そちらを使う |
 | `root` | `<root>/YYYY/MM/DD/<プログラム名>.log` の `<root>`。hell-mon はこのフォルダを読むだけで、何も書かない |
+| `per_host` | `true` にすると、`root` を `<root>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log` のようにホストごとに分けた置き場として読み、ホスト名はフォルダの名前から取る（`host` は書かない）。hell-mon の受け口（`hellmon_receiver`）が書く形で、サーバーを足しても設定を書き足さなくてよい。名前が `.` で始まるフォルダと数字だけのフォルダは読まない |
 | `format` | このフォルダのログの形式（パーサーの id）。書くと、ファイル名に関わらずすべての `*.log` をこの形式で読む。書かなければ、ファイル名（プログラム名）に合うパーサーが読み、合うものが無いファイルは読まない。使える id は `hell-mon parsers` で一覧できる |
 
 変えるときの注意:
 
+- 1 つのパイプラインで読んだイベントの `source` は同じ（パイプラインの名前）。サーバーを見分けるのは `host` で、画面のホストの切り替え、REST API の `host=`、MCP の `host:<名前>` に使う
 - `name` はあとから変えない。どこまで読んだかの控えは「パイプラインの名前 + `YYYY/MM/DD/<プログラム名>.log`」で覚えているので、名前を変えるとすべてのファイルを頭から読み直し、同じイベントが二重に入る。前の名前で入ったイベントも、前の名前のまま残る
 - `root` は変えてもよい。控えは `root` からの相対パスで覚えているので、ログを別のディスクに移して `root` を書き換えても、続きから読む
 - `host` と `format` を変えると、そのあとに読む行から新しい値で入る。すでに入ったイベントは変わらない
@@ -251,12 +261,17 @@ key = "~/Library/Application Support/hell-mon/tls/key.pem"
 [geoip]
 database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"
 home = { lat = 35.68, lon = 139.76, label = "helium" }
+
+# ホストごとの場所。ここに無いホストは home に集まる
+[geoip.homes]
+web1 = { lat = 50.11, lon = 8.68, label = "Frankfurt" }
 ```
 
 | 項目 | 意味 |
 |---|---|
 | `database` | MaxMind DB 形式（`.mmdb`）の City のデータベース。DB-IP City Lite（`tools/fetch-geoip.sh` が取ってくるもの）か GeoLite2 City。書かなければ地図と国は出ないが、ほかは動く |
-| `home` | 地図で線が集まる先（サーバーのある場所）。`lat` は緯度（北が正、-90〜90）、`lon` は経度（東が正、-180〜180）、`label` は地図に出す名前（省いてよい）。書かなければ、ファイアウォールのログでいちばん多い宛先アドレスの場所を使う |
+| `home` | 地図で線が集まる先（サーバーのある場所）。`lat` は緯度（北が正、-90〜90）、`lon` は経度（東が正、-180〜180）、`label` は地図に出す名前（省いてよい）。`homes` に書いていないホストはここに集まる。どちらにも書かなければ、そのホストのファイアウォールのログでいちばん多い宛先アドレスの場所を使う |
+| `homes` | ホストごとの場所。`[geoip.homes]` の下に `<ホスト名> = { lat, lon, label }` を並べる。ホストが複数あると、地図は送信元からそれぞれのホストの場所へ線を引き、サーバーの印にホスト名を出す |
 
 - `install.yml` が `database` の行を足し、月に 1 回（3 日の 4:20）ファイルを新しくする。ファイルが新しくなると、`serve` と `mcp` は 60 秒以内に読み直す
 - 国はイベントに保存しているのではなく、集計のときに引いている。データベースを新しくすると、過去のイベントの国も新しいデータで出る
@@ -367,6 +382,10 @@ key = "~/Library/Application Support/hell-mon/tls/key.pem"
 ### 読むログのフォルダを足す
 
 `[[pipeline]]` を 1 つ足し、`hell-mon parsers > /dev/null` で確かめてから `ingest` を起動し直す（`format` を使ったなら `serve` も）。
+
+### サーバーを足す
+
+受け口（`/var/log/hell-mon-sources` など）を `per_host = true` のパイプラインで読んでいれば、設定は変えなくてよい。新しいサーバーのフォルダができると、次の取り込みから読む。サーバーごとにパイプラインを書いているなら、`[[pipeline]]` を 1 つ足す。地図の場所を決めたいときは `[geoip.homes]` に足して `serve` を起動し直す。
 
 ### VirusTotal を使い始める
 

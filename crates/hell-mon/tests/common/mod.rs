@@ -77,6 +77,7 @@ pub async fn state_with_geo(geo: Geo) -> (tempfile::TempDir, AppState) {
         host: Some("helium".into()),
         root,
         format: None,
+        per_host: false,
     };
     run_once(&pipeline, &parsers, &store).await.unwrap();
     let geo = Arc::new(geo);

@@ -1,6 +1,7 @@
 //! 設定ファイル (`config.toml`)。例はリポジトリの `config.example.toml`。
 //! 項目を足したり既定の値を変えたりしたら、説明書の `docs/config.md` も直す。
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -109,8 +110,11 @@ pub struct GeoIp {
     /// MaxMind DB 形式 (`.mmdb`) の City データベース。GeoLite2 City か DB-IP City Lite。
     /// 書かなければ地図は出ない。先頭の `~/` はホームに置き換える
     pub database: Option<PathBuf>,
-    /// 地図で線が集まる先 (サーバーのある場所)。書かなければ、いちばん多い宛先アドレスから引く
+    /// 地図で線が集まる先 (サーバーのある場所)。`homes` に書いていないホストはここに集まる。
+    /// どちらにも書かなければ、そのホストでいちばん多い宛先アドレスから引く
     pub home: Option<HomeConfig>,
+    /// ホストごとの場所。キーはホスト名 (`[geoip.homes] web1 = { lat = …, lon = … }`)
+    pub homes: BTreeMap<String, HomeConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -256,10 +260,15 @@ where
 pub struct Pipeline {
     /// `LogEvent::source` に入る名前。チェックポイントのキーにもなるので、あとから変えない
     pub name: String,
-    /// ログを出したホスト名 (行の外枠にホスト名は無い)
+    /// ログを出したホスト名 (行の外枠にホスト名は無い)。`per_host` のときは書かない
     pub host: Option<String>,
     /// `<root>/YYYY/MM/DD/<プログラム名>.log` の `<root>`
     pub root: PathBuf,
+    /// true なら、`<root>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log` のようにホストごとに分けた
+    /// 置き場として読み、ホスト名はフォルダの名前から取る (hell-mon の受け口が書く形)。
+    /// ホストが増えても設定を書き足さなくてよい
+    #[serde(default)]
+    pub per_host: bool,
     /// このフォルダのログの形式 (パーサーの id。`fortigate` など)。書くと、ファイル名に関わらず
     /// すべての `*.log` をこの形式で読む。書かなければ、プログラム名に合うパーサーが読む
     #[serde(default)]
@@ -323,9 +332,17 @@ impl Config {
         if let Some(path) = &mut config.geoip.database {
             *path = expand_home(path);
         }
-        if let Some(home) = &config.geoip.home {
+        let homes = config.geoip.home.iter().map(|h| ("home".to_owned(), h));
+        let homes = homes.chain(
+            config
+                .geoip
+                .homes
+                .iter()
+                .map(|(host, h)| (format!("homes の {host}"), h)),
+        );
+        for (name, home) in homes {
             if !(-90.0..=90.0).contains(&home.lat) || !(-180.0..=180.0).contains(&home.lon) {
-                bail!("[geoip] home の lat は -90 から 90、lon は -180 から 180");
+                bail!("[geoip] {name} の lat は -90 から 90、lon は -180 から 180");
             }
         }
         if !crate::mcp::MAX_OUTPUT_CHARS_RANGE.contains(&config.mcp.max_output_chars) {
@@ -350,6 +367,16 @@ impl Config {
         }
         if config.pipelines.is_empty() {
             bail!("[[pipeline]] が 1 つも無い");
+        }
+        if let Some(p) = config
+            .pipelines
+            .iter()
+            .find(|p| p.per_host && p.host.is_some())
+        {
+            bail!(
+                "pipeline {} : per_host = true のときは host を書かない (ホスト名はフォルダの名前から取る)",
+                p.name
+            );
         }
         let mut names: Vec<_> = config.pipelines.iter().map(|p| p.name.as_str()).collect();
         names.sort_unstable();
@@ -498,6 +525,28 @@ mod tests {
         assert!(Config::parse(&format!(
             "{base}[geoip]\nhome = {{ lat = 135.0, lon = 0.0 }}\n"
         ))
+        .is_err());
+        let homes = Config::parse(&format!(
+            "{base}[geoip.homes]\nweb1 = {{ lat = 50.1, lon = 8.7, label = 'Frankfurt' }}\n"
+        ))
+        .unwrap();
+        assert_eq!(homes.geoip.homes["web1"].lon, 8.7);
+        assert!(Config::parse(&format!(
+            "{base}[geoip.homes]\nweb1 = {{ lat = 0.0, lon = 200.0 }}\n"
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn per_host_pipeline() {
+        let config = Config::parse(
+            "database = 'a.db'\n[[pipeline]]\nname = 'sources'\nroot = '/var/log/hell-mon-sources'\nper_host = true\n",
+        )
+        .unwrap();
+        assert!(config.pipelines[0].per_host);
+        assert!(Config::parse(
+            "database = 'a.db'\n[[pipeline]]\nname = 's'\nroot = '/a'\nper_host = true\nhost = 'x'\n",
+        )
         .is_err());
     }
 }

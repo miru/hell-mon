@@ -38,7 +38,7 @@ pub const SYNTAX: &str = "\
 - 並べて書くと AND になる。強さは NOT、AND、OR の順。`kind:sshd (action:login_fail OR action:invalid_user)`
 
 項目: `source` `kind` `action` `severity` `host` `src_ip` `src_port` `dst_ip` `dst_port` `proto` \
-`raw` `attr.<名前>` `country` `city`。`kind` `action` `src_ip` `dst_port` `proto` だけの式は事前集計の表から読むので速い。";
+`raw` `attr.<名前>` `country` `city`。`host` `kind` `action` `src_ip` `dst_port` `proto` だけの式は事前集計の表から読むので速い。";
 
 const MAX_LEN: usize = 4000;
 const MAX_TERMS: usize = 64;
@@ -144,7 +144,8 @@ impl Field {
     fn in_rollup(&self) -> bool {
         matches!(
             self,
-            Field::Kind
+            Field::Host
+                | Field::Kind
                 | Field::Action
                 | Field::SrcIp
                 | Field::DstPort
@@ -188,7 +189,12 @@ pub const COLUMNS: &[Column] = &[
         false,
         "重さ (info / notice / warn / alert)",
     ),
-    col("host", "string", false, "ログを出したホスト"),
+    col(
+        "host",
+        "string",
+        true,
+        "ログを出したホスト (サーバーや機器の名前)",
+    ),
     col("src_ip", "ip", true, "送信元アドレス"),
     col("src_port", "port", false, "送信元ポート"),
     col("dst_ip", "ip", false, "宛先アドレス"),

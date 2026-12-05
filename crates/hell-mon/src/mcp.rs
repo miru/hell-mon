@@ -63,6 +63,10 @@ const INSTRUCTIONS: &str = "\
 hell-mon は、サーバーに届いた nftables (ファイアウォール)、sshd、sudo、nginx などのログを集計したもの。\
 ツールはどれも読むだけで、何も変えない。
 
+- ログは複数のサーバーや機器 (ホスト) から届くことがある。どのホストがあるかは list_sources の hosts。\
+1 台に絞るときは filter に `host:web1`、ホストごとに比べるときは aggregate の group_by に `host` を使う。\
+get_summary の hosts はホストごとの件数。ホストを書かなければ、すべてのホストを合わせた数になる
+
 - まず list_sources で、ログの種類 (kind)、絞り込みに使える項目、式の書き方を確かめる
 - get_summary で全体をつかみ、aggregate で上位や時系列を出し、search_events で 1 件ずつ読み、\
 lookup_ip で 1 つの送信元を調べる
@@ -106,7 +110,8 @@ pub struct SummaryArgs {
 pub struct AggregateArgs {
     /// `count` (イベントの件数。既定) か `unique_src_ips` (送信元アドレスの種類の数)
     pub metric: Option<String>,
-    /// 切り口。3 つまで: `kind` `action` `src_ip` `dst_port` `proto` `severity` `dst_ip`
+    /// 切り口。3 つまで: `host` (ログを出したサーバーや機器) `kind` `action` `src_ip` `dst_port`
+    /// `proto` `severity` `dst_ip`
     /// `attr.<名前>` (例: `attr.user`、`attr.status`) `country` `city` (送信元の国と都市。
     /// 国は 2 文字のコードで、場所が分からない送信元は null)。空なら全体を 1 つの数にする
     #[serde(default, deserialize_with = "list_or_text")]
@@ -670,6 +675,8 @@ impl HellMonMcp {
         out["filter_syntax"] = json!(filter::SYNTAX);
         out["hint"] = json!(
             "parsers の id がイベントの kind。fields は attr.<name> として絞り込みと切り口に使える。\
+             hosts はログを送ってきたホストで、host:<名前> で絞り、group_by の host で分けられる。\
+             last_seen が古いホストは、ログが届かなくなっているかもしれない。\
              geoip が null でなければ、country と city を絞り込みと切り口に使える"
         );
         Ok(out)
@@ -784,7 +791,8 @@ impl HellMonMcp {
             format!(
                 "hell-mon のツールを使って、直近 {range} のサーバーのログの日報を日本語で書いてください。\n\n\
                  手順:\n\
-                 1. list_sources で、ログの種類と項目、取り込みが止まっていないかを確かめる\n\
+                 1. list_sources で、ログの種類と項目、ホストの一覧、取り込みが止まっていないか\
+                 (hosts の last_seen) を確かめる。ホストが複数あれば、ホストごとの違いにも触れる\n\
                  2. get_summary (range=\"{range}\") で全体の件数と、直前の期間からの増減を見る\n\
                  3. aggregate で、遮断の多い送信元 (group_by=[\"src_ip\"], filter=\"action:drop\")、\
                  狙われた宛先ポート、送信元の国 (geo_summary。目立つ国は country を付けて中身を見る)、\

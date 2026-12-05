@@ -20,6 +20,13 @@ root = "/Volumes/Data/helium-logs"
 
 # 機器のログ。format を書くと、このフォルダの *.log をファイル名に関わらずその形式で読む。
 # 形式の一覧は hell-mon parsers、定義の書き方は formats/README.md
+# ホストごとに分けたフォルダ (<root>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log。hell-mon の受け口が書く形) を
+# 1 つでまとめて読む。ホスト名はフォルダの名前から取るので host は書かない。サーバーを足しても書き足さなくてよい
+# [[pipeline]]
+# name = "sources"
+# root = "/var/log/hell-mon-sources"
+# per_host = true
+
 # [[pipeline]]
 # name = "fortigate"
 # host = "fgt-edge"                    # 行にホスト名の項目があれば、そちらを使う
@@ -55,6 +62,8 @@ root = "/Volumes/Data/helium-logs"
 #                                                                                 # GeoLite2-City.mmdb も同じ形式なので使える
 # home = { lat = 35.68, lon = 139.76, label = "helium" }   # 線が集まる先 (サーバーの場所)。書かなければ、
 #                                                          # ファイアウォールでいちばん多い宛先アドレスから引く
+# [geoip.homes]                                            # ホストごとの場所。ここに無いホストは home に集まる
+# web1 = { lat = 50.11, lon = 8.68, label = "Frankfurt" }
 
 # MCP サーバー (hell-mon mcp と serve の /mcp)。書かなければ下の既定で動く
 # [mcp]

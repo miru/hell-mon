@@ -38,6 +38,7 @@ async fn ingests_resumes_and_rolls_up() {
         host: Some("helium".into()),
         root: root.clone(),
         format: None,
+        per_host: false,
     };
     let parsers = hell_mon::builtin_parsers();
     let store = SqliteStore::open(&dir.path().join("db/hell-mon.db"))
@@ -162,6 +163,7 @@ async fn missing_root_is_an_error() {
         host: None,
         root: dir.path().join("nope"),
         format: None,
+        per_host: false,
     };
     let store = SqliteStore::open(&dir.path().join("a.db")).await.unwrap();
     assert!(run_once(&pipeline, &hell_mon::builtin_parsers(), &store)
@@ -179,6 +181,7 @@ async fn masks_secrets_and_leaves_log_files_untouched() {
         host: Some("helium".into()),
         root: root.clone(),
         format: None,
+        per_host: false,
     };
     let store = SqliteStore::open(&dir.path().join("hell-mon.db"))
         .await
@@ -376,4 +379,134 @@ fn user_definitions_override_builtin_ones() {
         .collect();
     assert_eq!(versions, ["mine"]);
     assert!(parsers.handles_program("myapp"));
+}
+
+/// ホストごとに分けた置き場 (`<root>/<ホスト名>/YYYY/MM/DD`) を 1 つのパイプラインで読み、
+/// ホスト名はフォルダの名前から取る。事前集計もホストごとに分かれる。
+#[tokio::test]
+async fn per_host_pipeline_takes_host_from_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sources");
+    append(
+        &root,
+        "helium/2026/12/02/kernel.log",
+        "2026-12-02T03:14:15+09:00 kern.warning kernel: [UFW BLOCK] IN=ens3 OUT= SRC=203.0.113.5 DST=198.51.100.20 LEN=44 PROTO=TCP SPT=51234 DPT=3389 SYN URGP=0\n",
+    );
+    append(
+        &root,
+        "web1/2026/12/02/sshd.log",
+        "2026-12-02T09:06:00+09:00 authpriv.info sshd[1310]: Failed password for root from 203.0.113.5 port 4242 ssh2\n\
+         2026-12-02T09:06:01+09:00 authpriv.info sshd[1310]: Failed password for root from 203.0.113.5 port 4242 ssh2\n",
+    );
+    let pipeline = Pipeline {
+        name: "sources".into(),
+        host: None,
+        root,
+        format: None,
+        per_host: true,
+    };
+    let store = SqliteStore::open(&dir.path().join("hell-mon.db"))
+        .await
+        .unwrap();
+    let parsers = hell_mon::builtin_parsers();
+    let stats = run_once(&pipeline, &parsers, &store).await.unwrap();
+    assert_eq!(stats.events, 3);
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT host, count(*) FROM events GROUP BY host ORDER BY host")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows, [("helium".into(), 1), ("web1".into(), 2)]);
+    let rollup: Vec<(String, i64)> =
+        sqlx::query_as("SELECT host, SUM(count) FROM rollup_1d GROUP BY host ORDER BY host")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(rollup, rows);
+    let keys: Vec<String> = sqlx::query_scalar("SELECT file FROM checkpoints ORDER BY file")
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        keys,
+        ["helium/2026/12/02/kernel.log", "web1/2026/12/02/sshd.log"]
+    );
+    // 2 回目は何も増えない
+    assert_eq!(
+        run_once(&pipeline, &parsers, &store).await.unwrap(),
+        Stats::default()
+    );
+}
+
+/// 事前集計の 1 行 (bucket, host, kind, action, src_ip, dst_port, proto, count)
+type RollupRow = (i64, String, String, String, String, i64, String, i64);
+
+/// ホストの無い前の版の事前集計からは、events から数え直して同じ件数になる
+#[tokio::test]
+async fn migration_rebuilds_rollups_with_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sources");
+    append(
+        &root,
+        "helium/2026/12/02/kernel.log",
+        "2026-12-02T03:14:15+09:00 kern.warning kernel: [UFW BLOCK] IN=ens3 OUT= SRC=203.0.113.5 DST=198.51.100.20 LEN=44 PROTO=TCP SPT=51234 DPT=3389 SYN URGP=0\n\
+         2026-12-02T03:14:16.5+09:00 kern.warning kernel: [UFW BLOCK] IN=ens3 OUT= SRC=203.0.113.5 DST=198.51.100.20 LEN=44 PROTO=TCP SPT=51234 DPT=3389 SYN URGP=0\n\
+         2026-12-02T05:00:00+09:00 kern.warning kernel: [UFW BLOCK] IN=ens3 OUT= SRC=203.0.113.6 DST=198.51.100.20 LEN=44 PROTO=UDP SPT=1 DPT=53 URGP=0\n",
+    );
+    append(
+        &root,
+        "web1/2026/12/03/sshd.log",
+        "2026-12-03T09:06:00+09:00 authpriv.info sshd[1310]: Failed password for root from 203.0.113.5 port 4242 ssh2\n",
+    );
+    let path = dir.path().join("hell-mon.db");
+    let pipeline = Pipeline {
+        name: "sources".into(),
+        host: None,
+        root,
+        format: None,
+        per_host: true,
+    };
+    let dump = |pool: sqlx::SqlitePool| async move {
+        let mut all = Vec::new();
+        for table in ["rollup_1m", "rollup_1h", "rollup_1d"] {
+            let rows: Vec<RollupRow> = sqlx::query_as(&format!(
+                "SELECT bucket, host, kind, action, src_ip, dst_port, proto, count FROM {table} \
+                     ORDER BY 1, 2, 3, 4, 5, 6, 7"
+            ))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            all.push(rows);
+        }
+        all
+    };
+    let before = {
+        let store = SqliteStore::open(&path).await.unwrap();
+        run_once(&pipeline, &hell_mon::builtin_parsers(), &store)
+            .await
+            .unwrap();
+        let before = dump(store.pool().clone()).await;
+        // 前の版 (ホストの無い事前集計) に戻す
+        let old = "(bucket INTEGER NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, \
+                   src_ip TEXT NOT NULL, dst_port INTEGER NOT NULL, proto TEXT NOT NULL, \
+                   count INTEGER NOT NULL, \
+                   PRIMARY KEY (bucket, kind, action, src_ip, dst_port, proto)) WITHOUT ROWID";
+        for table in ["rollup_1m", "rollup_1h", "rollup_1d"] {
+            sqlx::raw_sql(&format!("DROP TABLE {table}; CREATE TABLE {table} {old};"))
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        sqlx::raw_sql("DROP INDEX events_host_ts; PRAGMA user_version = 3;")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        store.pool().close().await;
+        before
+    };
+    // 03:14:15 と 03:14:16.5 は同じ 1 分にまとまる
+    assert_eq!(before[0].len(), 3);
+    assert_eq!(before[0][0].7, 2);
+    let store = SqliteStore::open(&path).await.unwrap();
+    assert_eq!(dump(store.pool().clone()).await, before);
 }

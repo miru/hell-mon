@@ -276,6 +276,27 @@ button {
   color: var(--page);
   font-weight: 500;
 }
+.host-pick select {
+  padding: 4px 28px 4px 12px;
+  border: 1px solid var(--axis);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  max-width: 14em;
+  cursor: pointer;
+}
+.host-pick select:hover {
+  border-color: var(--muted);
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 .chips {
   display: flex;
   flex-wrap: wrap;

@@ -145,6 +145,39 @@ CREATE TABLE api_tokens (
     UNIQUE (user_id, name)
 );
 "#,
+    r#"
+-- 事前集計にホストを足す (複数のサーバーのログを、サーバーごとに速く数えるため)。
+-- 主キーが変わるので表を作り直し、events から数え直す (events は消さないので、数え直せば元と同じになる)
+DROP TABLE rollup_1m;
+DROP TABLE rollup_1h;
+DROP TABLE rollup_1d;
+CREATE TABLE rollup_1m (
+    bucket INTEGER NOT NULL, host TEXT NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL,
+    src_ip TEXT NOT NULL, dst_port INTEGER NOT NULL, proto TEXT NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY (bucket, host, kind, action, src_ip, dst_port, proto)
+) WITHOUT ROWID;
+CREATE TABLE rollup_1h (
+    bucket INTEGER NOT NULL, host TEXT NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL,
+    src_ip TEXT NOT NULL, dst_port INTEGER NOT NULL, proto TEXT NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY (bucket, host, kind, action, src_ip, dst_port, proto)
+) WITHOUT ROWID;
+CREATE TABLE rollup_1d (
+    bucket INTEGER NOT NULL, host TEXT NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL,
+    src_ip TEXT NOT NULL, dst_port INTEGER NOT NULL, proto TEXT NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY (bucket, host, kind, action, src_ip, dst_port, proto)
+) WITHOUT ROWID;
+INSERT INTO rollup_1m
+    SELECT (ts / 1000) - ((ts / 1000) % 60), COALESCE(host, ''), kind, COALESCE(action, ''),
+           COALESCE(src_ip, ''), COALESCE(dst_port, -1), COALESCE(proto, ''), COUNT(*)
+    FROM events GROUP BY 1, 2, 3, 4, 5, 6, 7;
+INSERT INTO rollup_1h
+    SELECT bucket - (bucket % 3600), host, kind, action, src_ip, dst_port, proto, SUM(count)
+    FROM rollup_1m GROUP BY 1, 2, 3, 4, 5, 6, 7;
+INSERT INTO rollup_1d
+    SELECT bucket - (bucket % 86400), host, kind, action, src_ip, dst_port, proto, SUM(count)
+    FROM rollup_1h GROUP BY 1, 2, 3, 4, 5, 6, 7;
+CREATE INDEX events_host_ts ON events (host, ts);
+"#,
 ];
 
 /// 事前集計の表と、区間の長さ (秒)
@@ -157,6 +190,7 @@ struct RollupKey<'a> {
     table: usize,
     /// 区間の始まり (UNIX 時刻の秒)
     bucket: i64,
+    host: &'a str,
     kind: &'a str,
     action: &'a str,
     src_ip: String,
@@ -260,6 +294,7 @@ impl EventStore for SqliteStore {
                 let key = RollupKey {
                     table,
                     bucket: secs.div_euclid(width) * width,
+                    host: ev.host.as_deref().unwrap_or(""),
                     kind: &ev.kind,
                     action: ev.action.as_deref().unwrap_or(""),
                     src_ip: src_ip.clone().unwrap_or_default(),
@@ -273,14 +308,15 @@ impl EventStore for SqliteStore {
         for (key, count) in rollups {
             // 表の名前は ROLLUPS の定数なので文字列に埋めてよい
             let sql = format!(
-                "INSERT INTO {} (bucket, kind, action, src_ip, dst_port, proto, count) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT (bucket, kind, action, src_ip, dst_port, proto) \
+                "INSERT INTO {} (bucket, host, kind, action, src_ip, dst_port, proto, count) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (bucket, host, kind, action, src_ip, dst_port, proto) \
                  DO UPDATE SET count = count + excluded.count",
                 ROLLUPS[key.table].0
             );
             sqlx::query(&sql)
                 .bind(key.bucket)
+                .bind(key.host)
                 .bind(key.kind)
                 .bind(key.action)
                 .bind(key.src_ip)

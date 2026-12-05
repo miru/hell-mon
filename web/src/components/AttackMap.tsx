@@ -46,11 +46,22 @@ interface Node {
   bx: number;
   by: number;
   r: number;
+  /** 線を引く先 (`homes` の番号) と件数。多い順 */
+  targets: { to: number; count: number }[];
+}
+
+/** 線が集まる先 (サーバー) の、拡大する前の座標 */
+interface HomeSpot {
+  bx: number;
+  by: number;
+  label: string;
 }
 
 interface Packet {
   bx: number;
   by: number;
+  /** 着く先 (`homes` の番号) */
+  to: number;
   kind: string;
   start: number;
   dur: number;
@@ -141,6 +152,19 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
 
   const home = data.home;
   const center = centerLon(home);
+  // 線が集まる先。ホストごとの場所があればそれぞれ、無ければ 1 つだけ
+  const homeList = useMemo(() => {
+    const list = (data.homes ?? []).filter((h) => h.home);
+    if (list.length) {
+      const many = list.length > 1;
+      return list.map((h) => ({
+        host: h.host,
+        home: h.home!,
+        label: many ? (h.host ?? "ホスト不明") : (h.home!.label ?? h.host ?? "サーバー"),
+      }));
+    }
+    return home ? [{ host: null as string | null, home, label: home.label ?? "サーバー" }] : [];
+  }, [data.homes, home]);
   const projection = useMemo<GeoProjection | null>(() => {
     if (size.w < 10 || size.h < 10) return null;
     const pad = compact ? 6 : 12;
@@ -170,7 +194,15 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
       const count = kinds.reduce((sum, k) => sum + k.count, 0);
       const xy = projection([place.lon, place.lat]);
       if (!count || !xy) continue;
-      nodes.push({ place, key: placeKey(place), count, kinds, bx: xy[0], by: xy[1], r: 0 });
+      // 宛先のホストの場所へ。場所の分からないホストの分は、いちばん多いホストへまとめる
+      const to = new Map<number, number>();
+      for (const h of place.hosts ?? []) {
+        const at = Math.max(0, homeList.findIndex((x) => x.host === h.host));
+        to.set(at, (to.get(at) ?? 0) + h.count);
+      }
+      if (!to.size) to.set(0, count);
+      const targets = [...to.entries()].map(([i, c]) => ({ to: i, count: c })).sort((a, b) => b.count - a.count);
+      nodes.push({ place, key: placeKey(place), count, kinds, bx: xy[0], by: xy[1], r: 0, targets });
     }
     nodes.sort((a, b) => b.count - a.count);
     const max = nodes[0]?.count ?? 1;
@@ -182,11 +214,18 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
     const cumulative: number[] = [];
     let acc = 0;
     for (const n of nodes) cumulative.push((acc += n.count));
-    const homeXY = home ? projection([home.lon, home.lat]) : null;
-    return { nodes, max, total, cumulative, home: homeXY ? { bx: homeXY[0], by: homeXY[1] } : null };
-  }, [data.places, hidden, projection, home, compact, size.w]);
+    const homes: HomeSpot[] = [];
+    for (const h of homeList) {
+      const xy = projection([h.home.lon, h.home.lat]);
+      homes.push(xy ? { bx: xy[0], by: xy[1], label: h.label } : { bx: NaN, by: NaN, label: h.label });
+    }
+    const ok = homes.length > 0 && homes.every((h) => Number.isFinite(h.bx));
+    return { nodes, max, total, cumulative, homes: ok ? homes : [] };
+  }, [data.places, hidden, projection, homeList, compact, size.w]);
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
+  const homeHostsRef = useRef<(string | null)[]>([]);
+  homeHostsRef.current = homeList.map((h) => h.host);
 
   // 新着のイベント: 送信元の場所を引いて、その場所から光を飛ばす
   useBatches(
@@ -195,6 +234,7 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
       if (!events.length) return;
       void lookupPlaces(events.map((e) => e.src_ip!)).then((places) => {
         const proj = projectionRef.current;
+        const hosts = homeHostsRef.current;
         const now = performance.now();
         const hits: LiveHit[] = [];
         for (const event of events) {
@@ -205,7 +245,8 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
           if (!xy || reducedMotion()) continue;
           // 1 回分は 1 秒のあいだに届いたものなので、その幅に散らす
           const start = now + Math.random() * 900;
-          packets.current.push({ bx: xy[0], by: xy[1], kind: event.kind, start, dur: 1500 + Math.random() * 500, live: true });
+          const to = Math.max(0, hosts.indexOf(event.host));
+          packets.current.push({ bx: xy[0], by: xy[1], to, kind: event.kind, start, dur: 1500 + Math.random() * 500, live: true });
           rings.current.push({ bx: xy[0], by: xy[1], kind: event.kind, start, big: false });
         }
         if (hits.length) onLiveRef.current?.(hits);
@@ -296,25 +337,30 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.lineCap = "round";
 
-      const hx = sc.home ? sx(sc.home.bx) : 0;
-      const hy = sc.home ? sy(sc.home.by) : 0;
+      const homes = sc.homes;
+      const hasHome = homes.length > 0;
+      const spot = (to: number) => homes[to] ?? homes[0]!;
 
-      // 件数の多い場所からサーバーへの、薄い線
-      if (sc.home) {
+      // 件数の多い場所からサーバーへの、薄い線 (ホストが複数あれば、それぞれへ)
+      if (hasHome) {
         const arcs = sc.nodes.slice(0, compact ? 24 : 70);
         for (let i = arcs.length - 1; i >= 0; i--) {
           const n = arcs[i]!;
           const x = sx(n.bx);
           const y = sy(n.by);
-          if (Math.hypot(hx - x, hy - y) < 6) continue;
           const dim = isSelected && !isSelected(n.place);
-          const [cx, cy] = control(x, y, hx, hy, h);
-          ctx.strokeStyle = alpha(color(n.kinds[0]!.kind), dim ? 0.05 : 0.12 + 0.3 * Math.sqrt(n.count / sc.max));
-          ctx.lineWidth = isSelected && !dim ? 1.6 : 1;
-          ctx.beginPath();
-          ctx.moveTo(x, y);
-          ctx.quadraticCurveTo(cx, cy, hx, hy);
-          ctx.stroke();
+          for (const t of n.targets) {
+            const hx = sx(spot(t.to).bx);
+            const hy = sy(spot(t.to).by);
+            if (Math.hypot(hx - x, hy - y) < 6) continue;
+            const [cx, cy] = control(x, y, hx, hy, h);
+            ctx.strokeStyle = alpha(color(n.kinds[0]!.kind), dim ? 0.05 : 0.12 + 0.3 * Math.sqrt(t.count / sc.max));
+            ctx.lineWidth = isSelected && !dim ? 1.6 : 1;
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.quadraticCurveTo(cx, cy, hx, hy);
+            ctx.stroke();
+          }
         }
       }
 
@@ -346,7 +392,7 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
       }
 
       // 期間の件数に比例した割合で、光を飛ばす
-      if (!still && sc.home && sc.total > 0) {
+      if (!still && hasHome && sc.total > 0) {
         const rate = Math.min(compact ? 5 : 9, 1 + Math.log10(sc.total + 1) * 1.6);
         debt += (rate * dt) / 1000;
         while (debt >= 1) {
@@ -362,23 +408,28 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
           const n = sc.nodes[lo]!;
           let k = Math.random() * n.count;
           const kind = (n.kinds.find((g) => (k -= g.count) < 0) ?? n.kinds[0]!).kind;
-          const far = Math.hypot(sc.home.bx - n.bx, sc.home.by - n.by) / Math.hypot(w, h);
-          packets.current.push({ bx: n.bx, by: n.by, kind, start: now, dur: 1300 + far * 2600 + Math.random() * 400, live: false });
+          let m = Math.random() * n.targets.reduce((sum, t) => sum + t.count, 0);
+          const to = (n.targets.find((t) => (m -= t.count) < 0) ?? n.targets[0]!).to;
+          const far = Math.hypot(spot(to).bx - n.bx, spot(to).by - n.by) / Math.hypot(w, h);
+          packets.current.push({ bx: n.bx, by: n.by, to, kind, start: now, dur: 1300 + far * 2600 + Math.random() * 400, live: false });
         }
       }
       if (packets.current.length > 600) packets.current = packets.current.slice(-600);
 
-      if (sc.home) {
+      if (hasHome) {
         for (const p of packets.current) {
           const t = (now - p.start) / p.dur;
           if (t < 0) continue;
+          const target = spot(p.to);
           if (t >= 1) {
             if (!p.arrived) {
               p.arrived = true;
-              rings.current.push({ bx: sc.home.bx, by: sc.home.by, kind: p.kind, start: now, big: p.live });
+              rings.current.push({ bx: target.bx, by: target.by, kind: p.kind, start: now, big: p.live });
             }
             continue;
           }
+          const hx = sx(target.bx);
+          const hy = sy(target.by);
           const x0 = sx(p.bx);
           const y0 = sy(p.by);
           const [cx, cy] = control(x0, y0, hx, hy, h);
@@ -425,8 +476,10 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
         ctx.stroke();
       }
 
-      // サーバー
-      if (sc.home) {
+      // サーバー (ホストごと)
+      for (const s of homes) {
+        const hx = sx(s.bx);
+        const hy = sy(s.by);
         ctx.strokeStyle = alpha(text, 0.35);
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -460,7 +513,7 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
         ctx.fillStyle = strong ? text : alpha(text, 0.82);
         ctx.fillText(name, lx, y);
       };
-      if (sc.home) label(home?.label ?? "サーバー", hx, hy, 13, true);
+      for (const s of homes) label(s.label, sx(s.bx), sy(s.by), 13, true);
       const named = isSelected ? sc.nodes.filter((n) => isSelected(n.place)) : sc.nodes;
       for (const n of named.slice(0, compact ? 4 : 9)) {
         label(n.place.city ?? countryName(n.place.country_code, n.place.country), sx(n.bx), sy(n.by), n.r + 5, false);
@@ -488,7 +541,7 @@ export function AttackMap({ data, hidden, selected = null, onSelect, onLive, com
       window.clearInterval(timer);
       mq.removeEventListener("change", retheme);
     };
-  }, [compact, home?.label]);
+  }, [compact]);
 
   // ---- 拡大と移動 ----
   const setView = useCallback((next: View) => {

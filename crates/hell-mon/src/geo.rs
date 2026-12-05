@@ -79,9 +79,12 @@ struct State {
 pub struct Geo {
     path: Option<PathBuf>,
     home: Option<Home>,
+    /// ホストごとに設定ファイルに書いた場所
+    homes: HashMap<String, Home>,
     state: RwLock<State>,
-    /// 宛先アドレスから引いた場所 (設定に無いとき)。見つかったものだけ覚える
-    detected: Mutex<Option<(Instant, Home)>>,
+    /// ホストごとに宛先アドレスから引いた場所 (設定に無いとき)。見つかったものだけ覚える。
+    /// キーはホスト名 (ホストの無いログは空の文字列)
+    detected: Mutex<HashMap<String, (Instant, Home)>>,
 }
 
 impl std::fmt::Debug for Geo {
@@ -124,30 +127,45 @@ impl Geo {
         Geo {
             path,
             home,
+            homes: HashMap::new(),
             state: RwLock::new(State {
                 source,
                 checked: Instant::now(),
             }),
-            detected: Mutex::new(None),
+            detected: Mutex::new(HashMap::new()),
         }
     }
 
-    /// 前に宛先アドレスから引いた場所。`None` なら引き直す
-    pub fn detected_home(&self) -> Option<Option<Home>> {
+    /// ホストごとの場所 (設定ファイルの `[geoip.homes]`) を持たせる
+    pub fn with_homes(mut self, homes: HashMap<String, Home>) -> Self {
+        self.homes = homes;
+        self
+    }
+
+    /// 前にそのホストの宛先アドレスから引いた場所。無いか古ければ `None` (引き直す)
+    pub fn detected_home(&self, host: Option<&str>) -> Option<Home> {
         let detected = self.detected.lock().unwrap();
-        match &*detected {
-            Some((at, home)) if at.elapsed() < HOME_TTL => Some(Some(home.clone())),
+        match detected.get(host.unwrap_or("")) {
+            Some((at, home)) if at.elapsed() < HOME_TTL => Some(home.clone()),
             _ => None,
         }
     }
 
-    pub fn set_detected_home(&self, home: Option<Home>) {
-        *self.detected.lock().unwrap() = home.map(|h| (Instant::now(), h));
+    pub fn set_detected_home(&self, host: Option<&str>, home: Home) {
+        self.detected
+            .lock()
+            .unwrap()
+            .insert(host.unwrap_or("").to_owned(), (Instant::now(), home));
     }
 
-    /// 設定ファイルに書いた、線が集まる先
+    /// 設定ファイルに書いた、線が集まる先 (ホストごとに書いていないホストの分)
     pub fn home(&self) -> Option<&Home> {
         self.home.as_ref()
+    }
+
+    /// そのホストについて設定ファイルに書いた場所。ホストごとのものが無ければ `home`
+    pub fn configured_home(&self, host: Option<&str>) -> Option<&Home> {
+        host.and_then(|h| self.homes.get(h)).or(self.home.as_ref())
     }
 
     /// ファイルが入れ替わっていたら読み直す。確かめるのは 1 分に 1 回まで
@@ -271,6 +289,27 @@ pub struct MapPlace {
     pub groups: Vec<MapGroup>,
     /// 件数の多い送信元。5 つまで
     pub top_ips: Vec<MapIp>,
+    /// 宛先のホストごとの件数。多い順
+    pub hosts: Vec<MapHost>,
+}
+
+/// 宛先のホストごとの件数
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct MapHost {
+    /// ホスト名。ログにホストが無いものは null
+    pub host: Option<String>,
+    pub count: i64,
+}
+
+/// ホストと、その場所 (線が集まる先)
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct HostHome {
+    /// ホスト名。ログにホストが無いものは null
+    pub host: Option<String>,
+    /// 場所の分かった送信元からの件数
+    pub count: i64,
+    /// 分からなければ null
+    pub home: Option<Home>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -290,7 +329,11 @@ pub struct GeoMap {
     /// GeoIP のデータベースを読めているか。false のとき `places` と `countries` は空
     pub available: bool,
     pub database: Option<DatabaseInfo>,
+    /// 線が集まる先。ホストが 1 つならその場所、いくつもあれば件数のいちばん多いホストの場所。
+    /// ホストごとの場所は `homes`
     pub home: Option<Home>,
+    /// ホストごとの場所。件数の多い順。点の `hosts` と合わせて、どこからどのホストへ来たかの線を引く
+    pub homes: Vec<HostHome>,
     /// 送信元アドレスのあるイベントの件数
     pub total: i64,
     /// そのうち場所が分かったもの
@@ -308,11 +351,13 @@ struct Acc {
     count: i64,
     ips: HashMap<String, i64>,
     groups: HashMap<(String, Option<String>), i64>,
+    hosts: HashMap<Option<String>, i64>,
 }
 
 impl Acc {
-    fn add(&mut self, ip: &str, kind: &str, action: Option<&str>, count: i64) {
+    fn add(&mut self, ip: &str, kind: &str, action: Option<&str>, host: Option<&str>, count: i64) {
         self.count += count;
+        *self.hosts.entry(host.map(str::to_owned)).or_default() += count;
         *self.ips.entry(ip.to_owned()).or_default() += count;
         *self
             .groups
@@ -332,6 +377,19 @@ impl Acc {
             .collect();
         groups.sort_by(|a, b| (b.count, &a.kind, &a.action).cmp(&(a.count, &b.kind, &b.action)));
         groups
+    }
+
+    fn hosts(&self) -> Vec<MapHost> {
+        let mut hosts: Vec<MapHost> = self
+            .hosts
+            .iter()
+            .map(|(host, &count)| MapHost {
+                host: host.clone(),
+                count,
+            })
+            .collect();
+        hosts.sort_by(|a, b| (b.count, &a.host).cmp(&(a.count, &b.host)));
+        hosts
     }
 
     fn top_ips(&self, n: usize) -> Vec<MapIp> {
@@ -359,7 +417,7 @@ fn place_key(p: &Place) -> (Option<String>, String) {
 }
 
 impl Geo {
-    /// `src_ip`、`kind`、`action` で集計した行を、場所ごとにまとめる
+    /// `src_ip`、`kind`、`action` (と `host`) で集計した行を、場所ごとにまとめる
     pub fn map(&self, range: TimeRange, rows: &[AggregateRow], limit: usize) -> GeoMap {
         let database = self.info();
         let mut total = 0;
@@ -367,10 +425,13 @@ impl Geo {
         let mut places: HashMap<(Option<String>, String), (Place, Acc)> = HashMap::new();
         let mut countries: HashMap<Option<String>, (Option<String>, Acc)> = HashMap::new();
         let mut cache: HashMap<&str, Option<Place>> = HashMap::new();
+        let mut all = Acc::default();
 
         for row in rows {
-            let [Value::String(ip), kind, action] = row.keys.as_slice() else {
-                continue;
+            let (ip, kind, action, host) = match row.keys.as_slice() {
+                [Value::String(ip), kind, action] => (ip, kind, action, None),
+                [Value::String(ip), kind, action, host] => (ip, kind, action, host.as_str()),
+                _ => continue,
             };
             total += row.value;
             let place = cache
@@ -383,12 +444,13 @@ impl Geo {
                 .entry(place_key(place))
                 .or_insert_with(|| (place.clone(), Acc::default()))
                 .1
-                .add(ip, kind, action, row.value);
+                .add(ip, kind, action, host, row.value);
             countries
                 .entry(place.country_code.clone())
                 .or_insert_with(|| (place.country.clone(), Acc::default()))
                 .1
-                .add(ip, kind, action, row.value);
+                .add(ip, kind, action, host, row.value);
+            all.add(ip, kind, action, host, row.value);
         }
 
         let mut places: Vec<MapPlace> = places
@@ -399,6 +461,7 @@ impl Geo {
                 src_ips: acc.ips.len() as i64,
                 groups: acc.groups(),
                 top_ips: acc.top_ips(5),
+                hosts: acc.hosts(),
             })
             .collect();
         places.sort_by(|a, b| {
@@ -422,11 +485,24 @@ impl Geo {
             .collect();
         countries.sort_by(|a, b| (b.count, &a.code).cmp(&(a.count, &b.code)));
 
+        // 場所は設定に書いたものだけ。宛先アドレスから引く分は呼ぶ側 (web) が埋める
+        let homes: Vec<HostHome> = all
+            .hosts()
+            .into_iter()
+            .map(|h| HostHome {
+                home: self.configured_home(h.host.as_deref()).cloned(),
+                host: h.host,
+                count: h.count,
+            })
+            .collect();
         GeoMap {
             range,
             available: database.is_some(),
             database,
-            home: self.home.clone(),
+            home: homes
+                .first()
+                .map_or_else(|| self.home.clone(), |h| h.home.clone()),
+            homes,
             total,
             located,
             truncated: false,
