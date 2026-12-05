@@ -1,14 +1,14 @@
 //! 全ソース共通の 1 行の外枠。
 //!
-//! Mac の rsyslog (helium-audit の `mac/logs/rsyslog.conf` の `HeliumLine`) は次の形で書く:
+//! 受け口の rsyslog (`ansible/roles/log_receiver` の書式。macOS で手で用意する受け口も同じ形にする) は次の形で書く:
 //!
 //! ```text
-//! <helium の時刻 RFC 3339> <facility>.<severity> <tag><本文>
+//! <送り元の時刻 RFC 3339> <facility>.<severity> <tag><本文>
 //! 2026-12-02T03:14:15+09:00 kern.warning kernel: [UFW BLOCK] IN=ens3 ...
 //! 2026-12-02T09:00:00+09:00 auth.info sshd-session[1234]: Accepted publickey for ...
 //! ```
 //!
-//! helium の rsyslog は、同じ行が続くと 2 回目からをまとめて 1 行にする。このときタグに
+//! 送り元の rsyslog は、同じ行が続くと 2 回目からをまとめて 1 行にする。このときタグに
 //! `:` が付かず、本文は角かっこで包まれる (かっこの直後の空白は元の本文しだいで有無が変わる):
 //!
 //! ```text
@@ -25,7 +25,7 @@ use time::OffsetDateTime;
 /// 1 行を外枠で分けた結果。文字列は元の行を借用する。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Envelope<'a> {
-    /// 行の時刻 (helium の時刻。オフセットは行に書かれたまま)
+    /// 行の時刻 (送り元の時刻。オフセットは行に書かれたまま)
     pub ts: OffsetDateTime,
     pub facility: &'a str,
     pub severity: &'a str,

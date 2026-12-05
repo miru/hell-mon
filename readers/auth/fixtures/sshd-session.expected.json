@@ -8,6 +8,7 @@
           "key_type": "ED25519",
           "method": "publickey",
           "tailnet": true,
+          "trusted": true,
           "user": "miru"
         },
         "kind": "sshd",
@@ -28,6 +29,7 @@
         "attrs": {
           "method": "password",
           "tailnet": false,
+          "trusted": false,
           "user": "miru"
         },
         "kind": "sshd",
@@ -45,6 +47,7 @@
         "attrs": {
           "method": "password",
           "tailnet": false,
+          "trusted": false,
           "user": "root"
         },
         "kind": "sshd",
@@ -62,6 +65,7 @@
         "attrs": {
           "invalid_user": true,
           "tailnet": false,
+          "trusted": false,
           "user": "admin"
         },
         "kind": "sshd",
@@ -80,6 +84,7 @@
           "invalid_user": true,
           "method": "password",
           "tailnet": false,
+          "trusted": false,
           "user": "admin"
         },
         "kind": "sshd",
@@ -97,6 +102,7 @@
         "attrs": {
           "invalid_user": true,
           "tailnet": false,
+          "trusted": false,
           "user": "a from b"
         },
         "kind": "sshd",
@@ -114,6 +120,7 @@
         "attrs": {
           "invalid_user": true,
           "tailnet": false,
+          "trusted": false,
           "user": ""
         },
         "kind": "sshd",
@@ -134,6 +141,7 @@
         "attrs": {
           "method": "publickey",
           "tailnet": true,
+          "trusted": true,
           "user": "miru"
         },
         "kind": "sshd",
@@ -168,6 +176,7 @@
           "key_type": "ED25519",
           "method": "publickey",
           "tailnet": true,
+          "trusted": true,
           "user": "miru"
         },
         "kind": "sshd",
@@ -196,6 +205,7 @@
           "key_type": "ED25519",
           "method": "publickey",
           "tailnet": true,
+          "trusted": true,
           "user": "claude"
         },
         "kind": "sshd",

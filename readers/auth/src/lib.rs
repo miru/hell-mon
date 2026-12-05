@@ -13,6 +13,7 @@ use std::net::IpAddr;
 use std::sync::LazyLock;
 
 use hell_mon_core::{FieldSpec, FieldType, LogEvent, ParseError, Parser, Record, Severity};
+use ipnet::IpNet;
 use regex::Regex;
 
 pub const SSHD_KIND: &str = "sshd";
@@ -44,12 +45,17 @@ const SSHD_FIELDS: &[FieldSpec] = &[
     FieldSpec {
         name: "invalid_user",
         ty: FieldType::Bool,
-        description: "helium に存在しないユーザー名か",
+        description: "そのサーバーに存在しないユーザー名か",
     },
     FieldSpec {
         name: "tailnet",
         ty: FieldType::Bool,
         description: "接続元が Tailscale のアドレスか",
+    },
+    FieldSpec {
+        name: "trusted",
+        ty: FieldType::Bool,
+        description: "接続元が信頼するネットワーク (設定の [sshd] trusted_networks) のアドレスか",
     },
     FieldSpec {
         name: "key_type",
@@ -63,9 +69,59 @@ const SSHD_FIELDS: &[FieldSpec] = &[
     },
 ];
 
+/// 信頼するネットワークの既定: ループバック、プライベートアドレス (RFC 1918、IPv6 の ULA)、
+/// リンクローカル、CGNAT の範囲 (100.64.0.0/10。Tailscale もここを使う)。
+/// Tailscale の IPv6 (fd7a:115c:a1e0::/48) は ULA に入る。
+pub const DEFAULT_TRUSTED_NETWORKS: &[&str] = &[
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "100.64.0.0/10",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+];
+
+/// [`DEFAULT_TRUSTED_NETWORKS`] を読んだもの
+pub fn default_trusted_networks() -> Vec<IpNet> {
+    DEFAULT_TRUSTED_NETWORKS
+        .iter()
+        .map(|n| n.parse().expect("既定のネットワークの書き方"))
+        .collect()
+}
+
 /// SSH のログイン。成功 (`login_ok`)、失敗 (`login_fail`)、存在しないユーザー (`invalid_user`) を出す。
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SshdParser;
+///
+/// 信頼するネットワークの外からログインできたときは `alert` にする (SSH を VPN などの内側にだけ開けている
+/// 環境では、外からのログインは 1 件でも異常)。外からのログインが普通の環境では、設定の
+/// `[sshd] trusted_networks` に `["0.0.0.0/0", "::/0"]` を書くと、すべて `info` になる。
+#[derive(Debug, Clone)]
+pub struct SshdParser {
+    trusted: Vec<IpNet>,
+}
+
+impl Default for SshdParser {
+    fn default() -> Self {
+        SshdParser::new(default_trusted_networks())
+    }
+}
+
+impl SshdParser {
+    pub fn new(trusted: Vec<IpNet>) -> Self {
+        SshdParser { trusted }
+    }
+
+    fn is_trusted(&self, ip: IpAddr) -> bool {
+        // ::ffff:a.b.c.d の形の IPv4 も IPv4 として見る
+        let ip = match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+            v4 => v4,
+        };
+        self.trusted.iter().any(|n| n.contains(&ip))
+    }
+}
 
 impl Parser for SshdParser {
     fn id(&self) -> &'static str {
@@ -73,7 +129,7 @@ impl Parser for SshdParser {
     }
 
     fn version(&self) -> &'static str {
-        "1"
+        "2"
     }
 
     fn programs(&self) -> &'static [&'static str] {
@@ -85,10 +141,10 @@ impl Parser for SshdParser {
         let mut ev = LogEvent::from_record(rec, SSHD_KIND);
 
         if let Some(c) = ACCEPTED.captures(msg) {
-            let src = peer(&mut ev, &c[3], &c[4])?;
+            let src = self.peer(&mut ev, &c[3], &c[4])?;
             ev.action = Some("login_ok".to_owned());
-            // SSH は Tailscale の内側だけに開けている。外からのログインは 1 件でも異常
-            ev.severity = if is_tailnet(src) {
+            // 信頼するネットワークの外からのログインは 1 件でも異常として目立たせる
+            ev.severity = if self.is_trusted(src) {
                 Severity::Info
             } else {
                 Severity::Alert
@@ -99,7 +155,7 @@ impl Parser for SshdParser {
                     .attr("key_fingerprint", clip(fp.as_str()));
             }
         } else if let Some(c) = FAILED.captures(msg) {
-            peer(&mut ev, &c[4], &c[5])?;
+            self.peer(&mut ev, &c[4], &c[5])?;
             ev.action = Some("login_fail".to_owned());
             ev.severity = Severity::Notice;
             ev.attr("user", clip(&c[3])).attr("method", &c[1]);
@@ -107,7 +163,7 @@ impl Parser for SshdParser {
                 ev.attr("invalid_user", true);
             }
         } else if let Some(c) = INVALID.captures(msg) {
-            peer(&mut ev, &c[2], &c[3])?;
+            self.peer(&mut ev, &c[2], &c[3])?;
             ev.action = Some("invalid_user".to_owned());
             ev.severity = Severity::Notice;
             ev.attr("user", clip(&c[1])).attr("invalid_user", true);
@@ -123,18 +179,21 @@ impl Parser for SshdParser {
     }
 }
 
-/// 接続元を入れ、`tailnet` を付ける
-fn peer(ev: &mut LogEvent, ip: &str, port: &str) -> Result<IpAddr, ParseError> {
-    let ip: IpAddr = ip
-        .parse()
-        .map_err(|_| ParseError::new("接続元が IP アドレスでない"))?;
-    let port: u16 = port
-        .parse()
-        .map_err(|_| ParseError::new("接続元のポート番号が範囲外"))?;
-    ev.src_ip = Some(ip);
-    ev.src_port = Some(port);
-    ev.attr("tailnet", is_tailnet(ip));
-    Ok(ip)
+impl SshdParser {
+    /// 接続元を入れ、`tailnet` と `trusted` を付ける
+    fn peer(&self, ev: &mut LogEvent, ip: &str, port: &str) -> Result<IpAddr, ParseError> {
+        let ip: IpAddr = ip
+            .parse()
+            .map_err(|_| ParseError::new("接続元が IP アドレスでない"))?;
+        let port: u16 = port
+            .parse()
+            .map_err(|_| ParseError::new("接続元のポート番号が範囲外"))?;
+        ev.src_ip = Some(ip);
+        ev.src_port = Some(port);
+        ev.attr("tailnet", is_tailnet(ip))
+            .attr("trusted", self.is_trusted(ip));
+        Ok(ip)
+    }
 }
 
 /// Tailscale が配るアドレス (100.64.0.0/10 と fd7a:115c:a1e0::/48)
@@ -264,5 +323,32 @@ mod tests {
         assert!(!is_tailnet("203.0.113.9".parse().unwrap()));
         assert!(is_tailnet("fd7a:115c:a1e0::1".parse().unwrap()));
         assert!(!is_tailnet("2001:db8::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn trusted_networks() {
+        let p = SshdParser::default();
+        for ip in [
+            "100.64.0.1",
+            "10.1.2.3",
+            "192.168.1.1",
+            "127.0.0.1",
+            "fd7a:115c:a1e0::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(p.is_trusted(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "203.0.113.9",
+            "8.8.8.8",
+            "2001:db8::1",
+            "::ffff:203.0.113.9",
+        ] {
+            assert!(!p.is_trusted(ip.parse().unwrap()), "{ip}");
+        }
+        let all = SshdParser::new(vec!["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()]);
+        assert!(all.is_trusted("203.0.113.9".parse().unwrap()));
+        let none = SshdParser::new(Vec::new());
+        assert!(!none.is_trusted("100.64.0.1".parse().unwrap()));
     }
 }

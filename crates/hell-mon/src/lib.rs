@@ -34,7 +34,7 @@ use crate::config::Config;
 /// 組み込みのパーサー。Rust で書いたリーダーと、組み込みの定義ファイル (`formats/*.toml`)。
 /// 新しいリーダーはここに足す。
 pub fn builtin_parsers() -> ParserSet {
-    with_definitions(Vec::new())
+    with_definitions(Vec::new(), hell_mon_reader_auth::SshdParser::default())
 }
 
 /// 設定に合わせたパーサー。組み込みのものに、`[formats] dir` の定義を足す。
@@ -44,7 +44,11 @@ pub fn parsers(config: &Config) -> Result<ParserSet> {
         Some(dir) => hell_mon_formats::load_dir(dir)?,
         None => Vec::new(),
     };
-    let set = with_definitions(user);
+    let sshd = match &config.sshd.trusted_networks {
+        Some(nets) => hell_mon_reader_auth::SshdParser::new(nets.clone()),
+        None => hell_mon_reader_auth::SshdParser::default(),
+    };
+    let set = with_definitions(user, sshd);
     for p in &config.pipelines {
         if let Some(format) = &p.format {
             if !set.has(format) {
@@ -58,11 +62,14 @@ pub fn parsers(config: &Config) -> Result<ParserSet> {
     Ok(set)
 }
 
-fn with_definitions(user: Vec<hell_mon_formats::DefinedParser>) -> ParserSet {
+fn with_definitions(
+    user: Vec<hell_mon_formats::DefinedParser>,
+    sshd: hell_mon_reader_auth::SshdParser,
+) -> ParserSet {
     use hell_mon_core::Parser as _;
     let mut set = ParserSet::new()
         .with(hell_mon_reader_firewall::FirewallParser)
-        .with(hell_mon_reader_auth::SshdParser)
+        .with(sshd)
         .with(hell_mon_reader_auth::SudoParser)
         .with(hell_mon_reader_nginx::NginxAccessParser)
         .with(hell_mon_reader_nginx::ApacheAccessParser)

@@ -1,13 +1,13 @@
 //! ファイアウォールのカーネルログ (`kernel.log`)。
 //!
-//! helium の UFW と nftables が書く遮断の行を読む。本文は接頭辞のあとに netfilter の
+//! UFW と nftables (helium-audit の規則を含む) が書く遮断の行を読む。本文は接頭辞のあとに netfilter の
 //! `KEY=VALUE` が並ぶ:
 //!
 //! ```text
 //! [UFW BLOCK] IN=ens3 OUT= MAC=… SRC=203.0.113.5 DST=198.51.100.20 … PROTO=TCP SPT=51234 DPT=3389 … SYN URGP=0
 //! ```
 //!
-//! helium の接頭辞は 7 種類: `[UFW BLOCK]`、`[nft scanblock in|out]`、`[nft geoblock in|out]`、
+//! 決まった接頭辞は 7 種類 (UFW と helium-audit の nftables): `[UFW BLOCK]`、`[nft scanblock in|out]`、`[nft geoblock in|out]`、
 //! `[nft portscan ban|net]`。
 //!
 //! そのほかの netfilter のログ (接頭辞のあとに `IN=… OUT=…` が続く行) も読む。RHEL 系の
@@ -37,7 +37,7 @@ static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-/// helium 以外の netfilter のログ。先頭のカーネルの時刻 (`[12345.678901]`) を除いた残りの、
+/// 決まった接頭辞以外の netfilter のログ。先頭のカーネルの時刻 (`[12345.678901]`) を除いた残りの、
 /// `IN=` の前までが接頭辞 (無いこともある)。接頭辞の長さは nftables でも iptables でも 127 バイトまで
 static NETFILTER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:\[\s*\d+\.\d+\]\s*)?(.{0,128}?)\s*IN=\S* OUT=\S*").unwrap());
@@ -64,12 +64,12 @@ const FIELDS: &[FieldSpec] = &[
         name: "rule",
         ty: FieldType::String,
         description: "記録したルール: ufw / scanblock / geoblock / portscan_ban / portscan_net \
-                      (helium)、firewalld、log (自分で書いた log prefix の行)",
+                      (UFW と helium-audit の nft)、firewalld、log (自分で書いた log prefix の行)",
     },
     FieldSpec {
         name: "prefix",
         ty: FieldType::String,
-        description: "ログの接頭辞 (helium の決まったもの以外)。`filter_IN_public_REJECT:` など",
+        description: "ログの接頭辞 (決まったもの以外)。`filter_IN_public_REJECT:` など",
     },
     FieldSpec {
         name: "zone",
@@ -135,7 +135,7 @@ impl Parser for FirewallParser {
 
     fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
         match PREFIX.captures(rec.env.msg) {
-            Some(caps) => parse_helium(rec, &caps),
+            Some(caps) => parse_known(rec, &caps),
             None => parse_other(rec),
         }
     }
@@ -152,15 +152,15 @@ fn is_netfilter(msg: &str) -> bool {
         .is_some_and(|m| msg[m.end()..].contains(" SRC="))
 }
 
-/// helium の決まった接頭辞の行
-fn parse_helium(rec: &Record<'_>, caps: &regex::Captures<'_>) -> Result<Vec<LogEvent>, ParseError> {
+/// 決まった接頭辞の行 (UFW と helium-audit の nft)
+fn parse_known(rec: &Record<'_>, caps: &regex::Captures<'_>) -> Result<Vec<LogEvent>, ParseError> {
     {
         let whole = caps.get(0).unwrap();
         let (rule, direction, action, severity) = match &caps[1] {
             "UFW BLOCK" => ("ufw", "in", "drop", Severity::Info),
             "nft scanblock in" => ("scanblock", "in", "drop", Severity::Info),
             "nft geoblock in" => ("geoblock", "in", "drop", Severity::Info),
-            // 送信方向の遮断は、helium の中から遮断先へ出ようとした通信なので目立たせる
+            // 送信方向の遮断は、サーバーの中から遮断先へ出ようとした通信なので目立たせる
             "nft scanblock out" => ("scanblock", "out", "drop", Severity::Warn),
             "nft geoblock out" => ("geoblock", "out", "drop", Severity::Warn),
             "nft portscan ban" => ("portscan_ban", "in", "ban", Severity::Notice),
@@ -175,7 +175,7 @@ fn parse_helium(rec: &Record<'_>, caps: &regex::Captures<'_>) -> Result<Vec<LogE
     }
 }
 
-/// helium 以外の netfilter のログ (firewalld、自分で書いた log prefix)
+/// 決まった接頭辞以外の netfilter のログ (firewalld、自分で書いた log prefix)
 fn parse_other(rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
     let caps = NETFILTER
         .captures(rec.env.msg)

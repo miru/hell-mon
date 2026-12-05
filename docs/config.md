@@ -5,7 +5,7 @@
 - [設定ファイルの場所](#設定ファイルの場所)
 - [変えたあとの手順](#変えたあとの手順)（確かめる、起動し直す）
 - [項目の一覧](#項目の一覧)
-- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
+- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[sshd]`](#sshd) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
 - [設定ファイルの外にあるもの](#設定ファイルの外にあるもの)（トークン、環境変数）
 - [よくある変更](#よくある変更)
 
@@ -63,7 +63,7 @@ Linux `system` では `sudo -u hell-mon hell-mon parsers > /dev/null` のよう�
 
 ```sh
 ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
-# 自分の inventory を使っているなら -i を付ける（例: -i inventories/mac）
+# 自分の inventory を使っているなら -i を付ける（例: -i inventories/local）
 ```
 
 1 つだけ起動し直すなら、直接こうする。
@@ -103,6 +103,7 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | `[[pipeline]]` `root` | パス | （必須） | ingest |
 | `[[pipeline]]` `format` | 文字列 | 無し | ingest（serve、mcp も存在を確かめる） |
 | `[[pipeline]]` `per_host` | 真偽 | `false` | ingest |
+| `[sshd]` `trusted_networks` | CIDR の配列 | プライベートアドレスと CGNAT など | ingest |
 | [`[formats]`](#formats) `dir` | パス | 無し | ingest、serve、mcp |
 | [`[server]`](#server) `listen` | 文字列か配列 | `"127.0.0.1:8317"` | serve |
 | `[server]` `allowed_hosts` | 文字列の配列 | `[]` | serve |
@@ -143,14 +144,14 @@ database = "~/Library/Application Support/hell-mon/hell-mon.db"
 
 ```toml
 [[pipeline]]
-name = "helium"
-host = "helium"
-root = "/Volumes/Data/helium-logs"
+name = "web1"
+host = "web1"
+root = "/var/log/hell-mon-sources/web1"
 
 [[pipeline]]
 name = "fortigate"
 host = "fgt-edge"
-root = "/Volumes/Data/fortigate-logs"
+root = "/var/log/fortigate"
 format = "fortigate"
 
 # ホストごとに分けたフォルダ (hell-mon の受け口が書く形) を、1 つでまとめて読む
@@ -190,6 +191,21 @@ dir = "~/Library/Application Support/hell-mon/formats"
 - 組み込みと同じ id の定義を置くと、自分のものを使う
 - フォルダが無いか、定義に誤りがあると、`ingest`、`serve`、`mcp` は起動しない。置く前に `hell-mon formats check <定義.toml> <サンプルのログ>` で確かめる
 - 定義を足したり直したりしたら、`ingest` と `serve` を起動し直す
+
+## `[sshd]`
+
+SSH のログインを読むときの決まり。
+
+```toml
+[sshd]
+trusted_networks = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]   # Tailscale だけを信頼する
+```
+
+- `trusted_networks` の外のアドレスからログインできたとき（`Accepted …`）は、重要度を `alert` にする。中からなら `info`。失敗したログインは、どこからでも `notice`
+- 書かなければ、ループバック、プライベートアドレス（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、IPv6 の `fc00::/7`）、リンクローカル、CGNAT の範囲（`100.64.0.0/10`。Tailscale もここ）を信頼する
+- SSH をインターネットに開けていて、外からのログインが普通なら `["0.0.0.0/0", "::/0"]` と書く（どのログインも `info` になる）
+- イベントには `trusted`（信頼するネットワークからか）と `tailnet`（Tailscale のアドレスか）が付く
+- 変えたら `ingest` を起動し直す。すでに入ったイベントは変わらない
 
 ## `[server]`
 
@@ -260,7 +276,7 @@ key = "~/Library/Application Support/hell-mon/tls/key.pem"
 ```toml
 [geoip]
 database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"
-home = { lat = 35.68, lon = 139.76, label = "helium" }
+home = { lat = 35.68, lon = 139.76, label = "web1" }
 
 # ホストごとの場所。ここに無いホストは home に集まる
 [geoip.homes]

@@ -404,7 +404,7 @@ mod tests {
             "2026-12-02T09:00:05+09:00 auth.info sshd-session[1235]: Failed password for invalid user admin from 203.0.113.9 port 40000 ssh2",
             "2026-12-02T09:04:00+09:00 authpriv.alert sudo:     miru : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/id",
             "2026-12-02T09:01:00+09:00 authpriv.info sudo: pam_unix(sudo:session): session opened for user root(uid=0) by miru(uid=1000)",
-            "2026-12-02T01:24:09.622041+09:00 auth.info sudo miru : TTY=/dev/pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/find /home/claude/helium-ssh -type f -name *.sh -exec chmod 0755 {} +",
+            "2026-12-02T01:24:09.622041+09:00 auth.info sudo miru : TTY=/dev/pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/bin/find /home/claude/ssh-keys -type f -name *.sh -exec chmod 0755 {} +",
             "2026-12-02T10:00:02+09:00 local5.info nginx-access: 2001:db8::10 - - [02/Dec/2026:10:00:01 +0900] \"GET /novels/?page=2 HTTP/2.0\" 200 5120 \"https://example.com/novels/\" \"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"",
             "GET /assets/index-4f3a9b2c.js HTTP/1.1",
             "GET /posts/how-to-set-up-nftables-on-ubuntu-2404 HTTP/1.1",

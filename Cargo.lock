@@ -1004,6 +1004,7 @@ dependencies = [
  "hell-mon-reader-selinux",
  "hell-mon-reader-webscan",
  "http-body-util",
+ "ipnet",
  "maxminddb",
  "mime_guess",
  "rcgen",
@@ -1059,6 +1060,7 @@ name = "hell-mon-reader-auth"
 version = "0.1.0"
 dependencies = [
  "hell-mon-core",
+ "ipnet",
  "regex",
  "serde_json",
  "time",
@@ -1359,6 +1361,9 @@ name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "ipnetwork"

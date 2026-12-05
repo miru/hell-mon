@@ -8,3 +8,7 @@
 # HTTPS の証明書と秘密鍵。リポジトリには入れない
 *.pem
 *.key
+
+# 自分の環境の Ansible inventory (アドレスやユーザー名)。例 (example-*) だけを git に入れる
+/ansible/inventories/*
+!/ansible/inventories/example-*/

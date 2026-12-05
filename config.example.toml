@@ -11,12 +11,12 @@
 database = "~/Library/Application Support/hell-mon/hell-mon.db"
 
 # 読むログ。rsyslog などが <root>/YYYY/MM/DD/<プログラム名>.log に書いているフォルダ。
-# 例は作者の helium (Mac の rsyslog が外付けの SSD に書いている)。ansible の受け口 (Linux) なら
+# 例は 1 台 (web1) のログを直に置いたフォルダ。ansible の受け口 (Linux) なら
 # root = "/var/log/hell-mon-sources/<ホスト名>"
 [[pipeline]]
-name = "helium"                     # イベントの source に入る名前。あとから変えない
-host = "helium"                     # ログを出したホスト名
-root = "/Volumes/Data/helium-logs"
+name = "web1"                       # イベントの source に入る名前。あとから変えない
+host = "web1"                       # ログを出したホスト名
+root = "/var/log/hell-mon-sources/web1"
 
 # 機器のログ。format を書くと、このフォルダの *.log をファイル名に関わらずその形式で読む。
 # 形式の一覧は hell-mon parsers、定義の書き方は formats/README.md
@@ -30,12 +30,17 @@ root = "/Volumes/Data/helium-logs"
 # [[pipeline]]
 # name = "fortigate"
 # host = "fgt-edge"                    # 行にホスト名の項目があれば、そちらを使う
-# root = "/Volumes/Data/fortigate-logs"
+# root = "/var/log/fortigate"
 # format = "fortigate"                 # fortigate / arista-eos / 自分で書いた定義の id
 
 # 自分で書いた形式の定義 (*.toml) を置くフォルダ。組み込みと同じ id のものは、こちらを使う
 # [formats]
 # dir = "~/Library/Application Support/hell-mon/formats"
+
+# SSH のログイン。この外のアドレスからログインできたら alert にする。書かなければプライベートアドレスと
+# CGNAT (Tailscale) など。外からのログインが普通なら ["0.0.0.0/0", "::/0"]
+# [sshd]
+# trusted_networks = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
 
 # 画面と API を配るサーバー (hell-mon serve)。書かなければ下の既定で動く
 # [server]
@@ -60,7 +65,7 @@ root = "/Volumes/Data/helium-logs"
 # [geoip]
 # database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"   # tools/fetch-geoip.sh で取ってくる。
 #                                                                                 # GeoLite2-City.mmdb も同じ形式なので使える
-# home = { lat = 35.68, lon = 139.76, label = "helium" }   # 線が集まる先 (サーバーの場所)。書かなければ、
+# home = { lat = 35.68, lon = 139.76, label = "web1" }     # 線が集まる先 (サーバーの場所)。書かなければ、
 #                                                          # ファイアウォールでいちばん多い宛先アドレスから引く
 # [geoip.homes]                                            # ホストごとの場所。ここに無いホストは home に集まる
 # web1 = { lat = 50.11, lon = 8.68, label = "Frankfurt" }

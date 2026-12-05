@@ -15,13 +15,13 @@ Rust を書かずに、新しい形式のログを hell-mon に読ませるた�
 
 ## 使い方
 
-機器のログも、helium と同じく `<root>/YYYY/MM/DD/<名前>.log` に、1 行を `時刻 facility.severity 本文` の形で保存する。機器ごとにフォルダを分け、設定ファイルでそのフォルダの形式を決める:
+機器のログも、サーバーのログと同じく `<root>/YYYY/MM/DD/<名前>.log` に、1 行を `時刻 facility.severity 本文` の形で保存する。機器ごとにフォルダを分け、設定ファイルでそのフォルダの形式を決める:
 
 ```toml
 [[pipeline]]
 name = "fortigate"
 host = "fgt-edge"                    # 行にホスト名の項目 (devname) があれば、そちらを使う
-root = "/Volumes/Data/fortigate-logs"
+root = "/var/log/fortigate"
 format = "fortigate"                 # このフォルダの *.log を、ファイル名に関わらずこの形式で読む
 ```
 

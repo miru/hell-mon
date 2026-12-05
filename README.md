@@ -23,7 +23,7 @@
 | 送信元の評判を見る | アドレスの横に VirusTotal の評判を赤・黄・緑で出し、押すと VirusTotal のページが開く（[送信元の評判](#送信元の評判virustotal)） |
 | スクリプトから使う | 読み取り専用の REST API。絞り込みの式（`kind:sshd AND country:!JP` など）と、OpenAPI の文書つき（[REST API](#rest-api)） |
 | AI に聞く | MCP サーバー。「今日は何が起きた?」「この IP は何をした?」「どこの国から来ている?」と聞くと、AI が自分で集計して答える（[MCP サーバー](#mcp-サーバー)） |
-| いろいろなログを読む | 今読めるのは、ファイアウォール（ufw、firewalld、nftables・iptables の LOG）、SSH のログインと sudo、nginx と Apache のアクセスログ、ModSecurity（nginx・Apache のエラーログに出る WAF の検知と遮断）、SELinux の拒否（AVC）、helium-audit の Web 探査の自動遮断（webscan）。Ubuntu 系と RHEL 系（Rocky、Alma など）のどちらのログも読む。読み込みはリーダーに分けてあり、新しい形式はリーダーを足して対応する（[リーダーを足す](#リーダーを足す)） |
+| いろいろなログを読む | 今読めるのは、ファイアウォール（ufw、firewalld、nftables・iptables の LOG）、SSH のログインと sudo、nginx と Apache のアクセスログ、ModSecurity（nginx・Apache のエラーログに出る WAF の検知と遮断）、SELinux の拒否（AVC）、[helium-audit](#helium-audit-との関係) の Web 探査の自動遮断（webscan）。Ubuntu 系と RHEL 系（Rocky、Alma など）のどちらのログも読む。読み込みはリーダーに分けてあり、新しい形式はリーダーを足して対応する（[リーダーを足す](#リーダーを足す)） |
 | 秘密を残さない | ログに混じったパスワード、トークン、API キーらしい文字列は、取り込むときに `***` に置き換える（[秘密のマスク](#秘密のマスク)） |
 | 簡単に入れる | Ansible の playbook で、本体のビルドから常駐まで、ログを送るサーバーの側の設定までを入れる（[インストール](#インストール)、[ログを送るサーバー](#ログを送るサーバー)） |
 | 閉じた経路で外から開く | 待ち受けるアドレスを選べ（いくつでも）、トークンで認証する。既定はそのマシンの中からだけ（[外から開くとき](#外から開くとき)、[認証](#認証)） |
@@ -32,7 +32,7 @@
 
 ## 全体像
 
-![helium の rsyslog が Mac の外付け SSD に書いたログを hell-mon ingest が読み取り専用で開き、リーダーで正規化して SQLite に保存する。hell-mon serve はそれを読んで画面、REST API、MCP (/mcp) に答え、hell-mon mcp は同じ Mac の AI と標準入出力でつながる。国と都市は GeoIP のデータベースから集計のときに引く。送信元の評判は serve と mcp が VirusTotal に問い合わせ、結果を SQLite に覚える](docs/images/overview.svg)
+![サーバーの rsyslog が送ったログを受け口がホストごとのフォルダに書き、そのログを hell-mon ingest が読み取り専用で開き、リーダーで正規化して SQLite に保存する。hell-mon serve はそれを読んで画面、REST API、MCP (/mcp) に答え、hell-mon mcp は同じマシンの AI と標準入出力でつながる。国と都市は GeoIP のデータベースから集計のときに引く。送信元の評判は serve と mcp が VirusTotal に問い合わせ、結果を SQLite に覚える](docs/images/overview.svg)
 
 図の元は [docs/images/overview.svg](docs/images/overview.svg)（手書きの SVG。ダークモードの色も中に書いてある）。構成が変わったら合わせて直す。
 
@@ -85,8 +85,8 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 | 場所 | 中身 |
 |---|---|
 | `crates/core` | 行の外枠のパーサー、正規化イベント `LogEvent`、`Parser` trait、フィクスチャの共通テスト |
-| `readers/firewall` | カーネルログのパケットの記録。helium の nft の印（`[nft scanblock\|geoblock in\|out]`、`[nft portscan ban\|net]`）、ufw（`[UFW BLOCK]` など）、firewalld（`filter_IN_public_REJECT:` など、zone と policy を `attrs` に）、そのほか `IN=… OUT=… SRC=…` の形の行すべて（印の言葉から `drop` / `reject` / `accept` を決め、決まらなければ `log`） |
-| `readers/auth` | SSH のログイン（`sshd-session`）と sudo |
+| `readers/firewall` | カーネルログのパケットの記録。helium-audit の nft の印（`[nft scanblock\|geoblock in\|out]`、`[nft portscan ban\|net]`）、ufw（`[UFW BLOCK]` など）、firewalld（`filter_IN_public_REJECT:` など、zone と policy を `attrs` に）、そのほか `IN=… OUT=… SRC=…` の形の行すべて（印の言葉から `drop` / `reject` / `accept` を決め、決まらなければ `log`） |
+| `readers/auth` | SSH のログイン（`sshd-session`、`sshd`）と sudo。信頼するネットワーク（[`[sshd]`](docs/config.md#sshd)、既定はプライベートアドレスと Tailscale の範囲）の外からのログイン成功は `alert` にする |
 | `readers/nginx` | nginx のアクセスログと Apache httpd のアクセスログ（どちらも combined 形式。Apache の `\"` のエスケープも読む） |
 | `readers/modsecurity` | nginx・Apache のエラーログのうち `ModSecurity:` の行。遮断（`Access denied`）は `block`、検知だけ（`Warning.`）は `detect`。ルールの番号、メッセージ、URI、タグを `attrs` に |
 | `readers/selinux` | SELinux の拒否（`avc: denied`）。auditd の syslog プラグイン（`audisp-syslog`）かカーネルのログから。許可、プロセス、対象のパス、型を `attrs` に。permissive のときは記録だけ |
@@ -94,14 +94,14 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
-| `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、Linux ならログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/mac` は Mac 版の例。下の「インストール」と「ログを送るサーバー」 |
+| `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、Linux ならログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/example-mac` は Mac 版の例（自分の inventory は git に入らない `inventories/local` などに置く）。下の「インストール」と「ログを送るサーバー」 |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
 | `docs/config.md` | 設定ファイルの説明書。項目ごとの意味、既定の値、変えたあとに起動し直すもの |
 | `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログと例示用のアドレスで撮ってあり、評判のアイコンも作りものの値（VirusTotal は呼んでいない） |
 
-読むログは `<フォルダ>/YYYY/MM/DD/<プログラム名>.log` の形で置かれたもの。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。この形のフォルダは、下の「ログを送るサーバー」の rsyslog の転送と受け口で作れる（作者の環境では helium-audit の rsyslog が Mac の `/Volumes/Data/helium-logs` に書いている）。hell-mon はこのフォルダを読むだけで、書き換えない。
+読むログは `<フォルダ>/YYYY/MM/DD/<プログラム名>.log` の形で置かれたもの。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。この形のフォルダは、下の「ログを送るサーバー」の rsyslog の転送と受け口で作れる。hell-mon はこのフォルダを読むだけで、書き換えない。
 
 どのリーダーがどのファイルを読むかは、プログラム名（ファイル名）で決まる。Web サーバーのログはファイルに書かれるだけなので、転送するときにこの名前のタグを付ける（Ansible の `sources` は、決まった場所の nginx と Apache のログにはこのタグを自分で付ける。ほかのファイルは `logsource_files` の `tag` に書く）。SELinux の拒否は、auditd が動いているサーバーではカーネルのログに出ず `audit.log` に入るので、`logsource_auditd: true` で auditd の syslog プラグインから送る。
 
@@ -204,7 +204,7 @@ systemctl --user restart hell-mon-serve hell-mon-ingest
 ```
 
 - `-k` は、動いているプロセスを止めてから起動するという意味。付けないと、すでに動いているときは何もしない
-- どの OS でも、`ansible` フォルダで `ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false` を実行すれば両方を起動し直す（自分の inventory を使っているなら `-i inventories/mac` などを付ける）
+- どの OS でも、`ansible` フォルダで `ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false` を実行すれば両方を起動し直す（自分の inventory を使っているなら `-i inventories/local` などを付ける）
 - `hell-mon mcp`（標準入出力の MCP サーバー）は AI のクライアントが起動するので、Claude Code や Claude Desktop を起動し直す
 - 起動し直したあと、設定に誤りがあるとすぐ終わり、10 秒おきに起動し直し続ける。macOS は `~/Library/Logs/hell-mon/serve.log`（`ingest.log`）、Linux は `journalctl -u hell-mon-serve -e`（`user` なら `journalctl --user -u hell-mon-serve -e`）で確かめる
 
@@ -225,12 +225,13 @@ ansible-playbook -i inventories/office install.yml -K
 ansible-playbook -i inventories/office sources.yml --check --diff
 ```
 
-- [inventories/mac](ansible/inventories/mac) は Mac 版の例（Mac mini に入れ、helium のログを helium-audit の受け口で受ける）。使うときは `-i inventories/mac` を付ける
+- [inventories/example-mac](ansible/inventories/example-mac) は Mac 版の例（Mac に入れ、Linux のサーバーのログを受ける）。自分の環境に使うときは `cp -R inventories/example-mac inventories/local` で写して書き換え、`-i inventories/local` を付ける
+- `ansible/inventories/` の下は、`example-` で始まるもの以外 git に入らない（`.gitignore`）。アドレス、SSH のユーザー名、ポートを書いた自分の inventory を、うっかりリポジトリに入れないため
 - hell-mon を入れるマシンはほかのものでもよい（SSH で入る）。ビルドは入れる先のマシンでするので、そこにリポジトリと Rust、Node.js が要る（`hellmon_repo_dir` でリポジトリの場所を渡す）
 
 ## ログを送るサーバー
 
-ログを送ってくるサーバーの側（rsyslog の転送）も、同じ `ansible` フォルダの playbook で入れる。対象は inventory の `sources` に並べた Linux のサーバー（Ubuntu / Debian 系と RHEL 系。RHEL 系は Rocky、AlmaLinux など）。SSH で入り、sudo で設定する。受ける側は、hell-mon を入れた Linux のマシンなら `hellmon_receiver: true` で同じ playbook が用意する（macOS で受けるなら helium-audit の `mac/logs`）。
+ログを送ってくるサーバーの側（rsyslog の転送）も、同じ `ansible` フォルダの playbook で入れる。対象は inventory の `sources` に並べた Linux のサーバー（Ubuntu / Debian 系と RHEL 系。RHEL 系は Rocky、AlmaLinux など）。SSH で入り、sudo で設定する。受ける側は、hell-mon を入れた Linux のマシンなら `hellmon_receiver: true` で同じ playbook が用意する（macOS には受け口の role が無いので、Mac の rsyslog などで同じ形のフォルダに保存する）。
 
 ```
 cd ansible
@@ -267,19 +268,19 @@ ansible-playbook -i inventories/<名前> sources.yml                  # 入れ�
 サーバーを増やすときは、次のことをする。
 
 1. inventory の `sources` にそのサーバーを足す（名前、アドレス、SSH のユーザー）
-2. ファイルにしか出ないログや auditd を送るなら、`host_vars/<名前>.yml` に書く（[helium の例](ansible/inventories/mac/host_vars/helium.yml)。項目の一覧は [roles/log_source/defaults/main.yml](ansible/roles/log_source/defaults/main.yml)）
+2. ファイルにしか出ないログや auditd を送るなら、`host_vars/<名前>.yml` に書く（[web1 の例](ansible/inventories/example-mac/host_vars/web1.yml)。項目の一覧は [roles/log_source/defaults/main.yml](ansible/roles/log_source/defaults/main.yml)）
 3. 受け口が hell-mon の Linux のマシンなら、`install.yml` をもう一度実行して受け付けるアドレスを足す（`per_host` のパイプラインで読んでいれば、`config.toml` は変えなくてよい）
 4. `ansible-playbook -i inventories/<名前> sources.yml --limit <名前>`
 
 - 送り先（`logsource_target`、`logsource_port`）は inventory の `group_vars/sources.yml` などに書く
-- 作者の環境の helium は、helium-audit の `server/logforward/apply.sh` で手で入れたものと同じ内容になる。設定ファイルとキューの名前もそのまま使う（`inventories/mac/host_vars/helium.yml`）
-- macOS の受け口（helium-audit の `mac/logs`）は、この playbook の外にある。helium のログは今までどおり `/Volumes/Data/helium-logs/YYYY/MM/DD/` に入る。ほかのサーバーは `mac/logs/senders.txt` に「アドレス 名前」を書いて `setup.sh` をもう一度実行すると受け付け、`/Volumes/Data/hell-mon-sources/<名前>/YYYY/MM/DD/` に保存する（フォルダの名前は送り元のアドレスで決まり、送ってきたホスト名は使わない）。hell-mon では、このフォルダを読む `per_host = true` のパイプラインを 1 つ足す
+- すでに手で入れた転送の設定があるサーバーは、`logsource_conf_name` と `logsource_queue_name` にその名前を書くと、作り直さずに引き継ぐ
+- macOS で受けるときの受け口は、この playbook の外にある（Homebrew の rsyslog などで、送り元ごとに `<フォルダ>/<名前>/YYYY/MM/DD/<プログラム名>.log` に保存する。1 行の形は [フォルダの構成](#フォルダの構成)）。hell-mon では、このフォルダを読む `per_host = true` のパイプラインを 1 つ足す
 
 ```toml
 [[pipeline]]
 name = "sources"
 per_host = true
-root = "/Volumes/Data/hell-mon-sources"
+root = "/Volumes/Data/hell-mon-sources"   # 例。受け口が保存しているフォルダ
 ```
 - サーバーのログのファイルは読むだけで、書き換えない
 
@@ -313,7 +314,7 @@ cargo build --release        # web/dist をバイナリに埋め込む
 - リーダーが無いファイル（`audispd.log` など）は開かない。リーダーを足したあとで読ませれば、過去の分も先頭から取り込まれる
 - 読めなかった行は `parse_errors` に残し、取り込みは止めない
 - 元のログファイルは読み取り専用で開く。書き込みも、名前の変更も、削除もしない
-- helium の rsyslog は同じ行が続くと `message repeated N times: [ … ]` の 1 行にまとめる。この行は中身を読み、同じイベントを N 件として保存する（時刻はまとめの行の時刻になる）
+- rsyslog は同じ行が続くと `message repeated N times: [ … ]` の 1 行にまとめる。この行は中身を読み、同じイベントを N 件として保存する（時刻はまとめの行の時刻になる）
 
 ## 画面
 
@@ -363,7 +364,7 @@ tools/fetch-geoip.sh        # DB-IP の City Lite を ~/Library/Application Supp
 ```toml
 [geoip]
 database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"
-# home = { lat = 35.68, lon = 139.76, label = "helium" }
+# home = { lat = 35.68, lon = 139.76, label = "web1" }
 ```
 
 - [DB-IP の City Lite](https://db-ip.com/db/download/ip-to-city-lite) は登録もキーも要らず、月に 1 回新しくなる（CC BY 4.0。出どころを地図の下に出している）。MaxMind の GeoLite2 City も同じ形式なので、`GeoLite2-City.mmdb` を置いて `database` に書けば使える（こちらは都市の名前が日本語で出る。アカウントとライセンスキーが要る）
@@ -788,7 +789,7 @@ curl -s http://127.0.0.1:8317/mcp \
 [[pipeline]]
 name = "fortigate"
 host = "fgt-edge"
-root = "/Volumes/Data/fortigate-logs"
+root = "/var/log/fortigate"
 format = "fortigate"
 ```
 
@@ -799,6 +800,13 @@ format = "fortigate"
 3. `crates/hell-mon/src/lib.rs` の `builtin_parsers()` に足す
 
 ログの行は外から来た文字列（ユーザー名、パス、User-Agent など）を含む。リーダーは行末側から区切りを決めて読み、長い値は切り詰める。画面や MCP で出すときはエスケープし、AI への指示として渡さない。
+
+## helium-audit との関係
+
+hell-mon は、作者が自分の VPS のために書いた監査のツール（helium-audit。公開していない）のログを見るために始めた。今は一般の Linux サーバー（Ubuntu 系・RHEL 系）と macOS・Linux の監視用マシンで動くようにしてあり、helium-audit は要らない。名残として、次のものは helium-audit が出すログのためにある。使っていなければ、該当するログが来ないだけで害は無い。
+
+- `readers/firewall` の nft の印（`[nft scanblock|geoblock in|out]`、`[nft portscan ban|net]`）
+- `readers/webscan`（`webscan`、`webscan-ban` のログ）
 
 ## 開発
 
@@ -813,4 +821,15 @@ npm run dev          # 画面の開発用サーバー。API は手元の hell-mo
 npm run build        # 型の検査とビルド
 ```
 
-フィクスチャの行は 2 種類ある。前半は helium-audit の文書にある形式から作った行、後半は実際のログから形ごとに選んで匿名化した行。どちらもアドレスは例示用（203.0.113.0/24、192.0.2.0/24、2001:db8::/32、Tailscale は 100.64.0.0/24）で、MAC アドレス、鍵のフィンガープリント、ホスト名も置き換えてある。実際のログから行を足すときは、同じように置き換えてからコミットする。
+フィクスチャの行は 2 種類ある。前半は各ソフトウェアの文書にある形式から作った行、後半は実際のログから形ごとに選んで匿名化した行。どちらもアドレスは例示用（203.0.113.0/24、192.0.2.0/24、2001:db8::/32、Tailscale は 100.64.0.0/24）で、MAC アドレス、鍵のフィンガープリント、ホスト名も置き換えてある。実際のログから行を足すときは、同じように置き換えてからコミットする。
+
+## ライセンス
+
+MIT か Apache-2.0 の、使う人が選んだ方（[LICENSE-MIT](LICENSE-MIT)、[LICENSE-APACHE](LICENSE-APACHE)）。
+
+送られた変更（プルリクエストなど）は、特に断りが無ければ同じ二つのライセンスで出されたものとして扱う。
+
+ほかから取り込んでいるもの:
+
+- 画面に入れている国旗のフォント（[country-flag-emoji-polyfill](https://github.com/talkjs/country-flag-emoji-polyfill) の Twemoji Country Flags）（MIT）は、Mozilla の [Twemoji Mozilla](https://github.com/mozilla/twemoji-colr) の一部で、絵は Twemoji（Copyright Twitter, Inc. and other contributors、CC BY 4.0）
+- GeoIP のデータベースはリポジトリにもバイナリにも入れていない。`tools/fetch-geoip.sh` が取ってくる DB-IP の City Lite は CC BY 4.0 で、地図の下に出どころを出している
