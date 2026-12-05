@@ -12,6 +12,40 @@
     state: present
   when: rsyslogd.rc != 0
 
+# ---- SELinux (RHEL 系など)。rsyslog が送り先のポートにつなげるように型を付ける
+
+- name: 送り先のポートを SELinux で許す
+  ansible.builtin.include_role:
+    name: syslog_port
+  vars:
+    syslog_port: "{{ logsource_port }}"
+
+# ---- Web サーバーのログ
+
+- name: Web サーバーのログを探す
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  loop: "{{ logsource_web_log_candidates }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: web_logs
+  when: logsource_web_logs == 'auto'
+
+- name: 送るファイルを決める
+  ansible.builtin.set_fact:
+    logsource_forward_files: >-
+      {{ logsource_files
+         + (web_logs.results | default([])
+            | selectattr('stat', 'defined') | selectattr('stat.exists')
+            | map(attribute='item')
+            | rejectattr('path', 'in', logsource_files | map(attribute='path') | list)
+            | list) }}
+
+- name: 送るファイル
+  ansible.builtin.debug:
+    msg: "{{ logsource_forward_files | map(attribute='path') | zip(logsource_forward_files | map(attribute='tag')) | map('join', ' → ') | list }}"
+  when: logsource_forward_files | length > 0
+
 # ---- 転送の設定
 
 - name: いまの転送の設定があるか見る
@@ -104,6 +138,40 @@
         - auditd に設定を読み直させる
         - テストの行を出す
 
+# ---- ファイアウォールの記録
+
+- name: ファイアウォールが拒否を記録するか見る
+  ansible.builtin.shell: |
+    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+      echo "firewalld $(firewall-cmd --get-log-denied)"
+    elif command -v ufw >/dev/null 2>&1 && ufw status verbose 2>/dev/null | grep -q '^Status: active'; then
+      echo "ufw $(ufw status verbose | sed -n 's/^Logging: \([a-z]*\).*/\1/p')"
+    else
+      echo "none -"
+    fi
+  register: fw_log
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: firewalld に拒否を記録させる
+  ansible.builtin.command:
+    argv: [firewall-cmd, "--set-log-denied={{ logsource_firewalld_log_denied }}"]
+  when:
+    - logsource_firewalld_log_denied | length > 0
+    - fw_log.stdout.split() | first == 'firewalld'
+    - fw_log.stdout.split() | last != logsource_firewalld_log_denied
+
+- name: ファイアウォールが拒否を記録していない
+  ansible.builtin.debug:
+    msg: >-
+      注意: {{ fw_log.stdout.split() | first }} が拒否したパケットを記録していないので、hell-mon にファイアウォールの遮断が出ない。
+      {{ 'logsource_firewalld_log_denied: unicast を書いてもう一度実行するか、firewall-cmd --set-log-denied=unicast を実行する'
+         if fw_log.stdout.split() | first == 'firewalld' else 'sudo ufw logging low を実行する' }}
+  when:
+    - fw_log.stdout.split() | last == 'off'
+    - logsource_firewalld_log_denied | length == 0 or fw_log.stdout.split() | first != 'firewalld'
+
 # ---- 確かめる
 
 - name: ここまでの変更を効かせる
@@ -123,5 +191,5 @@
     msg: >-
       注意: {{ logsource_target }}:{{ logsource_port }} に届かない。受け口 (hell-mon のマシンの rsyslog) が動いているか、
       そちらでこのサーバーからの接続を許しているかを見ること。
-      届くようになるまで、ログは /var/spool/rsyslog/{{ logsource_queue_name }}* にたまる
+      届くようになるまで、ログは rsyslog の作業フォルダ (Ubuntu は /var/spool/rsyslog、RHEL 系は /var/lib/rsyslog) の {{ logsource_queue_name }}* にたまる
   when: reach.state is not defined

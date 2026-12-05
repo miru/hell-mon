@@ -5,9 +5,12 @@
       - logsource_state == 'absent' or logsource_target | length > 0
       - logsource_files | rejectattr('path', 'defined') | list | length == 0
       - logsource_files | rejectattr('tag', 'defined') | list | length == 0
+      - logsource_web_logs in ['auto', 'none']
+      - logsource_firewalld_log_denied in ['', 'off', 'all', 'unicast', 'broadcast', 'multicast']
     fail_msg: >-
       logsource_state は present か absent。logsource_target (送り先のアドレス) を group_vars/sources.yml に書くこと。
-      logsource_files には path と tag が要る
+      logsource_files には path と tag が要る。logsource_web_logs は auto か none。
+      logsource_firewalld_log_denied は空か off、all、unicast、broadcast、multicast
     quiet: true
 
 - name: 入れるか外すか

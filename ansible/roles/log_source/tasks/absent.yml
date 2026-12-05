@@ -23,4 +23,4 @@
 
 - name: 残したもの
   ansible.builtin.debug:
-    msg: "ためていたキュー (/var/spool/rsyslog/{{ logsource_queue_name }}*) は、残っていれば手で消す"
+    msg: "ためていたキュー (Ubuntu は /var/spool/rsyslog、RHEL 系は /var/lib/rsyslog の {{ logsource_queue_name }}*) は、残っていれば手で消す。SELinux のポートの型と firewalld の記録の設定は残してある"

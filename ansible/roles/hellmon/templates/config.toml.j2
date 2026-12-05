@@ -5,7 +5,12 @@ database = {{ (hellmon_data_dir ~ '/hell-mon.db') | to_json }}
 
 [[pipeline]]
 name = {{ p.name | to_json }}
+{% if p.per_host | default(false) %}
+# <root>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log。ホスト名はフォルダの名前から取る
+per_host = true
+{% else %}
 host = {{ (p.host | default(p.name)) | to_json }}
+{% endif %}
 root = {{ p.root | to_json }}
 {% if p.format is defined %}
 format = {{ p.format | to_json }}

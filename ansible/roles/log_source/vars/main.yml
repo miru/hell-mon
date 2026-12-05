@@ -1,1 +1,10 @@
 logsource_conf: "/etc/rsyslog.d/{{ logsource_conf_name }}"
+
+# logsource_web_logs: auto で探す Web サーバーのログ。タグが hell-mon のリーダーを決める (README の「プログラム名」の表)
+logsource_web_log_candidates:
+  - { path: /var/log/nginx/access.log, tag: nginx-access }
+  - { path: /var/log/nginx/error.log, tag: nginx-error, severity: err }
+  - { path: /var/log/apache2/access.log, tag: apache-access }
+  - { path: /var/log/apache2/error.log, tag: apache-error, severity: err }
+  - { path: /var/log/httpd/access_log, tag: httpd-access }
+  - { path: /var/log/httpd/error_log, tag: httpd-error, severity: err }

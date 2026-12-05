@@ -17,6 +17,14 @@
     state: present
   when: rsyslogd.rc != 0
 
+- name: 受け口のポートを SELinux で許す
+  ansible.builtin.include_role:
+    name: syslog_port
+    apply:
+      become: true
+  vars:
+    syslog_port: "{{ receiver_port }}"
+
 - name: rsyslog の様子を見る (権限を落とすユーザー、imtcp を読み込み済みか)
   become: true
   ansible.builtin.shell: |
@@ -122,6 +130,10 @@
     port: "{{ receiver_port }}"
     timeout: 15
     msg: "rsyslog が {{ receiver_address }}:{{ receiver_port }} で待ち受けない。journalctl -u rsyslog を見ること"
+
+- name: ファイアウォールを開ける
+  ansible.builtin.include_tasks: firewall.yml
+  when: receiver_open_firewall | bool
 
 - name: 送り元を絞っていない
   ansible.builtin.debug:

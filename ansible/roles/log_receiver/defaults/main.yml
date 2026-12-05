@@ -11,4 +11,7 @@ receiver_allowed: []
 receiver_group: hell-mon-logs
 # 送ってくるサーバーのホスト名 (フォルダを先に作る)
 receiver_hosts: []
+# true にすると、このマシンのファイアウォール (firewalld か ufw の動いている方) で、受け付ける送り元から
+# receiver_port/tcp への接続を許す。送り元が空なら、どこからでも許す。名前 (アドレスでないもの) は飛ばす
+receiver_open_firewall: false
 receiver_conf_name: "{{ hellmon_receiver_conf_name | default('10-hellmon-receiver.conf') }}"

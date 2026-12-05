@@ -1,0 +1,63 @@
+# 受け口のポートへの接続を、受け付ける送り元からだけ許す。firewalld と ufw のうち動いている方に足す (どちらも動いていなければ何もしない)。
+# 足すだけで、外すことはしない
+- name: 動いているファイアウォールを見る
+  become: true
+  ansible.builtin.shell: |
+    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then echo firewalld
+    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then echo ufw
+    else echo none; fi
+  register: receiver_fw
+  changed_when: false
+  check_mode: false
+
+- name: 許す送り元を決める
+  ansible.builtin.set_fact:
+    receiver_fw_sources: >-
+      {{ receiver_allowed | select('match', '^[0-9]+(\.[0-9]+){3}(/[0-9]+)?$|^[0-9a-fA-F:]*:[0-9a-fA-F:.]*(/[0-9]+)?$') | list }}
+    receiver_fw_skipped: >-
+      {{ receiver_allowed | reject('match', '^[0-9]+(\.[0-9]+){3}(/[0-9]+)?$|^[0-9a-fA-F:]*:[0-9a-fA-F:.]*(/[0-9]+)?$') | list }}
+
+- name: アドレスでない送り元は飛ばす
+  ansible.builtin.debug:
+    msg: "注意: {{ receiver_fw_skipped | join(', ') }} はアドレスでないので、ファイアウォールには足していない。inventory に ansible_host (アドレス) を書くか、手で開けること"
+  when: receiver_fw_skipped | length > 0
+
+# 送り元の指定が名前だけだったときは、どこからでも許すことにはしない (送り元が空のときだけ全体に開ける)
+- name: firewalld に足す
+  become: true
+  when: receiver_fw.stdout == 'firewalld' and (receiver_fw_sources | length > 0 or receiver_allowed | length == 0)
+  block:
+    - name: firewalld に足す (送り元ごと)
+      ansible.builtin.shell: |
+        rule='rule family="{{ 'ipv6' if ':' in item else 'ipv4' }}" source address="{{ item }}" port port="{{ receiver_port }}" protocol="tcp" accept'
+        if firewall-cmd --permanent --query-rich-rule="$rule" >/dev/null 2>&1; then echo present; exit 0; fi
+        firewall-cmd --permanent --add-rich-rule="$rule" >/dev/null && echo added
+      loop: "{{ receiver_fw_sources }}"
+      register: receiver_fw_rich
+      changed_when: "'added' in receiver_fw_rich.stdout"
+      notify: firewalld に設定を読み直させる
+
+    - name: firewalld に足す (どこからでも)
+      ansible.builtin.shell: |
+        if firewall-cmd --permanent --query-port={{ receiver_port }}/tcp >/dev/null 2>&1; then echo present; exit 0; fi
+        firewall-cmd --permanent --add-port={{ receiver_port }}/tcp >/dev/null && echo added
+      register: receiver_fw_port
+      changed_when: "'added' in receiver_fw_port.stdout"
+      notify: firewalld に設定を読み直させる
+      when: receiver_allowed | length == 0
+
+- name: ufw に足す
+  become: true
+  ansible.builtin.command:
+    argv: >-
+      {{ ['ufw', 'allow', 'from', item, 'to', 'any', 'port', receiver_port | string, 'proto', 'tcp']
+         if item != 'any' else ['ufw', 'allow', receiver_port | string ~ '/tcp'] }}
+  loop: "{{ receiver_fw_sources if receiver_allowed | length > 0 else ['any'] }}"
+  register: receiver_ufw
+  changed_when: "'Skipping' not in receiver_ufw.stdout"
+  when: receiver_fw.stdout == 'ufw' and (receiver_fw_sources | length > 0 or receiver_allowed | length == 0)
+
+- name: ファイアウォールが見つからない
+  ansible.builtin.debug:
+    msg: "firewalld も ufw も動いていないので、ファイアウォールは変えていない"
+  when: receiver_fw.stdout == 'none'
