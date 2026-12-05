@@ -1,5 +1,18 @@
 # macOS: Homebrew の rsyslog を、受け口のためだけに専用の隠しユーザーと launchd で動かす。
 # OS の syslogd (/etc/syslog.conf、ASL) には触らない。root の要るところは become (実行に -K が要る)。
+# ほかの受け口 (別の rsyslog や、別の仕組みで動く受け口) とぶつからないかを、何かを変える前に確かめる:
+# 同じポートを待ち受けているプロセス、同じポートで受ける LaunchDaemons の rsyslog (止まっていても)、
+# ほかのユーザーが持つ保存先のフォルダ。見つけたら何も変えずに止まる
+- name: ほかの受け口とぶつからないか確かめる
+  become: true
+  ansible.builtin.script:
+    cmd: >-
+      check-conflicts.py macos {{ receiver_port | int }} {{ receiver_dir | quote }}
+      {{ (receiver_macos_etc ~ '/rsyslog.conf') | quote }} {{ receiver_macos_user | quote }} {{ receiver_macos_label | quote }}
+    executable: "{{ ansible_facts.python.executable | default('/usr/bin/python3') }}"
+  changed_when: false
+  check_mode: false
+
 - name: Homebrew を探す
   ansible.builtin.stat:
     path: "{{ item }}"

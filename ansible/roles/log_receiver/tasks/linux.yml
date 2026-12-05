@@ -1,4 +1,15 @@
 # Linux: OS の rsyslog に受け口の設定 (/etc/rsyslog.d/) を足す
+# ほかの受け口とぶつからないかを、何かを変える前に確かめる: 同じポートを待ち受けている rsyslog 以外のプロセス、
+# 同じポートで受けるほかの rsyslog の設定。見つけたら何も変えずに止まる
+- name: ほかの受け口とぶつからないか確かめる
+  become: true
+  ansible.builtin.script:
+    cmd: >-
+      check-conflicts.py linux {{ receiver_port | int }} {{ receiver_dir | quote }} {{ receiver_conf | quote }} root
+    executable: "{{ ansible_facts.python.executable | default('/usr/bin/python3') }}"
+  changed_when: false
+  check_mode: false
+
 - name: rsyslog が入っているか見る
   ansible.builtin.command:
     argv: [rsyslogd, -v]

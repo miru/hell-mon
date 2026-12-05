@@ -260,6 +260,16 @@ macOS では、OS の syslogd には触らず、Homebrew の rsyslog を受け�
 - `hellmon_receiver_open_firewall: true` にすると、macOS のファイアウォールが有効なら rsyslogd の受信を許す（アプリごとの許可なので、送り元は rsyslog の側で絞る）。ほかのファイアウォール（セキュリティソフトのものなど）は手で許す
 - 止めるとき: `sudo launchctl bootout system/com.github.miru.hell-mon.receiver`。起動し直すとき: `sudo launchctl kickstart -k system/com.github.miru.hell-mon.receiver`
 
+### ほかの受け口とぶつからないように
+
+同じマシンで、別の仕組みの受け口（自分で入れた rsyslog、別のツールの受け口など）が動いていることがある。受け口を置く前に、Linux でも macOS でも次のことを確かめ、ぶつかるときは何も変えずに止まる（`roles/log_receiver/files/check-conflicts.py`）。
+
+- 同じポート（`hellmon_receiver_port`）を、ほかのプロセスが待ち受けていないか
+- ほかの rsyslog の設定が同じポートで受けていないか。Linux は `/etc/rsyslog.conf` と `/etc/rsyslog.d/`、macOS は `/Library/LaunchDaemons` から起動される rsyslogd の設定を見る（いま止まっていても、起動したときにぶつかるため）
+- macOS で、保存先のフォルダ（`hellmon_receiver_dir`）がほかのユーザーのものでないか
+
+hell-mon の受け口が使う名前は、ほかと重ならないものにしてある: launchd のラベル `com.github.miru.hell-mon.receiver`、ユーザー `_hellmonlog`、設定の場所 `/Library/Application Support/hell-mon-receiver/`、Linux の設定ファイル `/etc/rsyslog.d/10-hellmon-receiver.conf`。ポートと保存先は既定（`10514`、`/var/log/hell-mon-sources`）がほかと同じことがあるので、ぶつかると言われたら `hellmon_receiver_port` と `hellmon_receiver_dir` を別の値にし、送る側の `logsource_port` も合わせる。
+
 送る側（`sources` のサーバー）では、次のことをする。
 
 1. rsyslog が無ければ入れる
