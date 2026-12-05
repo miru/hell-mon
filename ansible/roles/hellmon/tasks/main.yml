@@ -25,7 +25,7 @@
     hellmon_tool_env:
       PATH: "{{ ansible_facts.user_dir }}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:{{ ansible_facts.env.PATH }}"
 
-# inventory の sources のサーバーごとに、受け口のフォルダとパイプラインを決める。
+# inventory の sources のサーバーごとに、受け口のフォルダ (先に作っておく) と受け付けるアドレスを決める。
 # 受け口のフォルダの名前は、サーバーが名乗るホスト名 (logsource_hostname、既定は inventory の名前)
 - name: ログを送ってくるサーバーを数える
   ansible.builtin.set_fact:
@@ -57,6 +57,7 @@
     receiver_allowed: "{{ hellmon_receiver_allowed if hellmon_receiver_allowed is not none else hellmon_receiver_senders | default([]) }}"
     receiver_group: "{{ hellmon_log_group }}"
     receiver_hosts: "{{ hellmon_receiver_pipelines | default([]) | map(attribute='root') | map('basename') | list }}"
+    receiver_open_firewall: "{{ hellmon_receiver_open_firewall }}"
   when: hellmon_receiver | bool
 
 # ---- 配置
@@ -145,5 +146,5 @@
       ] if hellmon_root else [
         "MCP: claude mcp add --scope user hell-mon -- '" ~ hellmon_bin ~ "' mcp --config '" ~ hellmon_config ~ "'"
       ]) + ([
-        '受け口: ' ~ hellmon_receiver_dir ~ ' (' ~ hellmon_receiver_address ~ ':' ~ hellmon_receiver_port ~ '/tcp)。ファイアウォールで送り元からの接続を許すこと'
+        '受け口: ' ~ hellmon_receiver_dir ~ ' (' ~ hellmon_receiver_address ~ ':' ~ hellmon_receiver_port ~ '/tcp)。' ~ ('ファイアウォールは送り元から開けた (hellmon_receiver_open_firewall)' if hellmon_receiver_open_firewall | bool else 'ファイアウォールで送り元からの接続を許すこと (hellmon_receiver_open_firewall=true で開けられる)')
       ] if hellmon_receiver | bool else []) }}

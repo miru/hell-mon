@@ -1,0 +1,47 @@
+# SELinux が有効なら、rsyslog が使うポートに syslogd_port_t の型を付ける。無効か SELinux の無いマシンでは何もしない。
+# 外すときも型は残す (付いていても害は無い。消すなら semanage port -d -t syslogd_port_t -p tcp <ポート>)
+- name: SELinux が有効か見る
+  ansible.builtin.command:
+    argv: [getenforce]
+  register: syslog_port_selinux
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: rsyslog のポートに SELinux の型を付ける
+  when:
+    - syslog_port_selinux.rc == 0
+    - syslog_port_selinux.stdout | trim != 'Disabled'
+  block:
+    - name: semanage があるか見る
+      ansible.builtin.shell: command -v semanage
+      register: syslog_port_semanage
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # RHEL 7 は policycoreutils-python、8 から policycoreutils-python-utils
+    - name: semanage を入れる
+      ansible.builtin.package:
+        name: >-
+          {{ 'policycoreutils-python'
+             if ansible_facts.os_family == 'RedHat' and ansible_facts.distribution_major_version | int < 8
+             else 'policycoreutils-python-utils' }}
+        state: present
+      when: syslog_port_semanage.rc != 0
+
+    - name: ポートに型が付いているか見る
+      ansible.builtin.shell: |
+        semanage port -l | awk '$1 == "syslogd_port_t" && $2 == "tcp" { $1 = ""; $2 = ""; print }' \
+          | tr -d ' ' | tr ',' '\n' | grep -qx '{{ syslog_port }}'
+      register: syslog_port_labeled
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # 別の型で定義済みのポートなら -a は失敗するので、-m で付け替える
+    - name: ポートに syslogd_port_t を付ける ({{ syslog_port }}/tcp)
+      ansible.builtin.shell: |
+        semanage port -a -t syslogd_port_t -p tcp {{ syslog_port }} 2>/dev/null \
+          || semanage port -m -t syslogd_port_t -p tcp {{ syslog_port }}
+      when: syslog_port_labeled.rc != 0

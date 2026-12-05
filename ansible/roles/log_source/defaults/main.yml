@@ -9,7 +9,7 @@ logsource_port: 10514
 
 # 置く設定ファイルの名前 (/etc/rsyslog.d/ の中)。50-default.conf より先に読ませるため 10- で始める
 logsource_conf_name: 10-hellmon-forward.conf
-# 送り先が止まっているあいだ、ためておくキューの名前 (/var/spool/rsyslog/<名前>*) と、ためる上限
+# 送り先が止まっているあいだ、ためておくキューの名前 (rsyslog の作業フォルダの <名前>*。Ubuntu は /var/spool/rsyslog、RHEL 系は /var/lib/rsyslog) と、ためる上限
 logsource_queue_name: hellmon_forward
 logsource_queue_max_disk: 2g
 
@@ -19,12 +19,25 @@ logsource_queue_max_disk: 2g
 #     tag: nginx-access
 logsource_files: []
 
+# Web サーバーのログを見つけて送るか。auto: 下の場所にファイルがあれば送る (logsource_files に同じ path があればそちらを使う)。
+# none: 見つけない (logsource_files に書いたものだけ)。nginx や Apache をあとから入れたら、もう一度実行する
+#   nginx              /var/log/nginx/access.log、error.log         → nginx-access、nginx-error
+#   Apache (Ubuntu 系)  /var/log/apache2/access.log、error.log       → apache-access、apache-error
+#   Apache (RHEL 系)    /var/log/httpd/access_log、error_log         → httpd-access、httpd-error
+# 別の場所 (バーチャルホストごとのファイルなど) は logsource_files に同じタグで書く
+logsource_web_logs: auto
+
 # true にすると、auditd のレコードも送る (syslog プラグインを local6 で有効にする)。
 # そのサーバーの /var/log/syslog には書かない (audit.log と二重になるため)
 logsource_auditd: false
 logsource_auditd_plugin: /etc/audit/plugins.d/syslog.conf
 # プラグインの元の設定の控え。外すときにここから戻す
 logsource_auditd_backup: /root/audit-plugins-syslog.conf.orig
+
+# firewalld のサーバーで、拒否したパケットをカーネルのログに出させる (firewall-cmd --set-log-denied)。
+# 空なら変えない (firewalld の既定は off で、何も出ない)。unicast (おすすめ)、all、broadcast、multicast、off。
+# ufw は既定で記録する (ufw logging low)。外す (absent) ときも元には戻さない
+logsource_firewalld_log_denied: ""
 
 # このサーバーが名乗るホスト名 (hostname の出力)。inventory の名前と違うときだけ書く。
 # hell-mon の受け口 (hellmon_receiver) はこの名前のフォルダに保存し、install.yml はこの名前でパイプラインを作る

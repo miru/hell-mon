@@ -103,7 +103,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 
 読むログは `<フォルダ>/YYYY/MM/DD/<プログラム名>.log` の形で置かれたもの。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。この形のフォルダは、下の「ログを送るサーバー」の rsyslog の転送と受け口で作れる（作者の環境では helium-audit の rsyslog が Mac の `/Volumes/Data/helium-logs` に書いている）。hell-mon はこのフォルダを読むだけで、書き換えない。
 
-どのリーダーがどのファイルを読むかは、プログラム名（ファイル名）で決まる。Web サーバーのログはファイルに書かれるだけなので、転送するときにこの名前のタグを付ける（Ansible の `sources` では `logsource_files` の `tag`）。
+どのリーダーがどのファイルを読むかは、プログラム名（ファイル名）で決まる。Web サーバーのログはファイルに書かれるだけなので、転送するときにこの名前のタグを付ける（Ansible の `sources` は、決まった場所の nginx と Apache のログにはこのタグを自分で付ける。ほかのファイルは `logsource_files` の `tag` に書く）。SELinux の拒否は、auditd が動いているサーバーではカーネルのログに出ず `audit.log` に入るので、`logsource_auditd: true` で auditd の syslog プラグインから送る。
 
 | プログラム名 | 読むリーダー |
 |---|---|
@@ -230,7 +230,7 @@ ansible-playbook -i inventories/office sources.yml --check --diff
 
 ## ログを送るサーバー
 
-ログを送ってくるサーバーの側（rsyslog の転送）も、同じ `ansible` フォルダの playbook で入れる。対象は inventory の `sources` に並べた Linux のサーバー。SSH で入り、sudo で設定する。受ける側は、hell-mon を入れた Linux のマシンなら `hellmon_receiver: true` で同じ playbook が用意する（macOS で受けるなら helium-audit の `mac/logs`）。
+ログを送ってくるサーバーの側（rsyslog の転送）も、同じ `ansible` フォルダの playbook で入れる。対象は inventory の `sources` に並べた Linux のサーバー（Ubuntu / Debian 系と RHEL 系。RHEL 系は Rocky、AlmaLinux など）。SSH で入り、sudo で設定する。受ける側は、hell-mon を入れた Linux のマシンなら `hellmon_receiver: true` で同じ playbook が用意する（macOS で受けるなら helium-audit の `mac/logs`）。
 
 ```
 cd ansible
@@ -241,18 +241,22 @@ ansible-playbook -i inventories/<名前> sources.yml                  # 入れ�
 
 受け口（hell-mon の Linux のマシン、`hellmon_receiver: true`）では、次のことをする。
 
-1. rsyslog が無ければ入れ、`10514/tcp`（`hellmon_receiver_port`）で待ち受ける。受け付けるのは inventory の `sources` のアドレスだけ（`hellmon_receiver_allowed` で変えられる）。TLS は使わないので、Tailscale や VPN のような閉じた経路で使い、ファイアウォールで送り元からの接続を許す
-2. 受けたログを `/var/log/hell-mon-sources/<ホスト名>/YYYY/MM/DD/<プログラム名>.log` に書く（日付は受け取った日）。ファイルのグループは `hell-mon-logs` で、hell-mon を動かすユーザーをこのグループに入れる
-3. 設定ファイルを新しく作るときは、`sources` のサーバーごとにパイプラインを作る。あとからサーバーを足したときは、`config.toml` に `[[pipeline]]` を手で足して、`-e hellmon_restart=true` で起動し直す。受け口のフォルダを `per_host = true` のパイプライン 1 つで読むようにしておけば、サーバーを足しても設定は変えなくてよい（[docs/config.md](docs/config.md#pipeline)）
-4. フォルダの名前は、サーバーが名乗るホスト名（`hostname` の出力）。inventory の名前と違うときは、そのサーバーの `logsource_hostname` に書く
+1. rsyslog が無ければ入れ、`10514/tcp`（`hellmon_receiver_port`）で待ち受ける。受け付けるのは inventory の `sources` のアドレスだけ（`hellmon_receiver_allowed` で変えられる）。TLS は使わないので、Tailscale や VPN のような閉じた経路で使い、ファイアウォールで送り元からの接続を許す（`hellmon_receiver_open_firewall: true` にすると、firewalld か ufw の動いている方に、送り元のアドレスからだけ許す規則を足す）
+2. SELinux が有効なマシン（RHEL 系）では、待ち受けるポートに `syslogd_port_t` の型を付ける（`semanage port`。無ければ `policycoreutils-python-utils` を入れる）。付けないと rsyslog が待ち受けられない
+3. 受けたログを `/var/log/hell-mon-sources/<ホスト名>/YYYY/MM/DD/<プログラム名>.log` に書く（日付は受け取った日）。ファイルのグループは `hell-mon-logs` で、hell-mon を動かすユーザーをこのグループに入れる
+4. 設定ファイルを新しく作るときは、受け口のフォルダを `per_host = true` のパイプライン 1 つ（名前 `sources`）で読むようにする。サーバーを足しても設定は変えなくてよく、ホスト名はフォルダの名前から取る（[docs/config.md](docs/config.md#pipeline)）。前の版の playbook で作った設定（サーバーごとのパイプライン）はそのまま動く。書き換えるときは、パイプラインの名前が変わると同じログを読み直して二重に入ることに気をつける
+5. フォルダの名前は、サーバーが名乗るホスト名（`hostname` の出力）。inventory の名前と違うときは、そのサーバーの `logsource_hostname` に書く
 
 送る側（`sources` のサーバー）では、次のことをする。
 
 1. rsyslog が無ければ入れる
-2. 転送の設定を `/etc/rsyslog.d/` に置く。journal とカーネルのログ（ufw・nft の遮断）のすべてと、設定に書いたファイル（nginx など）を、受け口へ TCP で送る。受け口が止まっているあいだはサーバーのディスクにためて、戻ったら順に送る
-3. 置いた設定を `rsyslogd -N1` で確かめてから、rsyslog を起動し直す。誤りがあれば元に戻して止まり、起動し直さない
-4. `logsource_auditd: true` のサーバーでは、auditd の syslog プラグインを有効にする（元の設定は控えておく）
-5. テストの行（タグ `hellmon-forward`）を出し、受け口に届くかを見る
+2. SELinux が有効なサーバー（RHEL 系）では、送り先のポートに `syslogd_port_t` の型を付ける（受け口と同じ）
+3. Web サーバーのログを探す（`logsource_web_logs: auto`）。nginx の `/var/log/nginx/access.log`・`error.log`、Apache の `/var/log/apache2/access.log`・`error.log`（Ubuntu 系）と `/var/log/httpd/access_log`・`error_log`（RHEL 系）のうち、あるものを送るファイルに足す。タグは [プログラム名の表](#フォルダの構成) のもの（`nginx-access`、`apache-error`、`httpd-access` など）。`logsource_files` に同じパスがあればそちらを使う。バーチャルホストごとのファイルなど、ほかの場所は `logsource_files` に同じタグで書く
+4. 転送の設定を `/etc/rsyslog.d/` に置く。journal とカーネルのログ（ufw・firewalld・nft の遮断、SELinux の拒否）のすべてと、送るファイルを、受け口へ TCP で送る。受け口が止まっているあいだはサーバーのディスクにためて、戻ったら順に送る
+5. 置いた設定を `rsyslogd -N1` で確かめてから、rsyslog を起動し直す。誤りがあれば元に戻して止まり、起動し直さない
+6. `logsource_auditd: true` のサーバーでは、auditd の syslog プラグインを有効にする（元の設定は控えておく。RHEL 系では `audispd-plugins` が要る）
+7. ファイアウォールが拒否を記録しているかを見る。firewalld は既定で記録しない（`LogDenied=off`）ので、`logsource_firewalld_log_denied: unicast` を書くと `firewall-cmd --set-log-denied=unicast` で記録させる。書かなければ知らせるだけで変えない
+8. テストの行（タグ `hellmon-forward`）を出し、受け口に届くかを見る
 
 | したいこと | コマンド（`ansible` フォルダで） |
 |---|---|
@@ -264,7 +268,7 @@ ansible-playbook -i inventories/<名前> sources.yml                  # 入れ�
 
 1. inventory の `sources` にそのサーバーを足す（名前、アドレス、SSH のユーザー）
 2. ファイルにしか出ないログや auditd を送るなら、`host_vars/<名前>.yml` に書く（[helium の例](ansible/inventories/mac/host_vars/helium.yml)。項目の一覧は [roles/log_source/defaults/main.yml](ansible/roles/log_source/defaults/main.yml)）
-3. 受け口が hell-mon の Linux のマシンなら、`install.yml` をもう一度実行して受け付けるアドレスを足し、`config.toml` にパイプラインを足す
+3. 受け口が hell-mon の Linux のマシンなら、`install.yml` をもう一度実行して受け付けるアドレスを足す（`per_host` のパイプラインで読んでいれば、`config.toml` は変えなくてよい）
 4. `ansible-playbook -i inventories/<名前> sources.yml --limit <名前>`
 
 - 送り先（`logsource_target`、`logsource_port`）は inventory の `group_vars/sources.yml` などに書く

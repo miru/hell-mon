@@ -17,7 +17,7 @@ hellmon_pipeline_host: "{{ ansible_facts.hostname }}"
 #     - { name: web1, host: web1, root: /srv/logs/web1 }
 #     - { name: fgt, host: fgt-edge, root: /srv/logs/fortigate, format: fortigate }
 hellmon_pipelines: >-
-  {{ hellmon_receiver_pipelines if hellmon_receiver | bool
+  {{ [{'name': hellmon_receiver_pipeline_name, 'root': hellmon_receiver_dir, 'per_host': true}] if hellmon_receiver | bool
      else ([{'name': hellmon_pipeline_name, 'host': hellmon_pipeline_host, 'root': hellmon_log_root}]
            if hellmon_log_root | length > 0 else []) }}
 
@@ -25,7 +25,8 @@ hellmon_pipelines: >-
 
 # true にすると、このマシンの rsyslog でログを受ける (roles/log_receiver)。inventory の sources のサーバーが
 # sources.yml で送ってくるログを <hellmon_receiver_dir>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log に保存する。
-# 設定ファイルを新しく作るときは、sources のサーバーごとにパイプラインを作る。
+# 設定ファイルを新しく作るときは、このフォルダを per_host = true のパイプライン 1 つで読む
+# (サーバーを足しても設定を書き足さなくてよい。ホスト名はフォルダの名前)。
 # macOS で受けるときは helium-audit の mac/logs を使う (この playbook の外)
 hellmon_receiver: false
 hellmon_receiver_dir: /var/log/hell-mon-sources
@@ -37,6 +38,10 @@ hellmon_receiver_conf_name: 10-hellmon-receiver.conf
 # 受け付ける送り元 (アドレスか名前) の配列。null なら inventory の sources の ansible_host (無ければ名前)。
 # [] にすると、どこからでも受け付ける (閉じたネットワークのときだけ)
 hellmon_receiver_allowed: null
+# 受け口のフォルダを読むパイプラインの名前 (イベントの source に入る。あとから変えない)
+hellmon_receiver_pipeline_name: sources
+# true にすると、このマシンのファイアウォール (firewalld か ufw) で、受け付ける送り元から受け口のポートへの接続を許す
+hellmon_receiver_open_firewall: false
 # 受けたログのファイルのグループ。hell-mon を動かすユーザーをこのグループに入れて、読めるようにする
 hellmon_log_group: hell-mon-logs
 # 読むログのファイルが特別なグループでしか読めないとき、そのグループ (例: _heliumlog、adm)。

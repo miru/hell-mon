@@ -3,3 +3,8 @@
   ansible.builtin.systemd_service:
     name: rsyslog
     state: restarted
+
+- name: firewalld に設定を読み直させる
+  become: true
+  ansible.builtin.command:
+    argv: [firewall-cmd, --reload]

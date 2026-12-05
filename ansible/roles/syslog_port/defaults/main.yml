@@ -1,0 +1,4 @@
+# rsyslog が使う TCP のポート。SELinux が有効なマシン (RHEL 系など) では、rsyslog (syslogd_t) は
+# syslogd_port_t の型が付いたポートにしかつなげず、待ち受けられない。既定の 514、601、20514 以外を使うときに型を付ける。
+# log_source (送る側) と log_receiver (受け口) から呼ぶ。
+syslog_port: 10514
