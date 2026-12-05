@@ -7,11 +7,9 @@
       - hellmon_service_scope in ['user', 'system']
       - hellmon_layout in _hellmon_layouts
       - hellmon_listen is sequence and hellmon_listen is not string and hellmon_listen | length > 0
-      - not (hellmon_receiver | bool) or ansible_facts.system == 'Linux'
     fail_msg: >-
       この playbook は macOS と Linux 用。hellmon_service_scope は user か system。
       hellmon_listen は ["127.0.0.1:8317"] のような配列。
-      hellmon_receiver (ログの受け口) は Linux だけ (macOS では Mac の rsyslog などで受ける)
     quiet: true
 
 - name: 置き場所を決める
@@ -58,6 +56,8 @@
     receiver_group: "{{ hellmon_log_group }}"
     receiver_hosts: "{{ hellmon_receiver_pipelines | default([]) | map(attribute='root') | map('basename') | list }}"
     receiver_open_firewall: "{{ hellmon_receiver_open_firewall }}"
+    # macOS: hell-mon は実行したユーザーで動くので、そのユーザーを受け口のグループに入れる
+    receiver_macos_readers: ["{{ ansible_facts.user_id }}"]
   when: hellmon_receiver | bool
 
 # ---- 配置

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- hell-mon のログの受け口 (rsyslog)。ansible/install.yml (roles/log_receiver) が置く -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{{ receiver_macos_label }}</string>
+	<key>UserName</key>
+	<string>{{ receiver_macos_user }}</string>
+	<key>GroupName</key>
+	<string>{{ receiver_macos_user }}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>{{ receiver_macos_etc }}/start-rsyslogd.sh</string>
+		<string>{{ receiver_rsyslogd }}</string>
+		<string>{{ receiver_macos_etc }}/rsyslog.conf</string>
+		<string>{{ receiver_address }}</string>
+	</array>
+	<!-- 保存先のフォルダがあるあいだだけ動かし (外付けのディスクが外れていれば待つ)、落ちたら起動し直す。
+	     止まっているあいだは、送る側のディスクのキューにたまり、戻ったら送られてくる -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>PathState</key>
+		<dict>
+			<key>{{ receiver_dir }}</key>
+			<true/>
+		</dict>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>Umask</key>
+	<integer>23</integer>
+	<key>StandardOutPath</key>
+	<string>{{ receiver_macos_log_dir }}/rsyslogd.log</string>
+	<key>StandardErrorPath</key>
+	<string>{{ receiver_macos_log_dir }}/rsyslogd.log</string>
+</dict>
+</plist>

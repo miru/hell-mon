@@ -1,0 +1,233 @@
+# macOS: Homebrew の rsyslog を、受け口のためだけに専用の隠しユーザーと launchd で動かす。
+# OS の syslogd (/etc/syslog.conf、ASL) には触らない。root の要るところは become (実行に -K が要る)。
+- name: Homebrew を探す
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/opt/homebrew/bin/brew, /usr/local/bin/brew]
+  register: receiver_brew_paths
+
+- name: Homebrew が要る
+  ansible.builtin.assert:
+    that: receiver_brew_paths.results | selectattr('stat.exists') | list | length > 0
+    fail_msg: "macOS の受け口は Homebrew の rsyslog を使う。先に Homebrew を入れること (https://brew.sh)"
+    quiet: true
+
+- name: Homebrew の場所を覚える
+  ansible.builtin.set_fact:
+    receiver_brew: "{{ (receiver_brew_paths.results | selectattr('stat.exists') | first).item }}"
+
+# Homebrew は持ち主のユーザーで動かす (root では動かない)
+- name: rsyslog が入っているか見る (Homebrew)
+  become: false
+  ansible.builtin.command:
+    argv: ["{{ receiver_brew }}", list, --formula, rsyslog]
+  register: receiver_brew_list
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: rsyslog を入れる (Homebrew)
+  become: false
+  ansible.builtin.command:
+    argv: ["{{ receiver_brew }}", install, rsyslog]
+  when: receiver_brew_list.rc != 0
+
+- name: rsyslogd の場所を見る
+  become: false
+  ansible.builtin.command:
+    argv: ["{{ receiver_brew }}", --prefix, rsyslog]
+  register: receiver_rsyslog_prefix
+  changed_when: false
+  check_mode: false
+
+- name: rsyslogd の場所を覚える
+  ansible.builtin.set_fact:
+    receiver_rsyslogd: "{{ receiver_rsyslog_prefix.stdout | trim }}/sbin/rsyslogd"
+
+# UID・GID は 400〜499 の空いている番号 (macOS のシステム用の範囲。ログイン画面に出ない)
+- name: rsyslogd を動かすユーザーを作る
+  become: true
+  ansible.builtin.shell: |
+    set -eu
+    name={{ receiver_macos_user | quote }}
+    if dscl . -read "/Users/$name" UniqueID >/dev/null 2>&1; then echo exists; exit 0; fi
+    for id in $(seq 400 499); do
+      dscl . -list /Users UniqueID | awk '{print $2}' | grep -qx "$id" && continue
+      dscl . -list /Groups PrimaryGroupID | awk '{print $2}' | grep -qx "$id" && continue
+      break
+    done
+    dscl . -read "/Groups/$name" >/dev/null 2>&1 || {
+      dscl . -create "/Groups/$name"
+      dscl . -create "/Groups/$name" PrimaryGroupID "$id"
+      dscl . -create "/Groups/$name" RealName "hell-mon log receiver"
+      dscl . -create "/Groups/$name" Password '*'
+    }
+    gid=$(dscl . -read "/Groups/$name" PrimaryGroupID | awk '{print $2}')
+    dscl . -create "/Users/$name"
+    dscl . -create "/Users/$name" UniqueID "$id"
+    dscl . -create "/Users/$name" PrimaryGroupID "$gid"
+    dscl . -create "/Users/$name" RealName "hell-mon log receiver"
+    dscl . -create "/Users/$name" UserShell /usr/bin/false
+    dscl . -create "/Users/$name" NFSHomeDirectory /var/empty
+    dscl . -create "/Users/$name" Password '*'
+    dscl . -create "/Users/$name" IsHidden 1
+    echo created
+  register: receiver_user
+  changed_when: "'created' in receiver_user.stdout"
+
+- name: 受けたログを読むユーザーをグループに入れる
+  become: true
+  ansible.builtin.shell: |
+    if dseditgroup -o checkmember -m {{ item | quote }} {{ receiver_macos_user | quote }} >/dev/null 2>&1; then echo member
+    else dseditgroup -o edit -a {{ item | quote }} -t user {{ receiver_macos_user | quote }} && echo added; fi
+  register: receiver_member
+  changed_when: "'added' in receiver_member.stdout"
+  loop: "{{ receiver_macos_readers }}"
+
+# 保存先が外付けのディスクなら、Mac の再起動のあと、誰もログインしていなくてもマウントさせる
+- name: 外付けのディスクを、ログインしていなくてもマウントする
+  become: true
+  ansible.builtin.shell: |
+    f=/Library/Preferences/SystemConfiguration/autodiskmount
+    if [ "$(defaults read "$f" AutomountDisksWithoutUserLogin 2>/dev/null)" = 1 ]; then echo same
+    else defaults write "$f" AutomountDisksWithoutUserLogin -bool true && echo set; fi
+  register: receiver_automount
+  changed_when: "'set' in receiver_automount.stdout"
+  when: receiver_dir is match('/Volumes/')
+
+- name: 保存先のディスクがあるか見る
+  ansible.builtin.stat:
+    path: "{{ receiver_dir | regex_search('^/Volumes/[^/]+') }}"
+  register: receiver_volume
+  when: receiver_dir is match('/Volumes/')
+
+- name: 保存先のディスクが要る
+  ansible.builtin.assert:
+    that: receiver_volume.stat.exists
+    fail_msg: "{{ receiver_dir | regex_search('^/Volumes/[^/]+') }} がマウントされていない"
+    quiet: true
+  when: receiver_dir is match('/Volumes/')
+
+- name: フォルダを作る
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop: >-
+    {{ [{'path': receiver_macos_etc, 'owner': 'root', 'group': 'wheel', 'mode': '0755'},
+        {'path': receiver_macos_etc ~ '/work', 'owner': receiver_macos_user, 'group': receiver_macos_user, 'mode': '0750'},
+        {'path': receiver_macos_log_dir, 'owner': receiver_macos_user, 'group': receiver_macos_user, 'mode': '0750'},
+        {'path': receiver_dir, 'owner': receiver_macos_user, 'group': receiver_macos_user, 'mode': '0750'}] }}
+
+# 送ってくるサーバーのフォルダを先に作っておく (hell-mon の ingest が、最初のログが届く前から読めるように)
+- name: 送ってくるサーバーごとのフォルダを作る
+  become: true
+  ansible.builtin.file:
+    path: "{{ receiver_dir }}/{{ item }}"
+    state: directory
+    owner: "{{ receiver_macos_user }}"
+    group: "{{ receiver_macos_user }}"
+    mode: "0750"
+  loop: "{{ receiver_hosts }}"
+
+- name: 起動のスクリプトを置く
+  become: true
+  ansible.builtin.template:
+    src: start-rsyslogd.sh.j2
+    dest: "{{ receiver_macos_etc }}/start-rsyslogd.sh"
+    owner: root
+    group: wheel
+    mode: "0755"
+  register: receiver_script
+
+# 置く前に rsyslogd -N1 で確かめる。誤りがあれば置かずに止まる (動いている受け口はそのまま)
+- name: rsyslog の設定を置く
+  become: true
+  ansible.builtin.template:
+    src: rsyslog-macos.conf.j2
+    dest: "{{ receiver_macos_etc }}/rsyslog.conf"
+    owner: root
+    group: wheel
+    mode: "0644"
+    validate: "{{ receiver_rsyslogd }} -N1 -f %s"
+  register: receiver_conf_file
+
+- name: launchd の定義を置く
+  become: true
+  ansible.builtin.template:
+    src: receiver.plist.j2
+    dest: "/Library/LaunchDaemons/{{ receiver_macos_label }}.plist"
+    owner: root
+    group: wheel
+    mode: "0644"
+    validate: plutil -lint %s
+  register: receiver_plist
+
+- name: 受け口が launchd に登録されているか見る
+  become: true
+  ansible.builtin.command:
+    argv: [launchctl, print, "system/{{ receiver_macos_label }}"]
+  register: receiver_loaded
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# 定義や設定が変わったら、外して登録し直す (rsyslogd は設定を読み直さないので、起動し直す)
+- name: 受け口を launchd から外す
+  become: true
+  ansible.builtin.command:
+    argv: [launchctl, bootout, "system/{{ receiver_macos_label }}"]
+  when: receiver_loaded.rc == 0 and (receiver_plist is changed or receiver_conf_file is changed or receiver_script is changed)
+  register: receiver_bootout
+  failed_when: false
+
+- name: 受け口を launchd に登録する
+  become: true
+  ansible.builtin.command:
+    argv: [launchctl, bootstrap, system, "/Library/LaunchDaemons/{{ receiver_macos_label }}.plist"]
+  when: receiver_loaded.rc != 0 or receiver_bootout is changed
+
+- name: 受け口が待ち受けるまで待つ
+  ansible.builtin.wait_for:
+    host: "{{ '127.0.0.1' if receiver_address in ['0.0.0.0', ''] else ('::1' if receiver_address == '::' else receiver_address) }}"
+    port: "{{ receiver_port }}"
+    timeout: "{{ receiver_macos_wait | int + 15 }}"
+    msg: >-
+      rsyslog が {{ receiver_address }}:{{ receiver_port }} で待ち受けない。
+      {{ receiver_macos_log_dir }}/rsyslogd.log を見ること (sudo tail が要る)
+  when: not ansible_check_mode
+
+# macOS のファイアウォール (アプリケーションごと) が有効なら、rsyslogd の受信を許す。
+# アプリごとの許可なので、送り元は絞れない (送り元は rsyslog の $AllowedSender で絞っている)
+- name: macOS のファイアウォールを見る
+  become: true
+  ansible.builtin.command:
+    argv: [/usr/libexec/ApplicationFirewall/socketfilterfw, --getglobalstate]
+  register: receiver_appfw
+  changed_when: false
+  check_mode: false
+  when: receiver_open_firewall | bool
+
+- name: rsyslogd の受信を許す (macOS のファイアウォール)
+  become: true
+  ansible.builtin.shell: |
+    set -eu
+    fw=/usr/libexec/ApplicationFirewall/socketfilterfw
+    bin=$(/usr/bin/python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' {{ receiver_rsyslogd | quote }} 2>/dev/null || echo {{ receiver_rsyslogd | quote }})
+    if "$fw" --getappblocked "$bin" 2>/dev/null | grep -Eqi 'permitted|not blocked'; then echo same; exit 0; fi
+    "$fw" --add "$bin" >/dev/null
+    "$fw" --unblockapp "$bin" >/dev/null
+    echo added
+  register: receiver_appfw_add
+  changed_when: "'added' in receiver_appfw_add.stdout"
+  when: receiver_open_firewall | bool and 'enabled' in receiver_appfw.stdout | lower
+
+- name: 送り元を絞っていない
+  ansible.builtin.debug:
+    msg: >-
+      注意: receiver_allowed (hellmon_receiver_allowed) が空なので、{{ receiver_port }}/tcp に届くどこからでも受け付ける。
+      ファイアウォールか、Tailscale のような閉じた経路で守ること
+  when: receiver_allowed | length == 0

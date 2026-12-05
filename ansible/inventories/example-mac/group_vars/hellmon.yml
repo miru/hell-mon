@@ -1,8 +1,15 @@
 # hell-mon を入れる Mac の設定。項目の一覧と既定の値は roles/hellmon/defaults/main.yml にある。
-# Mac の受け口が <フォルダ>/<ホスト名>/YYYY/MM/DD/ に保存しているなら、per_host のパイプライン 1 つで読む
-hellmon_pipelines:
-  - { name: sources, root: /Volumes/Data/hell-mon-sources, per_host: true }
-# 1 台だけで、<フォルダ>/YYYY/MM/DD/ に直に置いているなら、上の代わりにこう書く
-# hellmon_log_root: /Volumes/Data/web1-logs
-# hellmon_pipeline_name: web1
-# hellmon_pipeline_host: web1
+
+# この Mac でログを受ける (Homebrew の rsyslog、10514/tcp)。sources のサーバーのログを
+# <hellmon_receiver_dir>/<ホスト名>/YYYY/MM/DD/ に保存し、per_host のパイプライン 1 つで読む
+hellmon_receiver: true
+# 外付けのディスクに置く例。書かなければ /var/log/hell-mon-sources
+hellmon_receiver_dir: /Volumes/Data/hell-mon-sources
+# 待ち受けるアドレス。Tailscale のアドレスだけで待ち受けるなら、そのアドレス (起動の直後に付くのを待つ)
+# hellmon_receiver_address: 100.64.0.1
+# macOS のファイアウォールが有効なら、rsyslogd の受信を許す
+hellmon_receiver_open_firewall: true
+
+# 受け口を使わず、ほかの仕組みが <フォルダ>/<ホスト名>/YYYY/MM/DD/ に置いたログを読むだけなら、上の代わりにこう書く
+# hellmon_pipelines:
+#   - { name: sources, root: /Volumes/Data/hell-mon-sources, per_host: true }

@@ -94,7 +94,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
-| `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、Linux ならログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/example-mac` は Mac 版の例（自分の inventory は git に入らない `inventories/local` などに置く）。下の「インストール」と「ログを送るサーバー」 |
+| `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、ログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/example-mac` は Mac 版の例（自分の inventory は git に入らない `inventories/local` などに置く）。下の「インストール」と「ログを送るサーバー」 |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
@@ -133,7 +133,7 @@ ansible-playbook install.yml -e hellmon_log_root=/path/to/logs        # macOS
 ansible-playbook install.yml -e hellmon_log_root=/path/to/logs -K     # Linux（sudo のパスワードを聞く）
 ```
 
-`hellmon_log_root` は読むログのフォルダ。設定ファイルを新しく作るときに使う。Linux でほかのサーバーのログを受けるなら、代わりに `-e hellmon_receiver=true`（下の「ログを送るサーバー」）。
+`hellmon_log_root` は読むログのフォルダ。設定ファイルを新しく作るときに使う。ほかのサーバーのログをこのマシンで受けるなら、代わりに `-e hellmon_receiver=true`（下の「ログを送るサーバー」）。
 
 これで次のことが済む。もう一度実行すると、変わったところだけをやり直す（更新は `git pull` のあとに同じコマンド）。
 
@@ -231,7 +231,7 @@ ansible-playbook -i inventories/office sources.yml --check --diff
 
 ## ログを送るサーバー
 
-ログを送ってくるサーバーの側（rsyslog の転送）も、同じ `ansible` フォルダの playbook で入れる。対象は inventory の `sources` に並べた Linux のサーバー（Ubuntu / Debian 系と RHEL 系。RHEL 系は Rocky、AlmaLinux など）。SSH で入り、sudo で設定する。受ける側は、hell-mon を入れた Linux のマシンなら `hellmon_receiver: true` で同じ playbook が用意する（macOS には受け口の role が無いので、Mac の rsyslog などで同じ形のフォルダに保存する）。
+ログを送ってくるサーバーの側（rsyslog の転送）も、同じ `ansible` フォルダの playbook で入れる。対象は inventory の `sources` に並べた Linux のサーバー（Ubuntu / Debian 系と RHEL 系。RHEL 系は Rocky、AlmaLinux など）。SSH で入り、sudo で設定する。受ける側は、hell-mon を入れたマシン（Linux か macOS）で `hellmon_receiver: true` にすると同じ playbook が用意する。
 
 ```
 cd ansible
@@ -240,13 +240,25 @@ ansible-playbook -i inventories/<名前> sources.yml --check --diff   # 何が�
 ansible-playbook -i inventories/<名前> sources.yml                  # 入れる
 ```
 
-受け口（hell-mon の Linux のマシン、`hellmon_receiver: true`）では、次のことをする。
+受け口（hell-mon のマシン、`hellmon_receiver: true`）では、次のことをする。macOS で違うところは、この下の「macOS の受け口」にある。
 
 1. rsyslog が無ければ入れ、`10514/tcp`（`hellmon_receiver_port`）で待ち受ける。受け付けるのは inventory の `sources` のアドレスだけ（`hellmon_receiver_allowed` で変えられる）。TLS は使わないので、Tailscale や VPN のような閉じた経路で使い、ファイアウォールで送り元からの接続を許す（`hellmon_receiver_open_firewall: true` にすると、firewalld か ufw の動いている方に、送り元のアドレスからだけ許す規則を足す）
 2. SELinux が有効なマシン（RHEL 系）では、待ち受けるポートに `syslogd_port_t` の型を付ける（`semanage port`。無ければ `policycoreutils-python-utils` を入れる）。付けないと rsyslog が待ち受けられない
 3. 受けたログを `/var/log/hell-mon-sources/<ホスト名>/YYYY/MM/DD/<プログラム名>.log` に書く（日付は受け取った日）。ファイルのグループは `hell-mon-logs` で、hell-mon を動かすユーザーをこのグループに入れる
 4. 設定ファイルを新しく作るときは、受け口のフォルダを `per_host = true` のパイプライン 1 つ（名前 `sources`）で読むようにする。サーバーを足しても設定は変えなくてよく、ホスト名はフォルダの名前から取る（[docs/config.md](docs/config.md#pipeline)）。前の版の playbook で作った設定（サーバーごとのパイプライン）はそのまま動く。書き換えるときは、パイプラインの名前が変わると同じログを読み直して二重に入ることに気をつける
 5. フォルダの名前は、サーバーが名乗るホスト名（`hostname` の出力）。inventory の名前と違うときは、そのサーバーの `logsource_hostname` に書く
+
+### macOS の受け口
+
+macOS では、OS の syslogd には触らず、Homebrew の rsyslog を受け口のためだけに動かす。Homebrew は先に入れておく。root の操作が要るので `install.yml` に `-K` を付ける（例: [inventories/example-mac](ansible/inventories/example-mac)）。
+
+- rsyslog を Homebrew で入れる（Homebrew の持ち主のユーザーで実行する）
+- rsyslogd を動かす隠しユーザー `_hellmonlog`（ログインできない。UID・GID は 400〜499 の空き）を作り、`install.yml` を実行したユーザー（hell-mon を動かすユーザー）をそのグループに入れて、受けたログを読めるようにする
+- 設定と起動のスクリプトを `/Library/Application Support/hell-mon-receiver/` に置き（置く前に `rsyslogd -N1` で確かめる）、launchd の `com.github.miru.hell-mon.receiver`（`/Library/LaunchDaemons/`）に登録する。rsyslogd 自身のログは `/Library/Logs/hell-mon-receiver/rsyslogd.log`
+- 待ち受けるアドレスを `hellmon_receiver_address` で 1 つに決めたとき（Tailscale のアドレスなど）は、そのアドレスが Mac に付くのを待ってから rsyslogd を起動する。Mac の起動の直後は Tailscale のアドレスがまだ無く、そのまま起動すると rsyslogd は待ち受けの無いまま動き続けてしまうため
+- 保存先は `hellmon_receiver_dir`（既定は `/var/log/hell-mon-sources`）。外付けのディスク（`/Volumes/…`）に置くなら、誰もログインしていなくてもディスクをマウントするようにし、ディスクがあるあいだだけ rsyslogd を動かす
+- `hellmon_receiver_open_firewall: true` にすると、macOS のファイアウォールが有効なら rsyslogd の受信を許す（アプリごとの許可なので、送り元は rsyslog の側で絞る）。ほかのファイアウォール（セキュリティソフトのものなど）は手で許す
+- 止めるとき: `sudo launchctl bootout system/com.github.miru.hell-mon.receiver`。起動し直すとき: `sudo launchctl kickstart -k system/com.github.miru.hell-mon.receiver`
 
 送る側（`sources` のサーバー）では、次のことをする。
 
@@ -274,14 +286,6 @@ ansible-playbook -i inventories/<名前> sources.yml                  # 入れ�
 
 - 送り先（`logsource_target`、`logsource_port`）は inventory の `group_vars/sources.yml` などに書く
 - すでに手で入れた転送の設定があるサーバーは、`logsource_conf_name` と `logsource_queue_name` にその名前を書くと、作り直さずに引き継ぐ
-- macOS で受けるときの受け口は、この playbook の外にある（Homebrew の rsyslog などで、送り元ごとに `<フォルダ>/<名前>/YYYY/MM/DD/<プログラム名>.log` に保存する。1 行の形は [フォルダの構成](#フォルダの構成)）。hell-mon では、このフォルダを読む `per_host = true` のパイプラインを 1 つ足す
-
-```toml
-[[pipeline]]
-name = "sources"
-per_host = true
-root = "/Volumes/Data/hell-mon-sources"   # 例。受け口が保存しているフォルダ
-```
 - サーバーのログのファイルは読むだけで、書き換えない
 
 ## 手で動かす

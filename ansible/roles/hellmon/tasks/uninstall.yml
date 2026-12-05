@@ -71,5 +71,8 @@
       {{ ['設定は ' ~ hellmon_config_dir ~ ' に、データベース、トークン、GeoIP は ' ~ hellmon_data_dir ~ ' に残してある']
          + (['hell-mon 自身のログは ' ~ hellmon_log_dir] if ansible_facts.system == 'Darwin' else [])
          + (['hell-mon のユーザー、受けたログ (' ~ hellmon_receiver_dir ~ ')、受け口の rsyslog の設定 (/etc/rsyslog.d/'
-             ~ hellmon_receiver_conf_name ~ ') も残してある'] if hellmon_root or hellmon_receiver | bool else [])
+             ~ hellmon_receiver_conf_name ~ ') も残してある'] if ansible_facts.system == 'Linux' and (hellmon_root or hellmon_receiver | bool) else [])
+         + (['受け口は動かしたまま。受けたログ (' ~ hellmon_receiver_dir ~ ') と、受け口 (/Library/LaunchDaemons/com.github.miru.hell-mon.receiver.plist、'
+             ~ '/Library/Application Support/hell-mon-receiver、ユーザー _hellmonlog) も残してある。止めるなら '
+             ~ 'sudo launchctl bootout system/com.github.miru.hell-mon.receiver'] if ansible_facts.system == 'Darwin' and hellmon_receiver | bool else [])
          + ['要らなければ手で消す'] }}
