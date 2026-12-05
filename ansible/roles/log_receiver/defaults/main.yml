@@ -1,4 +1,4 @@
-# hell-mon のマシン (Linux) でログを受ける rsyslog の設定。ふつうは hellmon ロールが hellmon_receiver_* から渡す
+# hell-mon のマシン (Linux か macOS) でログを受ける rsyslog の設定。ふつうは hellmon ロールが hellmon_receiver_* から渡す
 # (項目の説明は roles/hellmon/defaults/main.yml)。
 
 # 受けたログを置くフォルダ。<ここ>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log に書く
@@ -15,3 +15,16 @@ receiver_hosts: []
 # receiver_port/tcp への接続を許す。送り元が空なら、どこからでも許す。名前 (アドレスでないもの) は飛ばす
 receiver_open_firewall: false
 receiver_conf_name: "{{ hellmon_receiver_conf_name | default('10-hellmon-receiver.conf') }}"
+
+# ---- macOS だけ
+# rsyslogd を動かす隠しユーザー (ログインできない)。同じ名前のグループも作り、受けたログはこのグループで読める
+receiver_macos_user: _hellmonlog
+# このユーザーをグループに入れて、受けたログを読めるようにする (hell-mon を動かすユーザー)。空なら入れない
+receiver_macos_readers: []
+# 設定 (rsyslog.conf、起動のスクリプト) と rsyslog の作業用フォルダを置く場所
+receiver_macos_etc: /Library/Application Support/hell-mon-receiver
+receiver_macos_log_dir: /Library/Logs/hell-mon-receiver
+receiver_macos_label: com.github.miru.hell-mon.receiver
+# 待ち受けるアドレス (0.0.0.0 と :: 以外) がこのマシンに付くのを待つ秒数。Tailscale のアドレスは、
+# 起動の直後にはまだ付いていないことがある。過ぎたら終わり、launchd が 30 秒後に起動し直す
+receiver_macos_wait: 120

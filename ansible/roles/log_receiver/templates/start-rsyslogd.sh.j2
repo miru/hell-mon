@@ -1,0 +1,25 @@
+#!/bin/bash
+# macOS の受け口の rsyslogd を、待ち受けるアドレスがこのマシンに付いてから起動する。
+# hell-mon の ansible/install.yml (roles/log_receiver) が置き、launchd ({{ receiver_macos_label }}) が実行する。
+#
+# rsyslogd は待ち受けが作れなくても (Can't assign requested address) 終了しないので、launchd も起動し直さず、
+# 待ち受けの無いまま動き続けてしまう。Tailscale のアドレスは、Mac の起動の直後にはまだ付いていないことがある。
+# 使い方: start-rsyslogd.sh <rsyslogd> <rsyslog.conf> <待ち受けるアドレス>
+set -euo pipefail
+RSYSLOGD=$1
+CONF=$2
+ADDR=$3
+WAIT={{ receiver_macos_wait | int }}   # 秒。過ぎたら終わり、launchd に起動し直させる (ThrottleInterval の 30 秒後)
+
+if [ "$ADDR" = 0.0.0.0 ] || [ "$ADDR" = :: ] || [ -z "$ADDR" ]; then
+  exec "$RSYSLOGD" -n -iNONE -f "$CONF"
+fi
+for ((i = 0; i < WAIT; i++)); do
+  if /sbin/ifconfig | grep -Eq "inet6? ${ADDR//./\\.}( |%)"; then
+    [ "$i" -gt 0 ] && echo "start-rsyslogd: $(date '+%F %T') $ADDR が付いた (${i} 秒待った)"
+    exec "$RSYSLOGD" -n -iNONE -f "$CONF"
+  fi
+  sleep 1
+done
+echo "start-rsyslogd: $(date '+%F %T') $ADDR が ${WAIT} 秒たっても付かない。終わって launchd に起動し直させる"
+exit 1
