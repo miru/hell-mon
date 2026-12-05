@@ -1,0 +1,53 @@
+[
+  {
+    "events": [
+      {
+        "action": "block",
+        "attrs": {
+          "hostname": "198.51.100.20",
+          "msg": "Inbound Anomaly Score Exceeded (Total Score: 5)",
+          "phase": 2,
+          "request": "GET /?id=1%27%20OR%201=1 HTTP/1.1",
+          "rule_id": "949110",
+          "server": "nginx",
+          "status": 403,
+          "tags": "anomaly-evaluation",
+          "unique_id": "173337360012.345678",
+          "uri": "/"
+        },
+        "kind": "modsecurity",
+        "proto": "tcp",
+        "severity": "notice",
+        "src_ip": "203.0.113.6",
+        "ts": "2026-12-05T01:00:04Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "detect",
+        "attrs": {
+          "data": "Matched Data: nikto found within REQUEST_HEADERS:User-Agent: Nikto",
+          "hostname": "198.51.100.20",
+          "msg": "Found User-Agent associated with security scanner",
+          "request": "GET /admin HTTP/1.1",
+          "rule_id": "913100",
+          "rule_severity": "critical",
+          "server": "nginx",
+          "tags": "attack-reputation-scanner",
+          "unique_id": "173337360555.1",
+          "uri": "/admin"
+        },
+        "kind": "modsecurity",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.7",
+        "ts": "2026-12-05T01:00:05Z"
+      }
+    ]
+  },
+  {
+    "unmatched": true
+  }
+]

@@ -1,0 +1,123 @@
+[
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 196,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/wp-login.php",
+          "status": 404,
+          "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+        },
+        "kind": "apache_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.10",
+        "ts": "2026-12-05T01:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 2326,
+          "http_version": "HTTP/1.0",
+          "method": "GET",
+          "path": "/apache_pb.gif",
+          "referer": "http://www.example.com/start.html",
+          "remote_user": "frank",
+          "status": 200,
+          "user_agent": "Mozilla/4.08 [en] (Win98; I ;Nav)"
+        },
+        "kind": "apache_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "2001:db8::10",
+        "ts": "2026-12-05T01:00:01Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 199,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/search?q=\"><script>alert(1)</script>",
+          "status": 403,
+          "user_agent": "sqlmap/1.8 (\"https://sqlmap.org\")"
+        },
+        "kind": "apache_access",
+        "proto": "tcp",
+        "severity": "notice",
+        "src_ip": "203.0.113.5",
+        "ts": "2026-12-05T01:00:02Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 226,
+          "request": "\\x16\\x03\\x01\\x02",
+          "status": 400
+        },
+        "kind": "apache_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.6",
+        "ts": "2026-12-05T01:00:03Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 531,
+          "http_version": "HTTP/1.1",
+          "method": "POST",
+          "path": "/cgi-bin/test.cgi",
+          "status": 500
+        },
+        "kind": "apache_access",
+        "proto": "tcp",
+        "severity": "warn",
+        "src_ip": "192.0.2.11",
+        "ts": "2026-12-05T01:00:04Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "request",
+        "attrs": {
+          "bytes": 196,
+          "http_version": "HTTP/1.1",
+          "method": "GET",
+          "path": "/path\\with\\backslash",
+          "status": 404,
+          "user_agent": "curl/8.5.0"
+        },
+        "kind": "apache_access",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.12",
+        "ts": "2026-12-05T01:00:05Z"
+      }
+    ]
+  },
+  {
+    "error": "apache_access: combined 形式でない"
+  }
+]

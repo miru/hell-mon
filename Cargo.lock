@@ -999,7 +999,9 @@ dependencies = [
  "hell-mon-formats",
  "hell-mon-reader-auth",
  "hell-mon-reader-firewall",
+ "hell-mon-reader-modsecurity",
  "hell-mon-reader-nginx",
+ "hell-mon-reader-selinux",
  "hell-mon-reader-webscan",
  "http-body-util",
  "maxminddb",
@@ -1073,6 +1075,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hell-mon-reader-modsecurity"
+version = "0.1.0"
+dependencies = [
+ "hell-mon-core",
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "hell-mon-reader-nginx"
 version = "0.1.0"
 dependencies = [
@@ -1080,6 +1091,15 @@ dependencies = [
  "regex",
  "serde_json",
  "time",
+]
+
+[[package]]
+name = "hell-mon-reader-selinux"
+version = "0.1.0"
+dependencies = [
+ "hell-mon-core",
+ "regex",
+ "serde_json",
 ]
 
 [[package]]

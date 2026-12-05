@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/formats", "crates/hell-mon", "readers/firewall", "readers/auth", "readers/nginx", "readers/webscan"]
+members = ["crates/core", "crates/formats", "crates/hell-mon", "readers/firewall", "readers/auth", "readers/nginx", "readers/webscan", "readers/modsecurity", "readers/selinux"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +15,8 @@ hell-mon-reader-firewall = { path = "readers/firewall" }
 hell-mon-reader-auth = { path = "readers/auth" }
 hell-mon-reader-nginx = { path = "readers/nginx" }
 hell-mon-reader-webscan = { path = "readers/webscan" }
+hell-mon-reader-modsecurity = { path = "readers/modsecurity" }
+hell-mon-reader-selinux = { path = "readers/selinux" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 regex = "1"

@@ -1,0 +1,317 @@
+[
+  {
+    "events": [
+      {
+        "action": "reject",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "prefix": "filter_IN_public_REJECT:",
+          "rule": "firewalld",
+          "tcp_flags": "SYN",
+          "zone": "public"
+        },
+        "dst_ip": "198.51.100.30",
+        "dst_port": 3389,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.5",
+        "src_port": 51234,
+        "ts": "2026-12-05T01:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "prefix": "filter_IN_drop_DROP:",
+          "rule": "firewalld",
+          "tcp_flags": "SYN",
+          "zone": "drop"
+        },
+        "dst_ip": "198.51.100.30",
+        "dst_port": 22,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.6",
+        "src_port": 40000,
+        "ts": "2026-12-05T01:00:01Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "reject",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "out_if": "eth1",
+          "prefix": "filter_FWD_public_REJECT:",
+          "rule": "firewalld",
+          "zone": "public"
+        },
+        "dst_ip": "10.0.0.5",
+        "dst_port": 53,
+        "kind": "firewall",
+        "proto": "udp",
+        "severity": "info",
+        "src_ip": "203.0.113.7",
+        "src_port": 5353,
+        "ts": "2026-12-05T01:00:02Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "reject",
+        "attrs": {
+          "direction": "out",
+          "out_if": "eth0",
+          "prefix": "filter_OUT_public_REJECT:",
+          "rule": "firewalld",
+          "tcp_flags": "SYN",
+          "zone": "public"
+        },
+        "dst_ip": "192.0.2.44",
+        "dst_port": 25,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "warn",
+        "src_ip": "198.51.100.30",
+        "src_port": 55555,
+        "ts": "2026-12-05T01:00:03Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "reject",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "prefix": "FINAL_REJECT:",
+          "rule": "firewalld",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.30",
+        "dst_port": 23,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.8",
+        "src_port": 1,
+        "ts": "2026-12-05T01:00:04Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "prefix": "STATE_INVALID_DROP:",
+          "rule": "firewalld",
+          "tcp_flags": "RST"
+        },
+        "dst_ip": "198.51.100.30",
+        "dst_port": 33000,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.9",
+        "src_port": 443,
+        "ts": "2026-12-05T01:00:05Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "prefix": "rpfilter_DROP:",
+          "rule": "firewalld"
+        },
+        "dst_ip": "198.51.100.30",
+        "dst_port": 2,
+        "kind": "firewall",
+        "proto": "udp",
+        "severity": "info",
+        "src_ip": "10.1.2.3",
+        "src_port": 1,
+        "ts": "2026-12-05T01:00:06Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "reject",
+        "attrs": {
+          "direction": "in",
+          "icmp_type": 8,
+          "in_if": "eth0",
+          "prefix": "filter_IN_public_ICMP_BLOCK:",
+          "rule": "firewalld"
+        },
+        "dst_ip": "198.51.100.30",
+        "kind": "firewall",
+        "proto": "icmp",
+        "severity": "info",
+        "src_ip": "203.0.113.10",
+        "ts": "2026-12-05T01:00:07Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "reject",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "policy": "allow-host-ipv6",
+          "prefix": "filter_allow-host-ipv6_REJECT:",
+          "rule": "firewalld",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "2001:db8::2",
+        "dst_port": 8080,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "2001:db8::1",
+        "src_port": 40000,
+        "ts": "2026-12-05T01:00:08Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "log",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "prefix": "SSH-ATTEMPT:",
+          "rule": "log",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.30",
+        "dst_port": 22,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.11",
+        "src_port": 40001,
+        "ts": "2026-12-05T01:00:09Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "prefix": "nft-drop-telnet",
+          "rule": "log",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.30",
+        "dst_port": 23,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.12",
+        "src_port": 40002,
+        "ts": "2026-12-05T01:00:10Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "accept",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "prefix": "[UFW ALLOW]",
+          "rule": "ufw",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.30",
+        "dst_port": 443,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "192.0.2.20",
+        "src_port": 40003,
+        "ts": "2026-12-05T01:00:11Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "prefix": "[UFW LIMIT BLOCK]",
+          "rule": "ufw",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.30",
+        "dst_port": 22,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.13",
+        "src_port": 40004,
+        "ts": "2026-12-05T01:00:12Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "log",
+        "attrs": {
+          "direction": "in",
+          "in_if": "eth0",
+          "rule": "log",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "198.51.100.30",
+        "dst_port": 80,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.14",
+        "src_port": 40005,
+        "ts": "2026-12-05T01:00:13Z"
+      }
+    ]
+  },
+  {
+    "unmatched": true
+  },
+  {
+    "error": "firewall: SRC が IP アドレスでない"
+  }
+]

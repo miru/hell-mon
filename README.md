@@ -23,7 +23,7 @@
 | 送信元の評判を見る | アドレスの横に VirusTotal の評判を赤・黄・緑で出し、押すと VirusTotal のページが開く（[送信元の評判](#送信元の評判virustotal)） |
 | スクリプトから使う | 読み取り専用の REST API。絞り込みの式（`kind:sshd AND country:!JP` など）と、OpenAPI の文書つき（[REST API](#rest-api)） |
 | AI に聞く | MCP サーバー。「今日は何が起きた?」「この IP は何をした?」「どこの国から来ている?」と聞くと、AI が自分で集計して答える（[MCP サーバー](#mcp-サーバー)） |
-| いろいろなログを読む | 今読めるのは、ファイアウォール（ufw と nftables の遮断）、SSH のログインと sudo、nginx のアクセスログ、helium-audit の Web 探査の自動遮断（webscan）。読み込みはリーダーに分けてあり、新しい形式はリーダーを足して対応する（[リーダーを足す](#リーダーを足す)） |
+| いろいろなログを読む | 今読めるのは、ファイアウォール（ufw、firewalld、nftables・iptables の LOG）、SSH のログインと sudo、nginx と Apache のアクセスログ、ModSecurity（nginx・Apache のエラーログに出る WAF の検知と遮断）、SELinux の拒否（AVC）、helium-audit の Web 探査の自動遮断（webscan）。Ubuntu 系と RHEL 系（Rocky、Alma など）のどちらのログも読む。読み込みはリーダーに分けてあり、新しい形式はリーダーを足して対応する（[リーダーを足す](#リーダーを足す)） |
 | 秘密を残さない | ログに混じったパスワード、トークン、API キーらしい文字列は、取り込むときに `***` に置き換える（[秘密のマスク](#秘密のマスク)） |
 | 簡単に入れる | Ansible の playbook で、本体のビルドから常駐まで、ログを送るサーバーの側の設定までを入れる（[インストール](#インストール)、[ログを送るサーバー](#ログを送るサーバー)） |
 | 閉じた経路で外から開く | 待ち受けるアドレスを選べ（いくつでも）、トークンで認証する。既定はそのマシンの中からだけ（[外から開くとき](#外から開くとき)、[認証](#認証)） |
@@ -56,7 +56,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 2. `source.rs` が新しいファイルと、前に読んだ続きを見つける。どこまで読んだかはファイルごとに SQLite に覚えている
 3. `crates/core` の `envelope` が、行を「時刻、facility.severity、タグ、本文」に分ける。この外枠はどのログも同じ
 4. 同じく `redact` が、パスワードやトークンらしい部分を `***` に置き換える。これより後ろは、置き換えたあとの行しか見ない
-5. プログラム名に合うリーダー（`readers/firewall`、`auth`、`nginx`、`webscan`）が、本文を正規化イベント `LogEvent` にする。どのログにもある項目（種類、動き、送信元、宛先、ポートなど）は列に、そのログだけの項目（SSH のユーザー名、nginx のパスなど）は `attrs`（JSON）に入れる
+5. プログラム名に合うリーダー（`readers/firewall`、`auth`、`nginx`、`modsecurity`、`selinux`、`webscan`）が、本文を正規化イベント `LogEvent` にする。どのログにもある項目（種類、動き、送信元、宛先、ポートなど）は列に、そのログだけの項目（SSH のユーザー名、nginx のパスなど）は `attrs`（JSON）に入れる
 6. `store.rs` が、イベント、事前集計（1 分・1 時間・1 日ごとの件数）、読んだ位置を、1 つのトランザクションで SQLite に書く。途中で止めても、二重に入ったり抜けたりしない
 
 **問い合わせの側**
@@ -85,9 +85,11 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 | 場所 | 中身 |
 |---|---|
 | `crates/core` | 行の外枠のパーサー、正規化イベント `LogEvent`、`Parser` trait、フィクスチャの共通テスト |
-| `readers/firewall` | カーネルログの遮断（`[UFW BLOCK]`、`[nft scanblock\|geoblock in\|out]`、`[nft portscan ban\|net]`） |
+| `readers/firewall` | カーネルログのパケットの記録。helium の nft の印（`[nft scanblock\|geoblock in\|out]`、`[nft portscan ban\|net]`）、ufw（`[UFW BLOCK]` など）、firewalld（`filter_IN_public_REJECT:` など、zone と policy を `attrs` に）、そのほか `IN=… OUT=… SRC=…` の形の行すべて（印の言葉から `drop` / `reject` / `accept` を決め、決まらなければ `log`） |
 | `readers/auth` | SSH のログイン（`sshd-session`）と sudo |
-| `readers/nginx` | nginx のアクセスログ（combined 形式） |
+| `readers/nginx` | nginx のアクセスログと Apache httpd のアクセスログ（どちらも combined 形式。Apache の `\"` のエスケープも読む） |
+| `readers/modsecurity` | nginx・Apache のエラーログのうち `ModSecurity:` の行。遮断（`Access denied`）は `block`、検知だけ（`Warning.`）は `detect`。ルールの番号、メッセージ、URI、タグを `attrs` に |
+| `readers/selinux` | SELinux の拒否（`avc: denied`）。auditd の syslog プラグイン（`audisp-syslog`）かカーネルのログから。許可、プロセス、対象のパス、型を `attrs` に。permissive のときは記録だけ |
 | `readers/webscan` | helium-audit の Web 探査の自動遮断（`server/webscan`）。nginx が印を付けた要求（`webscan.log`）と、`webscan-ban` の遮断の登録（`webscan-ban.log`）。この遮断はカーネルのログに出ないので、ここからだけ数えられる |
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
@@ -100,6 +102,19 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 | `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログと例示用のアドレスで撮ってあり、評判のアイコンも作りものの値（VirusTotal は呼んでいない） |
 
 読むログは `<フォルダ>/YYYY/MM/DD/<プログラム名>.log` の形で置かれたもの。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。この形のフォルダは、下の「ログを送るサーバー」の rsyslog の転送と受け口で作れる（作者の環境では helium-audit の rsyslog が Mac の `/Volumes/Data/helium-logs` に書いている）。hell-mon はこのフォルダを読むだけで、書き換えない。
+
+どのリーダーがどのファイルを読むかは、プログラム名（ファイル名）で決まる。Web サーバーのログはファイルに書かれるだけなので、転送するときにこの名前のタグを付ける（Ansible の `sources` では `logsource_files` の `tag`）。
+
+| プログラム名 | 読むリーダー |
+|---|---|
+| `kernel` | ファイアウォール、SELinux（カーネルに出た AVC） |
+| `sshd-session`、`sshd` | SSH のログイン（Ubuntu は `sshd-session`、RHEL 系は `sshd`） |
+| `sudo` | sudo |
+| `nginx-access` | nginx のアクセスログ |
+| `apache-access`、`httpd-access` | Apache のアクセスログ（Ubuntu の `/var/log/apache2/access.log`、RHEL 系の `/var/log/httpd/access_log`） |
+| `nginx-error`、`apache-error`、`httpd-error` | ModSecurity（エラーログの `ModSecurity:` の行だけ。ほかの行は数えない） |
+| `audisp-syslog` | SELinux（auditd の syslog プラグイン経由の AVC） |
+| `webscan`、`webscan-ban` | helium-audit の Web 探査の自動遮断 |
 
 ## インストール
 
@@ -321,7 +336,7 @@ cargo build --release        # web/dist をバイナリに埋め込む
 
 ![攻撃元の地図](docs/screenshots/map.png)
 
-送信元のアドレスから国と都市を引いて、世界地図に出す。出すのは攻撃らしいものだけで、ファイアウォールが止めた通信、SSH のログインの失敗、nginx が断った要求（ステータス 400 以上）。
+送信元のアドレスから国と都市を引いて、世界地図に出す。出すのは攻撃らしいものだけで、ファイアウォールが止めた通信、SSH のログインの失敗、nginx・Apache が断った要求（ステータス 400 以上）、ModSecurity の検知と遮断。ファイアウォールの `accept` と `log` は攻撃に数えない。
 
 - 円が送信元の場所。大きさが件数、縁の色が攻撃の種類の割合
 - 光は、期間の件数に比例した割合で、送信元からサーバーへ飛ぶ。明るく太い光は、いま届いたログ 1 件ずつで、右の「いま届いた攻撃」にも並ぶ
@@ -715,7 +730,7 @@ curl -s http://127.0.0.1:8317/mcp \
 | 表 | 中身 |
 |---|---|
 | `events` | 正規化イベント 1 行 1 件。時刻（UTC、ミリ秒）、`kind`、`action`、送信元・宛先、`attrs`（JSON）、生の行（秘密はマスク済み） |
-| `rollup_1m` / `rollup_1h` / `rollup_1d` | `(区間, kind, action, src_ip, dst_port, proto)` ごとの件数 |
+| `rollup_1m` / `rollup_1h` / `rollup_1d` | `(区間, host, kind, action, src_ip, dst_port, proto)` ごとの件数 |
 | `parse_errors` | 読めなかった行と理由 |
 | `checkpoints` | ファイルごとの読み終えた位置 |
 | `ip_reputation` | VirusTotal で引いた送信元アドレスの評判（`red` / `yellow` / `green` か、記録なし）と、引いた時刻 |
@@ -725,10 +740,13 @@ curl -s http://127.0.0.1:8317/mcp \
 
 | `kind` | `action` |
 |---|---|
-| `firewall` | `drop`（遮断）、`ban`（ポートスキャンの登録） |
+| `firewall` | `drop`（遮断）、`reject`（拒否して返事を返す）、`ban`（ポートスキャンの登録）、`accept`（許可して記録したもの）、`log`（印から動きが分からないもの） |
 | `sshd` | `login_ok`、`login_fail`、`invalid_user` |
 | `sudo` | `sudo`、`sudo_denied` |
 | `nginx_access` | `request` |
+| `apache_access` | `request` |
+| `modsecurity` | `block`（遮断）、`detect`（検知だけ） |
+| `selinux` | `denied` |
 | `webscan` | 印そのまま: `probe`（無いものを探すパス）、`bad`（壊れた要求）、`waf`（ModSecurity が止めた）、`attack`（ModSecurity が重大な攻撃として止めた） |
 | `webscan_ban` | `ban`（送信元の登録。IPv6 は /64）、`ban_net`（/24 ごと）、`restore`（起動し直して戻した登録）、`skip`（Tailscale・許可リストなどで登録しない）、`start`、`error` |
 | `fortigate` | traffic は `drop`（deny）か `allow`。ほかの種類は FortiGate の action の値そのまま |

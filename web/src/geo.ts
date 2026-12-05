@@ -62,19 +62,21 @@ export interface GeoMap {
 }
 
 /**
- * 地図に出すもの: ファイアウォールが止めた通信、SSH のログインの失敗、nginx が断った要求、
+ * 地図に出すもの: ファイアウォールが止めた通信 (許可と記録だけのものを除く)、SSH のログインの失敗、
+ * nginx と Apache が断った要求、WAF (ModSecurity) が当たった要求、
  * Web 探査で遮断した送信元。
  * ログインの成功や、ふつうに応えた要求は攻撃ではないので出さない
  */
 export const ATTACK_FILTER =
-  "kind:firewall OR (kind:sshd AND action:!login_ok) OR (kind:nginx_access AND attr.status:>=400) OR (kind:webscan_ban AND action:ban)";
+  "(kind:firewall AND action:!accept AND action:!log) OR (kind:sshd AND action:!login_ok) OR ((kind:nginx_access OR kind:apache_access) AND attr.status:>=400) OR (kind:webscan_ban AND action:ban) OR kind:modsecurity";
 
 /** 新着のイベントが、地図に出すものかどうか (`ATTACK_FILTER` と同じ決まり) */
 export function isAttack(e: LogEvent): boolean {
   if (!e.src_ip) return false;
-  if (e.kind === "firewall") return true;
+  if (e.kind === "firewall") return e.action !== "accept" && e.action !== "log";
+  if (e.kind === "modsecurity") return true;
   if (e.kind === "sshd") return e.action !== "login_ok";
-  if (e.kind === "nginx_access") return Number(e.attrs.status) >= 400;
+  if (e.kind === "nginx_access" || e.kind === "apache_access") return Number(e.attrs.status) >= 400;
   if (e.kind === "webscan_ban") return e.action === "ban";
   return false;
 }
