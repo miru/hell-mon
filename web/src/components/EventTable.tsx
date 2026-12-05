@@ -14,13 +14,18 @@ function gist(e: LogEvent): string {
   const a = e.attrs;
   switch (e.kind) {
     case "nginx_access":
+    case "apache_access":
       return a.path !== undefined ? `${a.method ?? ""} ${a.path} ${a.status ?? ""}` : String(a.request ?? "");
     case "sshd":
       return a.user !== undefined ? `ユーザー ${a.user}${a.method ? `（${a.method}）` : ""}` : "";
     case "sudo":
       return `${a.user ?? ""}: ${a.command ?? a.reason ?? ""}`;
     case "firewall":
-      return [a.rule, e.proto, a.tcp_flags].filter(Boolean).join(" ");
+      return [a.rule === "log" ? a.prefix : a.rule, a.zone, e.proto, a.tcp_flags].filter(Boolean).join(" ");
+    case "modsecurity":
+      return [a.rule_id, a.msg, a.uri].filter(Boolean).join(" ");
+    case "selinux":
+      return `${a.comm ?? ""} ${a.permission ?? ""} ${a.tclass ?? ""} ${a.path ?? a.name ?? ""}`.trim();
     case "webscan":
       return `${a.class ?? ""} ${a.method ?? ""} ${a.path ?? ""} ${a.status ?? ""}`.trim();
     case "webscan_ban":

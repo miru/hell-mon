@@ -1,0 +1,11 @@
+[package]
+name = "hell-mon-reader-modsecurity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hell-mon-core.workspace = true
+regex.workspace = true
+serde_json.workspace = true

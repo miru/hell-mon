@@ -1,0 +1,2 @@
+2026-12-05T10:00:04+09:00 kern.notice kernel: audit: type=1400 audit(1796523604.000:459): avc:  denied  { getattr } for  pid=1237 comm="nginx" path="/srv/www" dev="vda1" ino=2 scontext=system_u:system_r:httpd_t:s0 tcontext=unconfined_u:object_r:var_t:s0 tclass=dir permissive=0
+2026-12-05T10:00:05+09:00 kern.info kernel: audit: type=1400 audit(1796523605.000:460): apparmor="STATUS" operation="profile_load"

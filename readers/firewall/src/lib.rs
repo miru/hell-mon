@@ -7,8 +7,22 @@
 //! [UFW BLOCK] IN=ens3 OUT= MAC=… SRC=203.0.113.5 DST=198.51.100.20 … PROTO=TCP SPT=51234 DPT=3389 … SYN URGP=0
 //! ```
 //!
-//! 接頭辞は 7 種類: `[UFW BLOCK]`、`[nft scanblock in|out]`、`[nft geoblock in|out]`、
-//! `[nft portscan ban|net]`。カーネルのそれ以外の行は扱わない。
+//! helium の接頭辞は 7 種類: `[UFW BLOCK]`、`[nft scanblock in|out]`、`[nft geoblock in|out]`、
+//! `[nft portscan ban|net]`。
+//!
+//! そのほかの netfilter のログ (接頭辞のあとに `IN=… OUT=…` が続く行) も読む。RHEL 系の
+//! firewalld が `LogDenied` で書く接頭辞は、firewalld のソース (`src/firewall/core/nftables.py`)
+//! のとおり次の形:
+//!
+//! ```text
+//! filter_IN_public_REJECT: IN=eth0 OUT= MAC=… SRC=… DST=… … PROTO=TCP SPT=… DPT=22 …
+//! filter_<IN|FWD|OUT|PRE|POST>_<ゾーン>_<DROP|REJECT>:   ゾーンの既定の拒否
+//! filter_<ポリシー>_<DROP|REJECT>:                      ポリシーの拒否
+//! FINAL_REJECT: / STATE_INVALID_DROP: / rpfilter_DROP: / <表>_<ポリシー>_ICMP_BLOCK: / RFC3964_IPv4_REJECT:
+//! ```
+//!
+//! 自分で書いた nftables や iptables の `log prefix "…"` の行は、接頭辞を `prefix` に入れ、
+//! 接頭辞の言葉 (drop / reject / accept など) から動きを決める。カーネルのそれ以外の行は扱わない。
 
 use std::net::IpAddr;
 use std::sync::LazyLock;
@@ -23,11 +37,49 @@ static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+/// helium 以外の netfilter のログ。先頭のカーネルの時刻 (`[12345.678901]`) を除いた残りの、
+/// `IN=` の前までが接頭辞 (無いこともある)。接頭辞の長さは nftables でも iptables でも 127 バイトまで
+static NETFILTER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:\[\s*\d+\.\d+\]\s*)?(.{0,128}?)\s*IN=\S* OUT=\S*").unwrap());
+
+/// firewalld のゾーンの拒否: `filter_IN_public_REJECT`
+static FIREWALLD_ZONE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^filter_(IN|FWD|OUT|PRE|POST)_([A-Za-z0-9_-]+)_(DROP|REJECT):?$").unwrap()
+});
+
+/// firewalld のポリシーの拒否: `filter_allow-host-ipv6_REJECT`
+static FIREWALLD_POLICY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^filter_([A-Za-z0-9_-]+)_(DROP|REJECT):?$").unwrap());
+
+/// firewalld が決まった名前で書くもの
+const FIREWALLD_FIXED: &[(&str, &str)] = &[
+    ("FINAL_REJECT:", "reject"),
+    ("STATE_INVALID_DROP:", "drop"),
+    ("rpfilter_DROP:", "drop"),
+    ("RFC3964_IPv4_REJECT:", "reject"),
+];
+
 const FIELDS: &[FieldSpec] = &[
     FieldSpec {
         name: "rule",
         ty: FieldType::String,
-        description: "遮断したルール: ufw / scanblock / geoblock / portscan_ban / portscan_net",
+        description: "記録したルール: ufw / scanblock / geoblock / portscan_ban / portscan_net \
+                      (helium)、firewalld、log (自分で書いた log prefix の行)",
+    },
+    FieldSpec {
+        name: "prefix",
+        ty: FieldType::String,
+        description: "ログの接頭辞 (helium の決まったもの以外)。`filter_IN_public_REJECT:` など",
+    },
+    FieldSpec {
+        name: "zone",
+        ty: FieldType::String,
+        description: "firewalld のゾーン (public など)",
+    },
+    FieldSpec {
+        name: "policy",
+        ty: FieldType::String,
+        description: "firewalld のポリシー",
     },
     FieldSpec {
         name: "direction",
@@ -70,7 +122,7 @@ impl Parser for FirewallParser {
     }
 
     fn version(&self) -> &'static str {
-        "1"
+        "2"
     }
 
     fn programs(&self) -> &'static [&'static str] {
@@ -78,13 +130,31 @@ impl Parser for FirewallParser {
     }
 
     fn matches(&self, rec: &Record<'_>) -> bool {
-        rec.env.program == "kernel" && PREFIX.is_match(rec.env.msg)
+        rec.env.program == "kernel" && (PREFIX.is_match(rec.env.msg) || is_netfilter(rec.env.msg))
     }
 
     fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
-        let caps = PREFIX
-            .captures(rec.env.msg)
-            .ok_or_else(|| ParseError::new("遮断の接頭辞がない"))?;
+        match PREFIX.captures(rec.env.msg) {
+            Some(caps) => parse_helium(rec, &caps),
+            None => parse_other(rec),
+        }
+    }
+
+    fn fields(&self) -> &'static [FieldSpec] {
+        FIELDS
+    }
+}
+
+/// netfilter のログの形か (`IN=` と `OUT=` に続いて `SRC=` がある)
+fn is_netfilter(msg: &str) -> bool {
+    NETFILTER
+        .find(msg)
+        .is_some_and(|m| msg[m.end()..].contains(" SRC="))
+}
+
+/// helium の決まった接頭辞の行
+fn parse_helium(rec: &Record<'_>, caps: &regex::Captures<'_>) -> Result<Vec<LogEvent>, ParseError> {
+    {
         let whole = caps.get(0).unwrap();
         let (rule, direction, action, severity) = match &caps[1] {
             "UFW BLOCK" => ("ufw", "in", "drop", Severity::Info),
@@ -97,9 +167,91 @@ impl Parser for FirewallParser {
             "nft portscan net" => ("portscan_net", "in", "ban", Severity::Notice),
             other => return Err(ParseError::new(format!("知らない接頭辞: {other}"))),
         };
+        let mut ev = packet(rec, &rec.env.msg[whole.end()..])?;
+        ev.action = Some(action.to_owned());
+        ev.severity = severity;
+        ev.attr("rule", rule).attr("direction", direction);
+        Ok(vec![ev])
+    }
+}
 
+/// helium 以外の netfilter のログ (firewalld、自分で書いた log prefix)
+fn parse_other(rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
+    let caps = NETFILTER
+        .captures(rec.env.msg)
+        .ok_or_else(|| ParseError::new("netfilter のログでない"))?;
+    let prefix = caps[1].trim();
+    let rest = &rec.env.msg[caps.get(1).unwrap().end()..];
+    let mut ev = packet(rec, rest)?;
+
+    let direction = if ev.attrs.contains_key("in_if") {
+        "in"
+    } else {
+        "out"
+    };
+    let mut rule = "log";
+    let action;
+    if let Some(c) = FIREWALLD_ZONE.captures(prefix) {
+        rule = "firewalld";
+        action = c[3].to_ascii_lowercase();
+        let chain = match &c[1] {
+            "OUT" | "POST" => "out",
+            _ => "in",
+        };
+        ev.attr("zone", &c[2]).attr("direction", chain);
+    } else if let Some((_, a)) = FIREWALLD_FIXED.iter().find(|(p, _)| *p == prefix) {
+        rule = "firewalld";
+        action = (*a).to_owned();
+        ev.attr("direction", direction);
+    } else if prefix.ends_with("_ICMP_BLOCK:") {
+        rule = "firewalld";
+        action = "reject".to_owned();
+        ev.attr("direction", direction);
+    } else if let Some(c) = FIREWALLD_POLICY.captures(prefix) {
+        rule = "firewalld";
+        action = c[2].to_ascii_lowercase();
+        ev.attr("policy", &c[1]).attr("direction", direction);
+    } else {
+        // ufw のほかの記録 ([UFW ALLOW]、[UFW LIMIT BLOCK]、[UFW AUDIT] など)
+        if prefix.starts_with("[UFW ") {
+            rule = "ufw";
+        }
+        action = action_of(prefix).to_owned();
+        ev.attr("direction", direction);
+    }
+    // 送信方向の遮断は、サーバーの中から外へ出ようとした通信なので目立たせる
+    ev.severity = match (action.as_str(), direction) {
+        ("drop" | "reject", "out") => Severity::Warn,
+        _ => Severity::Info,
+    };
+    ev.action = Some(action);
+    ev.attr("rule", rule);
+    if !prefix.is_empty() {
+        ev.attr("prefix", prefix.chars().take(128).collect::<String>());
+    }
+    Ok(vec![ev])
+}
+
+/// 自分で付けた接頭辞の言葉から、動きを決める。分からなければ `log` (記録しただけ)
+fn action_of(prefix: &str) -> &'static str {
+    let p = prefix.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| p.contains(w));
+    if has(&["reject"]) {
+        "reject"
+    } else if has(&["drop", "block", "deny", "denied", "ban"]) {
+        "drop"
+    } else if has(&["accept", "allow", "pass"]) {
+        "accept"
+    } else {
+        "log"
+    }
+}
+
+/// 接頭辞のあとの `KEY=VALUE` を読み、パケットの項目を埋めたイベントを作る
+fn packet(rec: &Record<'_>, rest: &str) -> Result<LogEvent, ParseError> {
+    {
         let mut kv = Fields::default();
-        for token in rec.env.msg[whole.end()..].split_ascii_whitespace() {
+        for token in rest.split_ascii_whitespace() {
             // ICMP エラーは `[SRC=… DST=… ]` の形で元のパケットを続ける。外側だけ読む
             if token.starts_with('[') {
                 break;
@@ -112,8 +264,6 @@ impl Parser for FirewallParser {
         }
 
         let mut ev = LogEvent::from_record(rec, KIND);
-        ev.action = Some(action.to_owned());
-        ev.severity = severity;
         ev.src_ip = Some(ip(kv.src, "SRC")?);
         ev.dst_ip = Some(ip(kv.dst, "DST")?);
         ev.proto = Some(
@@ -124,7 +274,6 @@ impl Parser for FirewallParser {
         );
         ev.src_port = port(kv.spt, "SPT")?;
         ev.dst_port = port(kv.dpt, "DPT")?;
-        ev.attr("rule", rule).attr("direction", direction);
         if let Some(v) = kv.in_if.filter(|v| !v.is_empty()) {
             ev.attr("in_if", v);
         }
@@ -140,11 +289,7 @@ impl Parser for FirewallParser {
         if let Some(v) = kv.icmp_type.and_then(|v| v.parse::<u8>().ok()) {
             ev.attr("icmp_type", v);
         }
-        Ok(vec![ev])
-    }
-
-    fn fields(&self) -> &'static [FieldSpec] {
-        FIELDS
+        Ok(ev)
     }
 }
 

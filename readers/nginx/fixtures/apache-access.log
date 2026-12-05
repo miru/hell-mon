@@ -1,0 +1,7 @@
+2026-12-05T10:00:00+09:00 local5.info apache-access: 192.0.2.10 - - [05/Dec/2026:10:00:00 +0900] "GET /wp-login.php HTTP/1.1" 404 196 "-" "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+2026-12-05T10:00:01+09:00 local5.info apache-access: 2001:db8::10 - frank [05/Dec/2026:10:00:01 +0900] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)"
+2026-12-05T10:00:02+09:00 local5.info apache-access: 203.0.113.5 - - [05/Dec/2026:10:00:02 +0900] "GET /search?q=\"><script>alert(1)</script> HTTP/1.1" 403 199 "-" "sqlmap/1.8 (\"https://sqlmap.org\")"
+2026-12-05T10:00:03+09:00 local5.info apache-access: 203.0.113.6 - - [05/Dec/2026:10:00:03 +0900] "\x16\x03\x01\x02" 400 226 "-" "-"
+2026-12-05T10:00:04+09:00 local5.info httpd-access: 192.0.2.11 - - [05/Dec/2026:10:00:04 +0900] "POST /cgi-bin/test.cgi HTTP/1.1" 500 531
+2026-12-05T10:00:05+09:00 local5.info apache-access: 192.0.2.12 - - [05/Dec/2026:10:00:05 +0900] "GET /path\\with\\backslash HTTP/1.1" 404 196 "-" "curl/8.5.0"
+2026-12-05T10:00:06+09:00 local5.info apache-access: not a log line

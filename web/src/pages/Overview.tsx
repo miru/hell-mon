@@ -77,7 +77,7 @@ export function Overview() {
   const flowOn = !kind || kind === "firewall";
   const flow = useApi<AggregateResult>(
     "/aggregate",
-    { ...all, kind: "firewall", group_by: "src_ip,dst_port,action", limit: 5000 },
+    { ...all, kind: "firewall", filter: "action:!accept AND action:!log", group_by: "src_ip,dst_port,action", limit: 5000 },
     flowOn,
   );
   const sources = useApi<Sources>("/sources", {});

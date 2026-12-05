@@ -1,0 +1,24 @@
+[
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "nginx",
+          "path": "/srv/www",
+          "permission": "getattr",
+          "permissive": false,
+          "source_type": "httpd_t",
+          "target_type": "var_t",
+          "tclass": "dir"
+        },
+        "kind": "selinux",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:04Z"
+      }
+    ]
+  },
+  {
+    "unmatched": true
+  }
+]

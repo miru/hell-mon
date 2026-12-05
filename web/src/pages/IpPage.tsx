@@ -109,6 +109,8 @@ export function IpPage({ ip }: { ip: string }) {
         <List scope={scope} ip={ip} field="dst_port" title="触った宛先ポート" />
         <List scope={scope} ip={ip} field="attr.user" kind="sshd" title="SSH で試したユーザー名" />
         <List scope={scope} ip={ip} field="attr.path" kind="nginx_access" title="nginx で要求したパス" />
+        <List scope={scope} ip={ip} field="attr.path" kind="apache_access" title="Apache で要求したパス" />
+        <List scope={scope} ip={ip} field="attr.msg" kind="modsecurity" title="WAF が当たったルール" />
       </div>
 
       <Panel title="この送信元のイベント" action={<A to={href("/events", { ...scope.range, src_ip: ip })}>絞り込んで見る</A>}>

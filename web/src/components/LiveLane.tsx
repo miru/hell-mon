@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { get, type Batch, type EventPage, type LogEvent } from "../api";
+import { get, type AggregateResult, type Batch, type EventPage, type LogEvent } from "../api";
 import { actionLabel, cssColor, fmt, fmtDateTime, kindColor, kindLabel, KINDS, kindVar } from "../labels";
 import { reducedMotion, useBatches, useLive } from "../live";
 import { countryLabel, usePlaces } from "../geo";
@@ -30,7 +30,8 @@ export function LiveLane() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const marks = useRef<Mark[]>([]);
   const frozenAt = useRef<number | null>(null);
-  const [lanes, setLanes] = useState<string[]>(KINDS);
+  // レーンは、直近 24 時間に届いた種類 (読み込むまでは helium の種類)。新しい種類が届けば足す
+  const [lanes, setLanes] = useState<string[]>(KINDS.slice(0, 6));
   const [hover, setHover] = useState<Hover | null>(null);
   const hoverIp = hover?.event.src_ip ?? null;
   const hoverCountry = countryLabel(usePlaces([hoverIp]).get(hoverIp ?? ""));
@@ -43,6 +44,23 @@ export function LiveLane() {
     const unknown = events.map((e) => e.kind).filter((k) => !lanesRef.current.includes(k));
     if (unknown.length) setLanes((prev) => [...new Set([...prev, ...unknown])]);
     events.forEach((event, i) => marks.current.push({ at: at(event, i), jitter: Math.random() * 2 - 1, event }));
+  }, []);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    get<AggregateResult>("/aggregate", { range: "24h", group_by: "kind", limit: 50 }, abort.signal)
+      .then((r) => {
+        const seen = r.rows.map((row) => String(row.keys[0]));
+        if (!seen.length) return;
+        const order = (k: string) => (KINDS.includes(k) ? KINDS.indexOf(k) : 99);
+        setLanes((prev) => {
+          // すでに届いた種類は残す
+          const extra = prev.filter((k) => !seen.includes(k) && marks.current.some((m) => m.event.kind === k));
+          return [...new Set([...seen, ...extra])].sort((a, b) => order(a) - order(b) || a.localeCompare(b));
+        });
+      })
+      .catch(() => {});
+    return () => abort.abort();
   }, []);
 
   // 開いた直後が空にならないように、直近のイベントを本来の時刻の位置に置く

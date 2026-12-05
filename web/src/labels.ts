@@ -2,19 +2,41 @@
 
 import type { Key } from "./api";
 
-export const KINDS = ["firewall", "sshd", "sudo", "nginx_access", "webscan", "webscan_ban"];
+export const KINDS = ["firewall", "sshd", "sudo", "nginx_access", "webscan", "webscan_ban", "modsecurity", "selinux", "apache_access"];
+
+/** 種類ごとの色の枠。nginx と Apache のアクセスログは同じ色にする (枠が 8 つしかないため) */
+const KIND_SLOT: Record<string, number> = {
+  firewall: 1,
+  sshd: 2,
+  sudo: 3,
+  nginx_access: 4,
+  apache_access: 4,
+  webscan: 5,
+  webscan_ban: 6,
+  modsecurity: 7,
+  selinux: 8,
+};
 
 const KIND_LABEL: Record<string, string> = {
   firewall: "ファイアウォール",
   sshd: "SSH",
   sudo: "sudo",
   nginx_access: "nginx",
+  apache_access: "Apache",
+  modsecurity: "WAF (ModSecurity)",
+  selinux: "SELinux",
   webscan: "Web 探査の印",
   webscan_ban: "Web 探査の遮断",
 };
 
 const ACTION_LABEL: Record<string, string> = {
   drop: "遮断",
+  reject: "拒否して返答",
+  accept: "許可",
+  log: "記録",
+  block: "遮断",
+  detect: "検知",
+  denied: "拒否",
   ban: "遮断の登録",
   login_ok: "ログイン成功",
   login_fail: "ログイン失敗",
@@ -75,6 +97,25 @@ const FIELD_LABEL: Record<string, string> = {
   "attr.sources": "送信元の数",
   "attr.remaining": "残りの秒数",
   "attr.message": "本文",
+  "attr.zone": "ゾーン",
+  "attr.policy": "ポリシー",
+  "attr.server": "Web サーバー",
+  "attr.rule_id": "ルール id",
+  "attr.msg": "ルールの説明",
+  "attr.rule_severity": "ルールの重さ",
+  "attr.phase": "段階",
+  "attr.uri": "URI",
+  "attr.hostname": "ホスト名 (Host)",
+  "attr.data": "当たった値",
+  "attr.tags": "タグ",
+  "attr.unique_id": "要求の id",
+  "attr.permission": "操作",
+  "attr.comm": "プロセス",
+  "attr.source_type": "プロセスのタイプ",
+  "attr.target_type": "対象のタイプ",
+  "attr.tclass": "対象の種類",
+  "attr.name": "対象の名前",
+  "attr.permissive": "permissive で通した",
 };
 
 // 地図の凡例に出す、攻撃としての呼び名
@@ -82,6 +123,8 @@ const ATTACK_LABEL: Record<string, string> = {
   firewall: "ファイアウォールが止めた通信",
   sshd: "SSH のログインの試み",
   nginx_access: "Web の探り (断った要求)",
+  apache_access: "Web の探り (Apache が断った要求)",
+  modsecurity: "WAF が当たった要求",
   webscan_ban: "Web 探査で遮断した送信元",
 };
 
@@ -101,15 +144,16 @@ export function valueLabel(field: string, value: Key): string {
 /** 絞り込みの値として URL に入れる文字列 */
 export const filterValue = (value: Key) => String(value);
 
-// 種類ごとの色の枠。KINDS の順に 1 から割り当て、それ以外の種類は残りの枠から選ぶ
+// 種類ごとの色の枠 (KIND_SLOT)。それ以外の種類は名前から選ぶ
 const SLOT_COUNT = 8;
 
 export function kindSlot(kind: string): number {
-  const known = KINDS.indexOf(kind);
-  if (known >= 0) return known + 1;
+  const known = KIND_SLOT[kind];
+  if (known) return known;
+  // 定義ファイルの形式など、ほかの種類は名前から枠を選ぶ
   let hash = 0;
   for (const ch of kind) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  return KINDS.length + 1 + (hash % (SLOT_COUNT - KINDS.length));
+  return 1 + (hash % SLOT_COUNT);
 }
 
 export const kindVar = (kind: string) => `var(--series-${kindSlot(kind)})`;

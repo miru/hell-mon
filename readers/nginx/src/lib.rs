@@ -1,12 +1,16 @@
-//! nginx のアクセスログ (`nginx-access.log`)。本文は nginx の combined 形式:
+//! nginx と Apache のアクセスログ (`nginx-access.log`、`apache-access.log`)。本文はどちらも
+//! combined 形式 (Apache の `LogFormat "%h %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-agent}i\""`):
 //!
 //! ```text
 //! 192.0.2.10 - - [02/Dec/2026:10:00:00 +0900] "GET /wp-login.php HTTP/1.1" 404 162 "-" "Mozilla/5.0 …"
 //! ```
 //!
 //! イベントの時刻は nginx が書いた時刻 (角かっこの中) を使う。外枠の時刻は rsyslog が
-//! ファイルを読んだ時刻で、少し遅れる。nginx は値の中の `"` を `\x22` に置き換えるので、
-//! 引用符で区切って読める。
+//! ファイルを読んだ時刻で、少し遅れる。nginx は値の中の `"` を `\x22` に置き換える。Apache
+//! (mod_log_config) は `"` と `\` の前に `\` を置き、制御文字などを `\xhh` にする
+//! (https://httpd.apache.org/docs/2.4/mod/mod_log_config.html の Format Notes)。どちらも
+//! `\` に続く 1 文字を飛ばしながら引用符で区切れば読める。Apache の `\"` と `\\` は元に戻す。
+//! Referer と User-Agent の無い common 形式も読む。
 
 use std::sync::LazyLock;
 
@@ -16,13 +20,14 @@ use time::macros::format_description;
 use time::{OffsetDateTime, UtcOffset};
 
 pub const KIND: &str = "nginx_access";
+pub const APACHE_KIND: &str = "apache_access";
 
 /// `attrs` に入れる文字列の上限 (文字数)
 const MAX_TEXT: usize = 1024;
 
 static LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"^(\S+) \S+ (\S+) \[([^\]]+)\] "([^"]*)" (\d{3}) (\d+|-)(?: "([^"]*)" "([^"]*)")?"#,
+        r#"^(\S+) \S+ (\S+) \[([^\]]+)\] "((?:[^"\\]|\\.)*)" (\d{3}) (\d+|-)(?: "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)")?"#,
     )
     .unwrap()
 });
@@ -92,11 +97,50 @@ impl Parser for NginxAccessParser {
     }
 
     fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
+        parse_access(rec, KIND, false)
+    }
+
+    fn fields(&self) -> &'static [FieldSpec] {
+        FIELDS
+    }
+}
+
+/// Apache (httpd) のアクセスログ。転送するときのタグは `apache-access` (Ubuntu の apache2 でも
+/// RHEL の httpd でも同じにする) か `httpd-access`
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ApacheAccessParser;
+
+impl Parser for ApacheAccessParser {
+    fn id(&self) -> &'static str {
+        APACHE_KIND
+    }
+
+    fn version(&self) -> &'static str {
+        "1"
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        &["apache-access", "httpd-access"]
+    }
+
+    fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
+        parse_access(rec, APACHE_KIND, true)
+    }
+
+    fn fields(&self) -> &'static [FieldSpec] {
+        FIELDS
+    }
+}
+
+/// combined 形式の 1 行。`apache` なら `\"` と `\\` を元に戻す
+fn parse_access(rec: &Record<'_>, kind: &str, apache: bool) -> Result<Vec<LogEvent>, ParseError> {
+    {
         let c = LINE
             .captures(rec.env.msg)
             .ok_or_else(|| ParseError::new("combined 形式でない"))?;
+        let text = |s: &str| if apache { unescape(s) } else { s.to_owned() };
 
-        let mut ev = LogEvent::from_record(rec, KIND);
+        let mut ev = LogEvent::from_record(rec, kind);
         ev.src_ip = Some(
             c[1].parse()
                 .map_err(|_| ParseError::new("接続元が IP アドレスでない"))?,
@@ -124,7 +168,7 @@ impl Parser for NginxAccessParser {
         }
 
         // 要求行は「メソッド パス バージョン」。TLS を平文のポートに送ったものなどはそのまま残す
-        let request = &c[4];
+        let request = &text(&c[4]);
         let mut parts = request.splitn(3, ' ');
         match (parts.next(), parts.next(), parts.next()) {
             (Some(method), Some(path), Some(version))
@@ -145,15 +189,32 @@ impl Parser for NginxAccessParser {
         }
         for (name, group) in [("referer", 7), ("user_agent", 8)] {
             if let Some(v) = c.get(group).map(|m| m.as_str()).filter(|v| *v != "-") {
-                ev.attr(name, clip(v));
+                ev.attr(name, clip(&text(v)));
             }
         }
         Ok(vec![ev])
     }
+}
 
-    fn fields(&self) -> &'static [FieldSpec] {
-        FIELDS
+/// Apache が `\` を前に置いた `"` と `\` を元に戻す。`\xhh` などほかの書き方はそのまま残す
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some(next @ ('"' | '\\')) => out.push(next),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
     }
+    out
 }
 
 /// nginx が要求行として受け付けるメソッド名は大文字と `_` だけ。`PROPFIND` や

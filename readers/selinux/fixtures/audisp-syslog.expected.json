@@ -1,0 +1,62 @@
+[
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "httpd",
+          "name": "index.html",
+          "permission": "read",
+          "permissive": false,
+          "source_type": "httpd_t",
+          "target_type": "user_home_t",
+          "tclass": "file"
+        },
+        "kind": "selinux",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "php-fpm",
+          "permission": "name_connect",
+          "permissive": true,
+          "source_type": "httpd_t",
+          "target_type": "mysqld_port_t",
+          "tclass": "tcp_socket"
+        },
+        "dst_port": 3306,
+        "kind": "selinux",
+        "severity": "notice",
+        "ts": "2026-12-05T01:00:01Z"
+      }
+    ]
+  },
+  {
+    "unmatched": true
+  },
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "rsyslogd",
+          "path": "/var/log/my app/x.log",
+          "permission": "write",
+          "permissive": false,
+          "source_type": "syslogd_t",
+          "target_type": "var_log_t",
+          "tclass": "file"
+        },
+        "kind": "selinux",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:03Z"
+      }
+    ]
+  }
+]

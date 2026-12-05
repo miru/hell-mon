@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 660" width="960" height="660" role="img" aria-labelledby="t d">
   <title id="t">hell-mon のソフトウェアの構成</title>
-  <desc id="d">ログを送るサーバーの rsyslog から Mac の rsyslog が日ごとのフォルダにログを書く。取り込み（hell-mon ingest）は、source.rs がファイルを見つけて続きから読み、core の envelope が行を時刻・タグ・本文に分け、core の redact が秘密らしい文字列をマスクし、readers（firewall・auth・nginx）が本文を正規化イベントにし、store.rs がイベント・集計・読んだ位置を 1 回で SQLite に書く。問い合わせ（hell-mon serve と hell-mon mcp）は、query.rs が SQLite を読んで集計と検索を行い、filter.rs の絞り込みの式、geo.rs の GeoIP、reputation.rs の VirusTotal の評判を使う。web.rs は画面、REST API、/mcp を配り、mcp.rs は MCP のツールを出し、auth.rs がトークンで認証する。使うのはブラウザ、スクリプト、AI。ansible がインストールと常駐、送る側の設定を行う。</desc>
+  <desc id="d">ログを送るサーバーの rsyslog から Mac の rsyslog が日ごとのフォルダにログを書く。取り込み（hell-mon ingest）は、source.rs がファイルを見つけて続きから読み、core の envelope が行を時刻・タグ・本文に分け、core の redact が秘密らしい文字列をマスクし、readers（firewall・auth・nginx と Apache・ModSecurity・SELinux・webscan）が本文を正規化イベントにし、store.rs がイベント・集計・読んだ位置を 1 回で SQLite に書く。問い合わせ（hell-mon serve と hell-mon mcp）は、query.rs が SQLite を読んで集計と検索を行い、filter.rs の絞り込みの式、geo.rs の GeoIP、reputation.rs の VirusTotal の評判を使う。web.rs は画面、REST API、/mcp を配り、mcp.rs は MCP のツールを出し、auth.rs がトークンで認証する。使うのはブラウザ、スクリプト、AI。ansible がインストールと常駐、送る側の設定を行う。</desc>
   <style>
     svg { --fg:#1f2328; --muted:#59636e; --line:#59636e; --group:#f6f8fa; --groupline:#d1d9e0; --node:#ffffff; --accent:#0969da; }
     @media (prefers-color-scheme: dark) {
@@ -62,8 +62,8 @@
 
   <rect class="node" x="580" y="140" width="160" height="78" rx="8"/>
   <text class="main mono" x="660" y="163" text-anchor="middle">readers/*</text>
-  <text class="sub" x="660" y="184" text-anchor="middle">firewall ・ auth ・ nginx</text>
-  <text class="sub" x="660" y="202" text-anchor="middle">本文を LogEvent に</text>
+  <text class="sub" x="660" y="184" text-anchor="middle">本文を LogEvent に</text>
+  <text class="sub" x="660" y="202" text-anchor="middle">fw・ssh・web・WAF・SELinux</text>
 
   <rect class="node" x="760" y="140" width="160" height="78" rx="8"/>
   <text class="main mono" x="840" y="163" text-anchor="middle">store.rs</text>
