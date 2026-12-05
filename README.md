@@ -273,7 +273,14 @@ ansible-playbook -i inventories/<名前> sources.yml                  # 入れ�
 
 - 送り先（`logsource_target`、`logsource_port`）は inventory の `group_vars/sources.yml` などに書く
 - 作者の環境の helium は、helium-audit の `server/logforward/apply.sh` で手で入れたものと同じ内容になる。設定ファイルとキューの名前もそのまま使う（`inventories/mac/host_vars/helium.yml`）
-- macOS の受け口（helium-audit の `mac/logs`）は、この playbook の外にある。helium からだけ受け付け、サーバーの名前で分けずに保存するので、Mac で 2 台目を受けるときは受け口の側も直す必要がある
+- macOS の受け口（helium-audit の `mac/logs`）は、この playbook の外にある。helium のログは今までどおり `/Volumes/Data/helium-logs/YYYY/MM/DD/` に入る。ほかのサーバーは `mac/logs/senders.txt` に「アドレス 名前」を書いて `setup.sh` をもう一度実行すると受け付け、`/Volumes/Data/hell-mon-sources/<名前>/YYYY/MM/DD/` に保存する（フォルダの名前は送り元のアドレスで決まり、送ってきたホスト名は使わない）。hell-mon では、このフォルダを読む `per_host = true` のパイプラインを 1 つ足す
+
+```toml
+[[pipeline]]
+name = "sources"
+per_host = true
+root = "/Volumes/Data/hell-mon-sources"
+```
 - サーバーのログのファイルは読むだけで、書き換えない
 
 ## 手で動かす

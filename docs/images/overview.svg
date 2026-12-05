@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 700" width="960" height="700" role="img" aria-labelledby="t d">
   <title id="t">hell-mon の全体像</title>
-  <desc id="d">VPS helium の rsyslog が Mac の外付け SSD の /Volumes/Data/helium-logs にログを書く。hell-mon ingest がそれを読み取り専用で開き、行を分け、秘密をマスクし、firewall・auth・nginx のリーダーで正規化して SQLite に保存する。hell-mon serve は SQLite のイベントを読んで、ブラウザの画面、スクリプトからの REST API、ほかのマシンの AI からの MCP（HTTP の /mcp）に答える。hell-mon mcp は同じ Mac の AI（Claude Code や Claude Desktop）と標準入出力でつながる。国と都市は GeoIP のデータベース（tools/fetch-geoip.sh で取ってくる .mmdb）から集計のときに引く。serve と mcp は、送信元アドレスの評判を VirusTotal に問い合わせ（送るのはアドレスだけ）、結果を SQLite に覚える。</desc>
+  <desc id="d">VPS helium とほかのサーバー（Ubuntu か RHEL 系）の rsyslog が、Mac の外付け SSD の /Volumes/Data/helium-logs（helium）と /Volumes/Data/hell-mon-sources/&lt;ホスト&gt;（ほかのサーバー）にログを書く。hell-mon ingest がそれを読み取り専用で開き、行を分け、秘密をマスクし、リーダー（ufw・firewalld・nft の遮断、SSH と sudo、nginx と Apache のアクセス、ModSecurity、SELinux、webscan）で正規化して、ホストごとに SQLite に保存する。hell-mon serve は SQLite のイベントを読んで、ブラウザの画面、スクリプトからの REST API、ほかのマシンの AI からの MCP（HTTP の /mcp）に答える。hell-mon mcp は同じ Mac の AI（Claude Code や Claude Desktop）と標準入出力でつながる。国と都市は GeoIP のデータベース（tools/fetch-geoip.sh で取ってくる .mmdb）から集計のときに引く。serve と mcp は、送信元アドレスの評判を VirusTotal に問い合わせ（送るのはアドレスだけ）、結果を SQLite に覚える。</desc>
   <style>
     svg { --fg:#1f2328; --muted:#59636e; --line:#59636e; --group:#f6f8fa; --groupline:#d1d9e0; --node:#ffffff; --accent:#0969da; }
     @media (prefers-color-scheme: dark) {
@@ -37,15 +37,15 @@
 
   <rect class="node" x="290" y="158" width="104" height="50" rx="8"/>
   <text class="main mono" x="342" y="179" text-anchor="middle">firewall</text>
-  <text class="sub" x="342" y="197" text-anchor="middle">遮断</text>
+  <text class="sub" x="342" y="197" text-anchor="middle">ufw ・ firewalld</text>
 
   <rect class="node" x="408" y="158" width="104" height="50" rx="8"/>
   <text class="main mono" x="460" y="179" text-anchor="middle">auth</text>
   <text class="sub" x="460" y="197" text-anchor="middle">SSH ・ sudo</text>
 
   <rect class="node" x="526" y="158" width="104" height="50" rx="8"/>
-  <text class="main mono" x="578" y="179" text-anchor="middle">nginx</text>
-  <text class="sub" x="578" y="197" text-anchor="middle">アクセス</text>
+  <text class="main mono" x="578" y="179" text-anchor="middle">web</text>
+  <text class="sub" x="578" y="197" text-anchor="middle">nginx ・ Apache</text>
 
   <rect class="node key" x="290" y="242" width="340" height="62" rx="8"/>
   <text class="main" x="460" y="268" text-anchor="middle">SQLite</text>
@@ -73,13 +73,13 @@
 
   <!-- left: where the logs come from -->
   <rect class="node" x="20" y="72" width="210" height="56" rx="8"/>
-  <text class="main" x="125" y="95" text-anchor="middle">VPS helium</text>
-  <text class="sub" x="125" y="115" text-anchor="middle">rsyslog（helium-audit）</text>
+  <text class="main" x="125" y="95" text-anchor="middle">helium ・ ほかのサーバー</text>
+  <text class="sub" x="125" y="115" text-anchor="middle">rsyslog（Ubuntu ・ RHEL 系）</text>
 
   <rect class="node" x="20" y="182" width="210" height="76" rx="8"/>
-  <text class="main mono small" x="125" y="205" text-anchor="middle">/Volumes/Data/helium-logs</text>
-  <text class="sub mono" x="125" y="225" text-anchor="middle">YYYY/MM/DD/&lt;名前&gt;.log</text>
-  <text class="sub" x="125" y="245" text-anchor="middle">Mac の外付け SSD</text>
+  <text class="main" x="125" y="203" text-anchor="middle">Mac の外付け SSD</text>
+  <text class="sub mono" x="125" y="223" text-anchor="middle">helium-logs/YYYY/MM/DD</text>
+  <text class="sub mono" x="125" y="243" text-anchor="middle">hell-mon-sources/&lt;ホスト&gt;</text>
 
   <rect class="node" x="20" y="352" width="210" height="62" rx="8"/>
   <text class="main" x="125" y="378" text-anchor="middle">同じ Mac の AI</text>
