@@ -1,7 +1,8 @@
 import { logout, useAuth, useMe } from "../auth";
 import { fieldLabel, fmtMinute, valueLabel } from "../labels";
 import { setLive, useLive } from "../live";
-import { filtersOf, href, PRESETS, scope, useLoc } from "../nav";
+import { hostLabel, useHosts } from "../hosts";
+import { filtersOf, href, navigate, PRESETS, scope, useLoc } from "../nav";
 import { A } from "./ui";
 
 /** 期間、絞り込み、ライブの切り替え。どのページでも同じ場所にある */
@@ -11,7 +12,10 @@ export function FilterBar() {
   const auth = useAuth();
   const me = useMe();
   const account = path === "/account";
+  const { hosts, multi } = useHosts();
   const filters = filtersOf(params);
+  // ホストを選ぶ欄があるときは、ホストの絞り込みを札にしない
+  if (multi) delete filters.host;
   const custom = params.from && params.to;
   const current = custom ? null : (params.range ?? "24h");
   const without = (...keys: string[]) => {
@@ -57,6 +61,26 @@ export function FilterBar() {
               </span>
             )}
           </nav>
+
+          {multi && (
+            <label className="host-pick" title="見るホスト (サーバーや機器) を選ぶ">
+              <span className="visually-hidden">ホスト</span>
+              <select
+                value={params.host ?? ""}
+                onChange={(e) => navigate(href(path, { ...without("host", "cursor", "id"), host: e.target.value || undefined }))}
+              >
+                <option value="">すべてのホスト</option>
+                {hosts.map((h) => (
+                  <option key={h.host ?? ""} value={h.host ?? ""} disabled={h.host === null}>
+                    {hostLabel(h.host)}
+                  </option>
+                ))}
+                {params.host && !hosts.some((h) => h.host === params.host) && (
+                  <option value={params.host}>{params.host}</option>
+                )}
+              </select>
+            </label>
+          )}
 
           <div className="chips">
             {Object.entries(filters).map(([key, value]) => (

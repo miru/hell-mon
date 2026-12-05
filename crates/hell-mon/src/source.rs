@@ -1,6 +1,7 @@
 //! Mac の rsyslog が書く日ごとのフォルダを読む。
 //!
-//! 置き場は `<root>/YYYY/MM/DD/<プログラム名>.log`。ファイルは追記されるだけで、
+//! 置き場は `<root>/YYYY/MM/DD/<プログラム名>.log`。ホストごとに分けた置き場
+//! (`<root>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log`。hell-mon の受け口が書く形) も読める。ファイルは追記されるだけで、
 //! 日が変わると新しいフォルダに移る。どこまで読んだかはバイト位置で覚える。
 
 use std::fs::{self, File};
@@ -15,6 +16,33 @@ pub struct LogFile {
     pub key: String,
     /// ファイル名から取ったプログラム名
     pub program: String,
+    /// ホストごとに分けた置き場のとき、フォルダの名前から取ったホスト名
+    pub host: Option<String>,
+}
+
+/// ホストごとに分けた置き場 `<root>/<ホスト名>/YYYY/MM/DD/*.log` を、ホストの名前順に返す。
+/// キーは `<ホスト名>/2026/12/02/kernel.log`。名前が `.` で始まるフォルダ (rsyslog の作業場所など) と、
+/// 数字だけの名前のフォルダ (日付の置き場を間違えて指したとき) は読まない。
+pub fn discover_hosts(root: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Vec<LogFile>> {
+    let mut hosts: Vec<(String, PathBuf)> = fs::read_dir(root)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?.to_owned();
+            let skip = name.starts_with('.') || name.bytes().all(|b| b.is_ascii_digit());
+            (!skip).then_some((name, p))
+        })
+        .collect();
+    hosts.sort();
+    let mut files = Vec::new();
+    for (host, dir) in hosts {
+        for mut file in discover(&dir, &wanted)? {
+            file.key = format!("{host}/{}", file.key);
+            file.host = Some(host.clone());
+            files.push(file);
+        }
+    }
+    Ok(files)
 }
 
 /// `<root>/YYYY/MM/DD/*.log` を日付の古い順に返す。`wanted` が偽を返すプログラム名は除く。
@@ -47,6 +75,7 @@ pub fn discover(root: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Vec<Lo
                         program: program.to_owned(),
                         key,
                         path,
+                        host: None,
                     });
                 }
             }
@@ -147,6 +176,35 @@ mod tests {
         let keys: Vec<_> = found.iter().map(|f| f.key.as_str()).collect();
         assert_eq!(keys, ["2026/12/01/kernel.log", "2026/12/02/kernel.log"]);
         assert_eq!(found[0].program, "kernel");
+    }
+
+    #[test]
+    fn discovers_per_host_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        for rel in [
+            "web1/2026/12/02/sshd.log",
+            "helium/2026/12/01/kernel.log",
+            "helium/2026/12/02/kernel.log",
+            ".rsyslog/2026/12/02/kernel.log",
+            "2026/12/02/kernel.log",
+        ] {
+            let p = dir.path().join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "").unwrap();
+        }
+        let found = discover_hosts(dir.path(), |_| true).unwrap();
+        let got: Vec<_> = found
+            .iter()
+            .map(|f| (f.key.as_str(), f.host.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("helium/2026/12/01/kernel.log", "helium"),
+                ("helium/2026/12/02/kernel.log", "helium"),
+                ("web1/2026/12/02/sshd.log", "web1"),
+            ]
+        );
     }
 
     #[test]

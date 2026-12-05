@@ -285,13 +285,21 @@ async fn main() -> Result<()> {
                      閉じた経路 (Tailscale など) でだけ使うこと"
                 );
             }
-            let home = config.geoip.home.map(|h| hell_mon::geo::Home {
+            let to_home = |h: hell_mon::config::HomeConfig| hell_mon::geo::Home {
                 lat: h.lat,
                 lon: h.lon,
                 label: h.label,
                 source: "config",
-            });
-            let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, home));
+            };
+            let home = config.geoip.home.map(to_home);
+            let homes = config
+                .geoip
+                .homes
+                .into_iter()
+                .map(|(host, h)| (host, to_home(h)))
+                .collect();
+            let geo =
+                Arc::new(hell_mon::geo::Geo::open(config.geoip.database, home).with_homes(homes));
             let queries = hell_mon::query::Queries::new(store.pool().clone()).with_geo(geo.clone());
             let reputation = Arc::new(hell_mon::reputation::Reputation::new(
                 store.pool().clone(),

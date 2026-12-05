@@ -56,9 +56,16 @@ async fn summary_counts_by_kind_and_action() {
     assert_eq!(count("sshd", "login_fail"), Some(1));
     assert_eq!(count("nginx_access", "request"), Some(2));
 
+    assert_eq!(
+        body["hosts"],
+        serde_json::json!([{ "host": "helium", "count": 8, "previous": 0 }])
+    );
+
     // 絞り込みは要約にも効く
     let body = get(&app, &format!("/api/v1/summary?{RANGE}&src_ip=203.0.113.5")).await;
     assert_eq!(body["total"], 3);
+    let body = get(&app, &format!("/api/v1/summary?{RANGE}&host=web1")).await;
+    assert_eq!(body["total"], 0);
 }
 
 #[tokio::test]
@@ -196,6 +203,21 @@ async fn ip_profile_and_sources() {
     assert_eq!(sources["pipelines"][0]["pipeline"], "helium");
     assert_eq!(sources["pipelines"][0]["files"], 4);
     assert_eq!(sources["geoip"]["kind"], "table");
+    assert_eq!(sources["hosts"][0]["host"], "helium");
+
+    let hosts = get(&app, "/api/v1/hosts").await;
+    assert_eq!(
+        hosts,
+        serde_json::json!([{
+            "host": "helium",
+            "events": 8,
+            "first_seen": "2026-12-01T18:14:15Z",
+            "last_seen": "2026-12-02T01:00:02Z",
+        }])
+    );
+    let by_host = get(&app, &format!("/api/v1/aggregate?{RANGE}&group_by=host")).await;
+    assert_eq!(by_host["table"], "rollup_1m");
+    assert_eq!(by_host["rows"][0]["keys"][0], "helium");
 }
 
 #[tokio::test]
@@ -290,8 +312,10 @@ async fn filter_expressions_select_the_same_rows_from_either_table() {
         total("NOT dst_port:<1024 severity:!nothing").await,
         events(6)
     );
-    assert_eq!(total("src_ip:!203.0.113.* host:helium").await, events(3));
-    assert_eq!(total("action:!drop host:helium").await, events(6));
+    // ホストは事前集計にある
+    assert_eq!(total("src_ip:!203.0.113.* host:helium").await, rollup(3));
+    assert_eq!(total("action:!drop host:helium").await, rollup(6));
+    assert_eq!(total("host:!helium").await, rollup(0));
     assert_eq!(total("dst_ip:198.51.100.20").await, events(3));
     assert_eq!(total("src_port:>51234").await, events(1));
 
@@ -375,6 +399,7 @@ async fn data_needs_a_login_or_token_once_a_user_exists() {
         "/api/v1/events/1",
         "/api/v1/entities/ip/203.0.113.5",
         "/api/v1/sources",
+        "/api/v1/hosts",
         "/api/v1/stream",
         "/api/v1/account",
         "/api/v1/users",
@@ -742,7 +767,7 @@ async fn openapi_describes_every_route() {
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 22);
+    assert_eq!(paths.len(), 23);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"
@@ -794,6 +819,14 @@ async fn geo_map_groups_sources_by_place() {
     // 設定に場所が無いので、宛先アドレスから引く
     assert_eq!(body["home"]["label"], "Tokyo");
     assert_eq!(body["home"]["source"], "dst_ip");
+    // ホストごとの場所と、点ごとの宛先のホスト
+    assert_eq!(body["homes"][0]["host"], "helium");
+    assert_eq!(body["homes"][0]["count"], 6);
+    assert_eq!(body["homes"][0]["home"]["label"], "Tokyo");
+    assert_eq!(
+        places[0]["hosts"],
+        serde_json::json!([{ "host": "helium", "count": 4 }])
+    );
 
     // 絞り込みと上限が効く
     let body = get(&app, &format!("/api/v1/geo/map?{RANGE}&kind=sshd&limit=1")).await;

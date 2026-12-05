@@ -34,6 +34,7 @@ const ACTION_LABEL: Record<string, string> = {
 };
 
 const FIELD_LABEL: Record<string, string> = {
+  host: "ホスト",
   kind: "種類",
   action: "動き",
   src_ip: "送信元",

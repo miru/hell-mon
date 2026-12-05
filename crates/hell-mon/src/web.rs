@@ -36,8 +36,8 @@ use crate::filter::{self, Column, Field, Filter};
 use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Place};
 use crate::mcp::{self, HellMonMcp};
 use crate::query::{
-    attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, Invalid,
-    IpProfile, Metric, ParseErrorRow, PipelineStatus, Queries, Summary, TimeRange,
+    attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, HostInfo,
+    Invalid, IpProfile, Metric, ParseErrorRow, PipelineStatus, Queries, Summary, TimeRange,
 };
 use crate::reputation::{IpReputation, Reputation};
 
@@ -71,7 +71,7 @@ pub struct AppState {
     info(title = "hell-mon API", description = "placeholder"),
     paths(
         summary, aggregate, geo_map, geo_lookup, reputations, events, event, ip_profile,
-        ip_reputation, sources, stream,
+        ip_reputation, sources, hosts, stream,
         session, login, logout,
         account::me, account::change_password, account::end_my_sessions,
         account::my_tokens, account::add_my_token, account::remove_my_token,
@@ -140,6 +140,7 @@ pub fn router(state: AppState) -> Router {
         .route("/events/{id}", get(event))
         .route("/entities/ip/{ip}", get(ip_profile))
         .route("/sources", get(sources))
+        .route("/hosts", get(hosts))
         .route("/stream", get(stream))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
     let api = Router::new()
@@ -463,8 +464,8 @@ impl Params {
     fn filter(&mut self) -> Result<Filter, ApiError> {
         let mut filter = Filter::default();
         for name in [
-            "kind", "action", "src_ip", "dst_port", "proto", "severity", "dst_ip", "country",
-            "city",
+            "host", "kind", "action", "src_ip", "dst_port", "proto", "severity", "dst_ip",
+            "country", "city",
         ] {
             if let Some(value) = self.take(name) {
                 filter = filter.and(Filter::eq(Field::parse(name)?, &value)?);
@@ -522,7 +523,10 @@ struct FilterParams {
     /// 絞り込みの式。例: `action:drop AND dst_port:<1024 AND NOT src_ip:10.*`。
     /// 書き方はこの文書の先頭の「絞り込み」
     filter: Option<String>,
-    /// `kind` が等しい。下の項目ごとの指定は `filter` と一緒に使え、すべてを満たすものが残る
+    /// ログを出したホストが等しい (`/hosts` の `host`)。下の項目ごとの指定は `filter` と
+    /// 一緒に使え、すべてを満たすものが残る
+    host: Option<String>,
+    /// `kind` が等しい
     kind: Option<String>,
     action: Option<String>,
     src_ip: Option<String>,
@@ -544,7 +548,7 @@ struct FilterParams {
 struct AggregateParams {
     /// `count` (件数。既定) か `unique_src_ips` (送信元アドレスの種類の数)
     metric: Option<String>,
-    /// 切り口。カンマ区切りで 3 つまで: `kind` `action` `src_ip` `dst_port` `proto` `severity`
+    /// 切り口。カンマ区切りで 3 つまで: `host` `kind` `action` `src_ip` `dst_port` `proto` `severity`
     /// `dst_ip` `attr.<名前>` `country` `city` (国と都市は送信元を GeoIP で引く。国は 2 文字のコード)
     group_by: Option<String>,
     /// 付けると時系列になる。`auto` か、区間の長さ (秒)
@@ -681,43 +685,79 @@ async fn geo_map(
     let limit = params.take_int("limit")?.unwrap_or(300).clamp(1, 2000) as usize;
     params.finish()?;
     let mut map = state.queries.geo_map(range, &filter, limit).await?;
-    if map.available && map.home.is_none() {
-        map.home = match state.geo.detected_home() {
-            Some(home) => home,
-            None => {
-                let home = detect_home(&state, range).await?;
-                state.geo.set_detected_home(home.clone());
-                home
-            }
-        };
+    if map.available {
+        fill_homes(&state, range, &mut map).await?;
     }
     Ok(Json(map))
 }
 
-/// 設定に場所が無いとき、ファイアウォールでいちばん多かった宛先アドレスから引く。
+/// 設定に場所が無いホストの場所を、そのホストのファイアウォールでいちばん多かった宛先アドレスから
+/// 引いて埋める。引いた場所はしばらく覚えておく
+async fn fill_homes(state: &AppState, range: TimeRange, map: &mut GeoMap) -> anyhow::Result<()> {
+    let mut missing = false;
+    for h in map.homes.iter_mut().filter(|h| h.home.is_none()) {
+        h.home = state.geo.detected_home(h.host.as_deref());
+        missing |= h.home.is_none();
+    }
+    if missing {
+        let detected = detect_homes(state, range).await?;
+        for h in map.homes.iter_mut().filter(|h| h.home.is_none()) {
+            if let Some(home) = detected.get(&h.host) {
+                state.geo.set_detected_home(h.host.as_deref(), home.clone());
+                h.home = Some(home.clone());
+            }
+        }
+    }
+    map.home = map.homes.first().and_then(|h| h.home.clone()).or_else(|| {
+        // 送信元の場所が 1 つも分からないときも、設定の場所は出す
+        state.geo.home().cloned()
+    });
+    Ok(())
+}
+
+/// ホストごとに、ファイアウォールでいちばん多かった宛先アドレスの場所。
 /// 数えるのは期間の終わりの 24 時間ぶんまで
-async fn detect_home(state: &AppState, range: TimeRange) -> anyhow::Result<Option<Home>> {
+async fn detect_homes(
+    state: &AppState,
+    range: TimeRange,
+) -> anyhow::Result<HashMap<Option<String>, Home>> {
     let range = TimeRange {
         from: range.from.max(range.to - 86400),
         to: range.to,
     };
     let query = Aggregate {
-        group_by: vec![Dim::DstIp],
+        group_by: vec![Dim::Host, Dim::DstIp],
         filter: Filter::parse("kind:firewall")?,
-        limit: 5,
+        limit: 200,
         ..Aggregate::default()
     };
     let rows = state.queries.aggregate(range, &query).await?.rows;
-    Ok(rows
-        .iter()
-        .filter_map(|row| row.keys.first()?.as_str()?.parse::<IpAddr>().ok())
-        .find_map(|ip| state.geo.lookup(ip))
-        .map(|place| Home {
-            lat: place.lat,
-            lon: place.lon,
-            label: place.city.or(place.country),
-            source: "dst_ip",
-        }))
+    let mut out: HashMap<Option<String>, Home> = HashMap::new();
+    // 行は件数の多い順なので、ホストごとに最初に場所の分かったものを使う
+    for row in &rows {
+        let host = row.keys[0].as_str().map(str::to_owned);
+        if out.contains_key(&host) {
+            continue;
+        }
+        let Some(ip) = row.keys[1]
+            .as_str()
+            .and_then(|ip| ip.parse::<IpAddr>().ok())
+        else {
+            continue;
+        };
+        if let Some(place) = state.geo.lookup(ip) {
+            out.insert(
+                host,
+                Home {
+                    lat: place.lat,
+                    lon: place.lon,
+                    label: place.city.or(place.country),
+                    source: "dst_ip",
+                },
+            );
+        }
+    }
+    Ok(out)
 }
 
 #[derive(IntoParams)]
@@ -971,7 +1011,26 @@ pub(crate) struct Sources {
     geoip: Option<DatabaseInfo>,
     parsers: Vec<ParserInfo>,
     pipelines: Vec<PipelineStatus>,
+    /// ログを送ってきたホスト。絞り込みの `host` と切り口の `host` に使う
+    hosts: Vec<HostInfo>,
     parse_errors: ParseErrors,
+}
+
+/// ログを送ってきたホスト
+///
+/// ホストごとの件数 (すべての期間) と、いちばん古いイベントと新しいイベントの時刻。件数の多い順。
+/// ほかの入口の `host` (絞り込み) と `group_by=host` (切り口) に使う名前が分かる。
+/// `last_seen` が古いホストは、ログが届かなくなっているかもしれない。
+#[utoipa::path(
+    get, path = "/api/v1/hosts", tag = "状態",
+    responses(
+        (status = 200, body = Vec<HostInfo>),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
+async fn hosts(State(state): State<AppState>) -> ApiResult<Vec<HostInfo>> {
+    Ok(Json(state.queries.hosts().await?))
 }
 
 /// リーダーと取り込みの状態
@@ -1019,6 +1078,7 @@ pub(crate) async fn describe_sources(
         geoip: queries.geo().info(),
         parsers,
         pipelines: queries.pipelines().await?,
+        hosts: queries.hosts().await?,
         parse_errors: ParseErrors { total, recent },
     })
 }

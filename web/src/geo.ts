@@ -22,6 +22,8 @@ export interface MapPlace extends Place {
   src_ips: number;
   groups: MapGroup[];
   top_ips: { ip: string; count: number }[];
+  /** 宛先のホストごとの件数。多い順 */
+  hosts?: { host: string | null; count: number }[];
 }
 
 export interface MapCountry {
@@ -39,11 +41,19 @@ export interface Home {
   source: string;
 }
 
+export interface HostHome {
+  host: string | null;
+  count: number;
+  home: Home | null;
+}
+
 export interface GeoMap {
   range: TimeRange;
   available: boolean;
   database: { kind: string; built: string | null } | null;
   home: Home | null;
+  /** ホストごとの場所。件数の多い順 */
+  homes?: HostHome[];
   total: number;
   located: number;
   truncated: boolean;

@@ -109,6 +109,8 @@ pub fn parse_span(text: &str) -> Option<i64> {
 /// まとめる切り口
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dim {
+    /// ログを出したホスト
+    Host,
     Kind,
     Action,
     SrcIp,
@@ -128,6 +130,7 @@ impl Dim {
     /// `kind`、`src_ip`、`attr.user` のような名前から作る
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
+            "host" => Dim::Host,
             "kind" => Dim::Kind,
             "action" => Dim::Action,
             "src_ip" => Dim::SrcIp,
@@ -146,6 +149,7 @@ impl Dim {
 
     pub fn name(&self) -> String {
         match self {
+            Dim::Host => "host".into(),
             Dim::Kind => "kind".into(),
             Dim::Action => "action".into(),
             Dim::SrcIp => "src_ip".into(),
@@ -317,6 +321,29 @@ pub struct GroupCount {
     pub previous: i64,
 }
 
+/// ホストごとの件数
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct HostCount {
+    /// ホスト名。ログにホストが無いものは null
+    pub host: Option<String>,
+    pub count: i64,
+    /// 直前の同じ長さの期間の件数
+    pub previous: i64,
+}
+
+/// ログを送ってきたホスト
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct HostInfo {
+    /// ホスト名。ログにホストが無いものは null
+    pub host: Option<String>,
+    /// 保存してあるイベントの件数 (すべての期間)
+    pub events: i64,
+    /// いちばん古いイベントの時刻 (UTC、RFC 3339)
+    pub first_seen: Option<String>,
+    /// いちばん新しいイベントの時刻 (UTC、RFC 3339)。止まったホストを見つけるのに使う
+    pub last_seen: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct Summary {
     pub range: TimeRange,
@@ -325,6 +352,8 @@ pub struct Summary {
     pub unique_src_ips: i64,
     pub previous_unique_src_ips: i64,
     pub groups: Vec<GroupCount>,
+    /// ホストごとの件数。多い順
+    pub hosts: Vec<HostCount>,
     /// 期間中に取り込んで読めなかった行の数
     pub parse_errors: i64,
     /// 保存してある中でいちばん新しいイベントの時刻
@@ -535,13 +564,14 @@ impl Queries {
         if self.geo.info().is_none() {
             return Ok(self.geo.map(range, &[], limit));
         }
+        // 切り口が 4 つなので aggregate (3 つまで) を通さず、国と都市の条件を直してから読む
         let query = Aggregate {
-            group_by: vec![Dim::SrcIp, Dim::Kind, Dim::Action],
-            filter: filter.clone(),
+            group_by: vec![Dim::SrcIp, Dim::Kind, Dim::Action, Dim::Host],
+            filter: self.resolve(range, filter).await?,
             limit: ROWS,
             ..Aggregate::default()
         };
-        let rows = self.aggregate(range, &query).await?.rows;
+        let rows = self.aggregate_sql(range, &query, ROWS).await?.rows;
         let mut map = self.geo.map(range, &rows, limit);
         map.truncated = rows.len() as i64 >= ROWS;
         Ok(map)
@@ -693,6 +723,36 @@ impl Queries {
             }
         }
 
+        let by_host = Aggregate {
+            group_by: vec![Dim::Host],
+            filter: filter.clone(),
+            limit: 1000,
+            ..Aggregate::default()
+        };
+        let host_of = |row: &AggregateRow| row.keys[0].as_str().map(str::to_owned);
+        let mut hosts: Vec<HostCount> = self
+            .aggregate(range, &by_host)
+            .await?
+            .rows
+            .iter()
+            .map(|r| HostCount {
+                host: host_of(r),
+                count: r.value,
+                previous: 0,
+            })
+            .collect();
+        for r in self.aggregate(range.previous(), &by_host).await?.rows {
+            let host = host_of(&r);
+            match hosts.iter_mut().find(|h| h.host == host) {
+                Some(h) => h.previous = r.value,
+                None => hosts.push(HostCount {
+                    host,
+                    count: 0,
+                    previous: r.value,
+                }),
+            }
+        }
+
         let parse_errors: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM parse_errors WHERE recorded_at >= ? AND recorded_at < ?",
         )
@@ -711,6 +771,7 @@ impl Queries {
             unique_src_ips,
             previous_unique_src_ips,
             groups,
+            hosts,
             parse_errors,
             last_event_ts: last.map(rfc3339_millis),
         })
@@ -829,6 +890,39 @@ impl Queries {
         })
     }
 
+    /// ログを送ってきたホストの一覧。件数の多い順
+    pub async fn hosts(&self) -> Result<Vec<HostInfo>> {
+        // 件数は 1 日の事前集計から数える (events を数えるより速い)
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT host, SUM(count) AS n FROM rollup_1d GROUP BY host ORDER BY n DESC, host",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (host, events) in rows {
+            let host = (!host.is_empty()).then_some(host);
+            // (host, ts) の索引で、ホストごとに端だけを読む (MIN と MAX は別々に聞かないと、
+            // SQLite は索引の端だけで済ませない)
+            let first: Option<i64> =
+                sqlx::query_scalar("SELECT MIN(ts) FROM events WHERE host IS ?")
+                    .bind(&host)
+                    .fetch_one(&self.pool)
+                    .await?;
+            let last: Option<i64> =
+                sqlx::query_scalar("SELECT MAX(ts) FROM events WHERE host IS ?")
+                    .bind(&host)
+                    .fetch_one(&self.pool)
+                    .await?;
+            out.push(HostInfo {
+                host,
+                events,
+                first_seen: first.map(rfc3339_millis),
+                last_seen: last.map(rfc3339_millis),
+            });
+        }
+        Ok(out)
+    }
+
     pub async fn pipelines(&self) -> Result<Vec<PipelineStatus>> {
         let rows: Vec<(String, i64, i64, Option<i64>)> = sqlx::query_as(
             "SELECT pipeline, COUNT(*), SUM(offset), MAX(updated_at) FROM checkpoints \
@@ -881,6 +975,7 @@ const EVENT_COLUMNS: &str = "SELECT id, ts, source, kind, action, severity, host
 
 fn push_dim(qb: &mut QueryBuilder<'_, Sqlite>, dim: &Dim) {
     match dim {
+        Dim::Host => qb.push("host"),
         Dim::Kind => qb.push("kind"),
         Dim::Action => qb.push("action"),
         Dim::SrcIp => qb.push("src_ip"),
@@ -964,7 +1059,7 @@ fn push_from_where(qb: &mut QueryBuilder<'_, Sqlite>, table: Table, range: TimeR
                     qb.push(" UNION ALL ");
                 }
                 qb.push(format!(
-                    "SELECT bucket, kind, action, src_ip, dst_port, proto, count FROM {name} WHERE bucket >= "
+                    "SELECT bucket, host, kind, action, src_ip, dst_port, proto, count FROM {name} WHERE bucket >= "
                 ))
                 .push_bind(from)
                 .push(" AND bucket < ")

@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use hell_mon_core::{redact, Outcome, ParserSet, Record};
 
 use crate::config::Pipeline;
-use crate::source::{discover, LineReader, LogFile};
+use crate::source::{discover, discover_hosts, LineReader, LogFile};
 use crate::store::{Batch, EventStore, ParseFailure};
 
 /// 1 回のトランザクションにまとめる行数
@@ -42,9 +42,12 @@ pub async fn run_once(
     store: &impl EventStore,
 ) -> Result<Stats> {
     // 形式を決めたパイプラインは、ファイル名に関わらずすべて読む
-    let files = discover(&pipeline.root, |program| {
-        pipeline.format.is_some() || parsers.handles_program(program)
-    })
+    let wanted = |program: &str| pipeline.format.is_some() || parsers.handles_program(program);
+    let files = if pipeline.per_host {
+        discover_hosts(&pipeline.root, wanted)
+    } else {
+        discover(&pipeline.root, wanted)
+    }
     .with_context(|| format!("{} を読めない", pipeline.root.display()))?;
     let mut total = Stats::default();
     for file in &files {
@@ -89,7 +92,7 @@ async fn ingest_file(
             };
             batch.offset = line.end_offset;
             stats.lines += 1;
-            process_line(pipeline, parsers, &line.text, &mut batch, &mut stats);
+            process_line(pipeline, file, parsers, &line.text, &mut batch, &mut stats);
         }
         if stats.lines == 0 {
             break;
@@ -102,6 +105,7 @@ async fn ingest_file(
 
 fn process_line(
     pipeline: &Pipeline,
+    file: &LogFile,
     parsers: &ParserSet,
     line: &str,
     batch: &mut Batch,
@@ -131,7 +135,9 @@ fn process_line(
     // 秘密らしい部分はここで隠す。パーサーも保存先も、隠したあとの行しか見ない
     let line = redact(line);
     let line = line.as_ref();
-    let rec = match Record::parse(line, &pipeline.name, pipeline.host.as_deref()) {
+    // ホストごとに分けた置き場ならフォルダの名前、そうでなければ設定のホスト名
+    let host = file.host.as_deref().or(pipeline.host.as_deref());
+    let rec = match Record::parse(line, &pipeline.name, host) {
         Ok(rec) => rec.with_format(pipeline.format.as_deref()),
         Err(e) => {
             fail("envelope", e.to_string(), line);

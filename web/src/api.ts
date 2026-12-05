@@ -16,6 +16,19 @@ export interface GroupCount {
   previous: number;
 }
 
+export interface HostCount {
+  host: string | null;
+  count: number;
+  previous: number;
+}
+
+export interface HostInfo {
+  host: string | null;
+  events: number;
+  first_seen: string | null;
+  last_seen: string | null;
+}
+
 export interface Summary {
   range: TimeRange;
   total: number;
@@ -23,6 +36,7 @@ export interface Summary {
   unique_src_ips: number;
   previous_unique_src_ips: number;
   groups: GroupCount[];
+  hosts: HostCount[];
   parse_errors: number;
   last_event_ts: string | null;
 }

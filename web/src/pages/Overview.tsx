@@ -15,6 +15,7 @@ import { countryLabel, placeKey, usePlaces } from "../geo";
 import { useGeoMap } from "./MapPage";
 import { RepMark } from "../components/Rep";
 import { useReputations } from "../reputation";
+import { useHosts } from "../hosts";
 
 /** 種類を絞ったときに並べる項目。多すぎると読めないので、役に立つものから 4 つまで */
 const SKIP = new Set(["bytes", "request", "http_version", "referer", "key_fingerprint", "pwd", "tty", "mark", "icmp_type", "out_if", "in_if"]);
@@ -48,6 +49,16 @@ function Top({ scope, field, title, color }: { scope: Scope; field: string; titl
   );
 }
 
+/** ホストごとの件数の時系列。どのホストに何が来ているかを並べて比べる */
+function HostSeries({ scope }: { scope: Scope }) {
+  const q = useApi<AggregateResult>("/aggregate", { ...scope.range, ...scope.filters, group_by: "host", bucket: "auto" });
+  return (
+    <State loading={q.isPending} error={q.error} empty={(q.data?.rows.length ?? 0) === 0} height={200}>
+      {q.data && <TimeSeries data={q.data} by="host" />}
+    </State>
+  );
+}
+
 export function Overview() {
   const scope = useScope();
   const all = { ...scope.range, ...scope.filters };
@@ -75,6 +86,8 @@ export function Overview() {
     .slice(0, 4);
 
   const geo = useGeoMap(scope);
+  // ホストが 2 つ以上あり、1 つに絞っていなければ、ホストごとの件数を出す
+  const byHost = useHosts().multi && !scope.filters.host;
   const mapScope = scopeOf(scope.params);
 
   const span = scope.window.relative ? `直近 ${scope.window.label}` : `選んだ ${fmtSpan(scope.window.span)}`;
@@ -112,6 +125,15 @@ export function Overview() {
             onSelect={(p) => navigate(href("/map", { ...mapScope, place: p ? placeKey(p) : undefined }))}
           />
         </Panel>
+      )}
+
+      {byHost && (
+        <div className="cols cols-2">
+          <Top scope={scope} field="host" title="ホストごとの件数" />
+          <Panel title={`ホストごとの${span}の件数`}>
+            <HostSeries scope={scope} />
+          </Panel>
+        </div>
       )}
 
       <div className="cols cols-3">

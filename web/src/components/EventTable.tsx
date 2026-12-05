@@ -6,6 +6,7 @@ import { countryCode, countryLabel, placeName, flag, usePlaces, type Place } fro
 import { href } from "../nav";
 import { A, Dot, State } from "./ui";
 import { RepMark } from "./Rep";
+import { hostLabel, useHosts } from "../hosts";
 import { reputationLabel, useReputations } from "../reputation";
 
 /** 1 行で読める要約。種類ごとにいちばん知りたい項目を出す */
@@ -115,6 +116,8 @@ interface Props {
 
 export function EventTable({ query, openId, pageSize = 50, more = true, range, country = "full" }: Props) {
   const [open, setOpen] = useState<number | null>(openId ?? null);
+  // ホストが 2 つ以上あり、1 つに絞っていなければ、ホストの列を出す
+  const hostCol = useHosts().multi && !query.host;
   useEffect(() => setOpen(openId ?? null), [openId]);
 
   const q = useInfiniteQuery({
@@ -143,6 +146,7 @@ export function EventTable({ query, openId, pageSize = 50, more = true, range, c
           <thead>
             <tr>
               <th>時刻</th>
+              {hostCol && <th>ホスト</th>}
               <th>種類</th>
               <th>送信元</th>
               {country !== "none" && <th>国</th>}
@@ -163,6 +167,7 @@ export function EventTable({ query, openId, pageSize = 50, more = true, range, c
                       {fmtDateTime(e.ts)}
                     </button>
                   </td>
+                  {hostCol && <td className="nowrap">{hostLabel(e.host)}</td>}
                   <td className="nowrap">
                     <Dot color={kindVar(e.kind)} />
                     {kindLabel(e.kind)} <span className="muted">{actionLabel(e.action)}</span>
@@ -181,7 +186,7 @@ export function EventTable({ query, openId, pageSize = 50, more = true, range, c
                 </tr>
                 {open === e.id && (
                   <tr className="detail-row">
-                    <td colSpan={country === "none" ? 5 : 6}>
+                    <td colSpan={(country === "none" ? 5 : 6) + (hostCol ? 1 : 0)}>
                       <Detail event={e} range={range} />
                     </td>
                   </tr>

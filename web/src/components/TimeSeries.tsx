@@ -5,6 +5,7 @@ import { actionLabel, cssColor, esc, fmt, fmtMinute, fmtTime, kindColor, kindLab
 import { href, navigate, useLoc } from "../nav";
 import { Chart, tooltipBase, useInk } from "./Chart";
 import { Dot } from "./ui";
+import { hostLabel } from "../hosts";
 
 /** 1 つの種類の中で動きごとに色を分けるときの、決まった順番 */
 const ACTION_ORDER = ["drop", "ban", "login_fail", "invalid_user", "login_ok", "sudo", "sudo_denied", "request"];
@@ -21,8 +22,8 @@ const ACTION_SLOT: Record<string, number> = {
 
 interface Props {
   data: AggregateResult;
-  /** 系列の分け方。種類ごとか、(種類を絞ったあとの) 動きごと */
-  by: "kind" | "action";
+  /** 系列の分け方。種類ごとか、(種類を絞ったあとの) 動きごとか、ホストごと */
+  by: "kind" | "action" | "host";
   height?: number;
 }
 
@@ -52,13 +53,15 @@ export function TimeSeries({ data, by, height = 260 }: Props) {
     };
     const kindOrder = (key: string) => kindSlot(key) * 1000 + (key.charCodeAt(0) || 0);
     const keys = [...byKey.keys()].sort((a, b) =>
-      by === "kind" ? kindOrder(a) - kindOrder(b) : order(a) - order(b),
+      by === "kind" ? kindOrder(a) - kindOrder(b) : by === "host" ? a.localeCompare(b) : order(a) - order(b),
     );
+    // ホストは名前の順に色の枠を割り当てる (8 つを超えたら繰り返す)
+    const slot = (key: string) => (by === "host" ? (keys.indexOf(key) % 8) + 1 : (ACTION_SLOT[key] ?? 4));
     const series = keys.map((key) => ({
       key,
-      name: by === "kind" ? kindLabel(key) : actionLabel(key),
-      css: by === "kind" ? kindVar(key) : `var(--series-${ACTION_SLOT[key] ?? 4})`,
-      color: by === "kind" ? kindColor(key) : cssColor(`--series-${ACTION_SLOT[key] ?? 4}`),
+      name: by === "kind" ? kindLabel(key) : by === "host" ? hostLabel(key) : actionLabel(key),
+      css: by === "kind" ? kindVar(key) : `var(--series-${slot(key)})`,
+      color: by === "kind" ? kindColor(key) : cssColor(`--series-${slot(key)}`),
       values: byKey.get(key)!,
     }));
     return { times, series };
