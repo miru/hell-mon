@@ -1,6 +1,6 @@
 # hell-mon 本体を入れるマシン (inventory の hellmon) の設定と、その既定の値。
 # 変えるときは、ここを書き換えずに inventory の group_vars/hellmon.yml や host_vars/<名前>.yml に書くか、
-# 実行のときに -e hellmon_log_root=/path/to/logs のように渡す (例は inventories/mac/)。
+# 実行のときに -e hellmon_log_root=/path/to/logs のように渡す (例は inventories/example-mac/)。
 # macOS と Linux のどちらでも動く。置き場所の既定は OS と hellmon_service_scope で決まる (下の「置き場所」)。
 
 # ---- 読むログ。設定ファイルを新しく作るときだけ使う (すでにある設定ファイルは書き換えない)
@@ -27,7 +27,7 @@ hellmon_pipelines: >-
 # sources.yml で送ってくるログを <hellmon_receiver_dir>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log に保存する。
 # 設定ファイルを新しく作るときは、このフォルダを per_host = true のパイプライン 1 つで読む
 # (サーバーを足しても設定を書き足さなくてよい。ホスト名はフォルダの名前)。
-# macOS で受けるときは helium-audit の mac/logs を使う (この playbook の外)
+# macOS には受け口の role が無い。Mac の rsyslog などで同じ形に保存し、hellmon_pipelines で読む
 hellmon_receiver: false
 hellmon_receiver_dir: /var/log/hell-mon-sources
 # 待ち受けるアドレスとポート。sources の logsource_target と logsource_port を、ここに合わせる
@@ -44,7 +44,7 @@ hellmon_receiver_pipeline_name: sources
 hellmon_receiver_open_firewall: false
 # 受けたログのファイルのグループ。hell-mon を動かすユーザーをこのグループに入れて、読めるようにする
 hellmon_log_group: hell-mon-logs
-# 読むログのファイルが特別なグループでしか読めないとき、そのグループ (例: _heliumlog、adm)。
+# 読むログのファイルが特別なグループでしか読めないとき、そのグループ (例: adm)。
 # hell-mon を動かすユーザーを入れる (Linux だけ。macOS では手で dseditgroup する)
 hellmon_extra_groups: []
 

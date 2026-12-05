@@ -76,6 +76,7 @@ const FIELD_LABEL: Record<string, string> = {
   "attr.method": "方式",
   "attr.invalid_user": "存在しないユーザー",
   "attr.tailnet": "Tailscale 経由",
+  "attr.trusted": "信頼するネットワークから",
   "attr.key_type": "鍵の種類",
   "attr.key_fingerprint": "鍵の指紋",
   "attr.run_as": "実行ユーザー",

@@ -30,7 +30,7 @@ export function LiveLane() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const marks = useRef<Mark[]>([]);
   const frozenAt = useRef<number | null>(null);
-  // レーンは、直近 24 時間に届いた種類 (読み込むまでは helium の種類)。新しい種類が届けば足す
+  // レーンは、直近 24 時間に届いた種類 (読み込むまでは KINDS の先頭の 6 種類)。新しい種類が届けば足す
   const [lanes, setLanes] = useState<string[]>(KINDS.slice(0, 6));
   const [hover, setHover] = useState<Hover | null>(null);
   const hoverIp = hover?.event.src_ip ?? null;

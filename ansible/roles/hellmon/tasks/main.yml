@@ -11,7 +11,7 @@
     fail_msg: >-
       この playbook は macOS と Linux 用。hellmon_service_scope は user か system。
       hellmon_listen は ["127.0.0.1:8317"] のような配列。
-      hellmon_receiver (ログの受け口) は Linux だけ (macOS では helium-audit の mac/logs を使う)
+      hellmon_receiver (ログの受け口) は Linux だけ (macOS では Mac の rsyslog などで受ける)
     quiet: true
 
 - name: 置き場所を決める

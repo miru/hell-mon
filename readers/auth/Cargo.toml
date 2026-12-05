@@ -2,11 +2,13 @@
 name = "hell-mon-reader-auth"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
 hell-mon-core.workspace = true
+ipnet.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 time.workspace = true

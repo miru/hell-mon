@@ -19,7 +19,7 @@
 //! [webscan ban] SRC=203.0.113.5 CLASS=probe HITS=3
 //! [webscan net] SRC=203.0.113.0/24 SOURCES=2
 //! [webscan restore] SRC=2001:db8:1:2::/64 REMAINING=77937
-//! [webscan skip] SRC=100.64.0.1 REASON=tailnet
+//! [webscan skip] SRC=100.64.0.22 REASON=tailnet
 //! [webscan start] allow=3 probe>=3 bad>=10 waf>=3 attack>=1 window=600s net>=2
 //! [webscan error] nft add ban4 203.0.113.5: …
 //! journalctl exited (1)

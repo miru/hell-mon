@@ -27,6 +27,18 @@ pub struct Config {
     pub virustotal: VirusTotal,
     #[serde(default)]
     pub formats: Formats,
+    #[serde(default)]
+    pub sshd: Sshd,
+}
+
+/// SSH のログインの読み方
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Sshd {
+    /// 信頼するネットワーク (CIDR)。この外からログインできたら `alert` にする。
+    /// 書かなければ、プライベートアドレスと CGNAT (Tailscale) などの既定
+    /// (`hell_mon_reader_auth::DEFAULT_TRUSTED_NETWORKS`)
+    pub trusted_networks: Option<Vec<ipnet::IpNet>>,
 }
 
 /// 定義ファイルで書いたログの形式 (`formats/README.md`)
@@ -439,11 +451,26 @@ mod tests {
     }
 
     #[test]
+    fn sshd_trusted_networks() {
+        let base = "database = '/d.db'\n[[pipeline]]\nname = 'x'\nroot = '/a'\n";
+        assert!(Config::parse(base).unwrap().sshd.trusted_networks.is_none());
+        let c = Config::parse(&format!(
+            "{base}[sshd]\ntrusted_networks = ['100.64.0.0/10', 'fd7a:115c:a1e0::/48']\n"
+        ))
+        .unwrap();
+        assert_eq!(c.sshd.trusted_networks.unwrap().len(), 2);
+        assert!(Config::parse(&format!(
+            "{base}[sshd]\ntrusted_networks = ['100.64.0.1']\n"
+        ))
+        .is_err());
+    }
+
+    #[test]
     fn example_config_parses() {
         let text = include_str!("../../../config.example.toml");
         let config = Config::parse(text).unwrap();
         assert_eq!(config.pipelines.len(), 1);
-        assert_eq!(config.pipelines[0].name, "helium");
+        assert_eq!(config.pipelines[0].name, "web1");
         assert!(!config.database.starts_with("~"));
         assert_eq!(config.server.listen.len(), 1);
         assert!(config.server.listen[0].addr.ip().is_loopback());

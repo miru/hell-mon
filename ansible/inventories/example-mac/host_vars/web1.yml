@@ -1,0 +1,18 @@
+# web1 (Ubuntu か RHEL 系) だけの設定。項目の一覧と既定の値は roles/log_source/defaults/main.yml にある。
+
+# nginx のログはファイルにしか出ないので、ファイルを読んで送る
+# (書かなければ nginx と Apache のログの場所を自動で探す)
+logsource_files:
+  - path: /var/log/nginx/access.log
+    tag: nginx-access
+    severity: info
+  - path: /var/log/nginx/error.log
+    tag: nginx-error
+    severity: err
+
+# auditd のレコードも送る
+logsource_auditd: true
+
+# すでに手で入れた転送の設定があり、その名前を使い続けるなら
+# logsource_conf_name: 10-web1-forward.conf
+# logsource_queue_name: web1_forward
