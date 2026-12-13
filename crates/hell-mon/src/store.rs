@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::str::FromStr;
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use hell_mon_core::LogEvent;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;
@@ -206,48 +206,54 @@ pub struct SqliteStore {
 impl SqliteStore {
     /// ファイルを開く (無ければ作る)。スキーマが古ければ新しくする。
     pub async fn open(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("{} を作れない", dir.display()))?;
-        }
-        let options = SqliteConnectOptions::from_str("sqlite:")?
-            .filename(path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            .foreign_keys(true);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(4)
-            .connect_with(options)
-            .await
-            .with_context(|| format!("データベース {} を開けない", path.display()))?;
-        let store = SqliteStore { pool };
-        store.migrate().await?;
-        Ok(store)
+        Ok(SqliteStore {
+            pool: open_pool(path, MIGRATIONS).await?,
+        })
     }
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
     }
+}
 
-    async fn migrate(&self) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        let current: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&mut *tx)
-            .await?;
-        for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
-            sqlx::raw_sql(sql)
-                .execute(&mut *tx)
-                .await
-                .with_context(|| format!("スキーマの版 {} への変更に失敗", i + 1))?;
-        }
-        // PRAGMA は値を束縛できない。MIGRATIONS の長さなので文字列に埋めてよい
-        sqlx::raw_sql(&format!("PRAGMA user_version = {}", MIGRATIONS.len()))
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(())
+/// ファイルを開き (無ければ作り)、`migrations` の版まで新しくする。版は `user_version` に入る。
+pub(crate) async fn open_pool(path: &Path, migrations: &[&str]) -> Result<SqlitePool> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("{} を作れない", dir.display()))?;
     }
+    let options = SqliteConnectOptions::from_str("sqlite:")?
+        .filename(path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(options)
+        .await
+        .with_context(|| format!("データベース {} を開けない", path.display()))?;
+    let mut tx = pool.begin().await?;
+    let current: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *tx)
+        .await?;
+    // 古い hell-mon で開いて、版の数字だけを巻き戻さない
+    ensure!(
+        current as usize <= migrations.len(),
+        "データベース {} は、新しい版の hell-mon が作ったもの",
+        path.display()
+    );
+    for (i, sql) in migrations.iter().enumerate().skip(current as usize) {
+        sqlx::raw_sql(sql)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("スキーマの版 {} への変更に失敗", i + 1))?;
+    }
+    // PRAGMA は値を束縛できない。migrations の長さなので文字列に埋めてよい
+    sqlx::raw_sql(&format!("PRAGMA user_version = {}", migrations.len()))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(pool)
 }
 
 impl EventStore for SqliteStore {

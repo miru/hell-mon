@@ -1,0 +1,928 @@
+//! 監査されるサーバーの報告の受け口 (`hell-mon receive`)。
+//!
+//! 画面と API を配る [`crate::web`] とは別のプロセスで、別のデータベースを使う。送る側は
+//! 乗っ取られているかもしれないので、次のように扱う。
+//!
+//! - どのサーバーの報告かは、本文ではなくトークンで決める。トークンは書き込み専用で、ログを
+//!   読める API のトークンとは別のもの。1 台も登録していなくても、必ずトークンを求める
+//! - トークンを確かめるまで本文を読まない。大きさ、値の数、回数、残す量に上限がある
+//! - 上限を超えたり、ディスクの空きが少なくなったりしたら、新しいものを断る。大量に送って古い記録を押し出すことはできない
+//! - 中身は解釈しない。判定するのは監査ツールで、[`ReceiveStore::export`] で渡す
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, ensure, Context as _, Result};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, FromRequest as _, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::AddExtension;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Extension, Json, Router};
+use axum_server::accept::Accept;
+use axum_server::tls_rustls::RustlsConfig;
+use hell_mon_core::redact::redact_known;
+use serde_json::{json, Value};
+use sqlx::SqlitePool;
+use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
+use time::OffsetDateTime;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tower_layer::Layer as _;
+
+use crate::auth::{encode_hex, random_bytes, sha256, Hash};
+use crate::config::Config;
+use crate::web::ApiError;
+
+const TOKEN_PREFIX: &str = "hellmon_ingest_";
+/// 読める報告の形の版
+const SCHEMA: u64 = 1;
+/// 報告の大きさと値の数の上限。監査ツールが読む上限と同じ
+const MAX_BODY: usize = 2 * 1024 * 1024;
+const MAX_VALUES: usize = 100_000;
+/// 1 台が 24 時間に送れる量と、残しておける量 (バイト)
+const MAX_DAY: i64 = 4 * MAX_BODY as i64;
+const MAX_HOST: i64 = 200 * 1024 * 1024;
+/// ディスクの空きがこれより少なければ受け取らない。同じディスクのログの取り込みを止めないため
+const MIN_FREE: u64 = 1024 * 1024 * 1024;
+/// 1 台が 1 分に送れる回数。断ったものも数える
+const MAX_PER_MINUTE: u32 = 10;
+const MAX_CONNECTIONS: usize = 64;
+/// 同時に読み解く報告の数 (全部のサーバーで)
+const MAX_PARSING: usize = 2;
+const BODY_TIMEOUT: Duration = Duration::from_secs(60);
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+/// これより先の時刻の報告は断る。後から届く正しい報告より新しく見えてしまう
+const MAX_FUTURE: time::Duration = time::Duration::minutes(10);
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// 監査ツールに渡す、比べるための前の報告の日数。1 日 (UTC) に 1 件だけ選ぶのは、続けて送って、
+/// 変わる前の報告を比べる相手から外すことを防ぐため
+const HISTORY_DAYS: usize = 7;
+
+const MIGRATIONS: &[&str] = &["
+CREATE TABLE hosts (
+    -- 消したサーバーの番号を使い回すと、処理中だった報告が別のサーバーのものになる
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- フォルダの名前になる。macOS では大文字と小文字だけの違いはぶつかる
+    name          TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    token_hash    BLOB NOT NULL UNIQUE,
+    -- 最後に断った理由 (こちらで決めた文だけ) と、その時刻
+    last_error    TEXT,
+    last_error_at INTEGER
+);
+-- 時刻はどれも UNIX 時刻のミリ秒
+CREATE TABLE inventory (
+    id            INTEGER PRIMARY KEY,
+    host_id       INTEGER NOT NULL REFERENCES hosts (id) ON DELETE CASCADE,
+    received_at   INTEGER NOT NULL,
+    -- サーバーの申告
+    generated_at  INTEGER NOT NULL,
+    agent_version TEXT NOT NULL,
+    -- 届いたままの本文の SHA-256。同じものは 2 度保存しない
+    sha256        BLOB NOT NULL,
+    size          INTEGER NOT NULL,
+    -- 秘密らしい文字列を隠した JSON
+    body          TEXT NOT NULL,
+    UNIQUE (host_id, sha256)
+);
+CREATE INDEX inventory_received ON inventory (host_id, received_at);
+"];
+
+fn now_ms() -> i64 {
+    to_ms(OffsetDateTime::now_utc())
+}
+
+fn to_ms(at: OffsetDateTime) -> i64 {
+    (at.unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+/// 登録したサーバーの様子
+#[derive(Debug)]
+pub struct HostStatus {
+    pub name: String,
+    pub reports: i64,
+    /// UNIX 時刻のミリ秒
+    pub received_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+}
+
+impl HostStatus {
+    /// 最後に受け取ったあとで断った理由
+    pub fn rejected(&self) -> Option<(i64, &str)> {
+        let at = self.last_error_at?;
+        (Some(at) > self.received_at).then_some((at, self.last_error.as_deref()?))
+    }
+}
+
+/// 報告とトークンの保存先
+#[derive(Debug, Clone)]
+pub struct ReceiveStore {
+    pool: SqlitePool,
+    dir: PathBuf,
+}
+
+/// トークンで確かめたサーバー。本文を待つあいだに登録が消えたり、トークンが作り直されたりする
+#[derive(Debug, Clone, Copy)]
+struct Host {
+    id: i64,
+    token: Hash,
+}
+
+struct Report {
+    generated_at: i64,
+    agent_version: String,
+    body: String,
+}
+
+impl ReceiveStore {
+    /// 開く (無ければ作る)。フォルダは持ち主だけが読める。持ち主でないユーザー (root も) で
+    /// 開くと、受け口が書けないファイルができるので断る
+    pub async fn open(path: &Path) -> Result<Self> {
+        let dir = path.parent().context("データベースのフォルダが無い")?;
+        private_dir(dir)?;
+        private_file(path, None)?;
+        Ok(ReceiveStore {
+            pool: crate::store::open_pool(path, MIGRATIONS).await?,
+            dir: dir.to_owned(),
+        })
+    }
+
+    /// サーバーを登録して、トークンを返す。トークンそのものは残さない
+    pub async fn add(&self, name: &str) -> Result<String> {
+        ensure!(
+            valid_host(name),
+            "名前は英数字で始め、英数字と . - _ だけにする (253 文字まで)"
+        );
+        let (token, hash) = new_token()?;
+        let done = sqlx::query(
+            "INSERT INTO hosts (name, token_hash) VALUES (?, ?) ON CONFLICT DO NOTHING",
+        )
+        .bind(name)
+        .bind(&hash[..])
+        .execute(&self.pool)
+        .await?;
+        ensure!(
+            done.rows_affected() == 1,
+            "{name} はもう登録してある。トークンを作り直すなら rotate"
+        );
+        Ok(token)
+    }
+
+    /// トークンを作り直す。前のものはすぐに使えなくなる
+    pub async fn rotate(&self, name: &str) -> Result<String> {
+        let (token, hash) = new_token()?;
+        let done = sqlx::query("UPDATE hosts SET token_hash = ? WHERE name = ?")
+            .bind(&hash[..])
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
+        ensure!(done.rows_affected() == 1, "{name} は登録していない");
+        Ok(token)
+    }
+
+    /// 登録と、そのサーバーの報告を消す
+    pub async fn remove(&self, name: &str) -> Result<()> {
+        let done = sqlx::query("DELETE FROM hosts WHERE name = ?")
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
+        ensure!(done.rows_affected() == 1, "{name} は登録していない");
+        Ok(())
+    }
+
+    pub async fn hosts(&self) -> Result<Vec<HostStatus>> {
+        type Row = (String, i64, Option<i64>, Option<String>, Option<i64>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT h.name, COUNT(i.id) AS reports, MAX(i.received_at) AS received_at, \
+                    h.last_error, h.last_error_at \
+             FROM hosts h LEFT JOIN inventory i ON i.host_id = h.id GROUP BY h.id ORDER BY h.name",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let status = |(name, reports, received_at, last_error, last_error_at)| HostStatus {
+            name,
+            reports,
+            received_at,
+            last_error,
+            last_error_at,
+        };
+        Ok(rows.into_iter().map(status).collect())
+    }
+
+    async fn host_of(&self, token: &str) -> Result<Option<Host>> {
+        // 形の違うものは、データベースに聞くまでもない
+        if token.len() != TOKEN_PREFIX.len() + 64 || !token.starts_with(TOKEN_PREFIX) {
+            return Ok(None);
+        }
+        let token = sha256(token.as_bytes());
+        let id = sqlx::query_scalar("SELECT id FROM hosts WHERE token_hash = ?")
+            .bind(&token[..])
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(id.map(|id| Host { id, token }))
+    }
+
+    async fn has(&self, host: i64, hash: &Hash) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM inventory WHERE host_id = ? AND sha256 = ?)",
+        )
+        .bind(host)
+        .bind(&hash[..])
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// 残っている量と、この 24 時間に受け取った量 (バイト)
+    async fn used(&self, host: i64) -> Result<(i64, i64)> {
+        Ok(sqlx::query_as(
+            "SELECT COALESCE(SUM(size), 0), \
+                    COALESCE(SUM(CASE WHEN received_at > ? THEN size END), 0) \
+             FROM inventory WHERE host_id = ?",
+        )
+        .bind(now_ms() - DAY_MS)
+        .bind(host)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// 新しく保存したら `true`。同じものがもうあるか、トークンがもう使えなければ `false`
+    async fn save(&self, host: Host, hash: &Hash, size: usize, report: &Report) -> Result<bool> {
+        let done = sqlx::query(
+            "INSERT INTO inventory \
+                 (host_id, received_at, generated_at, agent_version, sha256, size, body) \
+             SELECT id, ?, ?, ?, ?, ?, ? FROM hosts WHERE id = ? AND token_hash = ? \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(now_ms())
+        .bind(report.generated_at)
+        .bind(&report.agent_version)
+        .bind(&hash[..])
+        .bind(size as i64)
+        .bind(&report.body)
+        .bind(host.id)
+        .bind(&host.token[..])
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// 断った理由を残す。同じ理由が続くあいだは、1 分に 1 度だけ書く
+    async fn reject(&self, host: Host, reason: &str) -> Result<()> {
+        let now = now_ms();
+        sqlx::query(
+            "UPDATE hosts SET last_error = ?1, last_error_at = ?2 \
+             WHERE id = ?3 AND token_hash = ?4 AND (last_error IS NOT ?1 \
+                 OR last_error_at < ?2 - 60000 \
+                 OR last_error_at <= (SELECT MAX(received_at) FROM inventory WHERE host_id = ?3))",
+        )
+        .bind(reason)
+        .bind(now)
+        .bind(host.id)
+        .bind(&host.token[..])
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// 期限を過ぎた報告を消す
+    pub async fn purge(&self, retention_days: u32) -> Result<u64> {
+        let done = sqlx::query("DELETE FROM inventory WHERE received_at < ?")
+            .bind(now_ms() - i64::from(retention_days) * DAY_MS)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected())
+    }
+
+    /// 監査ツールが読む形 (`<dir>/<ホスト>/<受け取った時刻>.json`) で書き出す。`dir` は、無いか
+    /// 空のフォルダだけ。1 度も届いていないホストも、空のフォルダを作って知らせる。
+    /// 書き出したホストの様子を返す
+    pub async fn export(&self, dir: &Path) -> Result<Vec<HostStatus>> {
+        private_dir(dir)?;
+        ensure!(
+            std::fs::read_dir(dir)?.next().is_none(),
+            "{} が空でない",
+            dir.display()
+        );
+        let hosts = self.hosts().await?;
+        for host in &hosts {
+            let dir = dir.join(&host.name);
+            private_dir(&dir)?;
+            let all: Vec<(i64, i64)> = sqlx::query_as(
+                "SELECT i.id, i.received_at FROM inventory i JOIN hosts h ON h.id = i.host_id \
+                 WHERE h.name = ? ORDER BY i.received_at DESC, i.id DESC",
+            )
+            .bind(&host.name)
+            .fetch_all(&self.pool)
+            .await?;
+            // 新しい順に見て、日が変わったところだけを選ぶ
+            let mut day = None;
+            let chosen = all
+                .into_iter()
+                .filter(|(_, at)| day.replace(at / DAY_MS) != Some(at / DAY_MS));
+            for (id, at) in chosen.take(HISTORY_DAYS + 1) {
+                let body: String = sqlx::query_scalar("SELECT body FROM inventory WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&self.pool)
+                    .await?;
+                let name = time_of(at)?.format(format_description!(
+                    "[year][month][day]T[hour][minute][second][subsecond digits:3]Z.json"
+                ))?;
+                private_file(&dir.join(name), Some(body.as_bytes()))?;
+            }
+        }
+        Ok(hosts)
+    }
+}
+
+fn time_of(ms: i64) -> Result<OffsetDateTime> {
+    Ok(OffsetDateTime::from_unix_timestamp_nanos(
+        i128::from(ms) * 1_000_000,
+    )?)
+}
+
+/// inventory の名前。書き出すときにフォルダの名前になる
+fn valid_host(name: &str) -> bool {
+    name.len() <= 253
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+fn new_token() -> Result<(String, Hash)> {
+    let token = format!("{TOKEN_PREFIX}{}", encode_hex(&random_bytes()?));
+    let hash = sha256(token.as_bytes());
+    Ok((token, hash))
+}
+
+/// 持ち主だけが読めるフォルダを用意する。もうあれば、自分のものかを確かめる
+fn private_dir(dir: &Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(dir)
+        .with_context(|| format!("{} を作れない", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let owner = std::fs::metadata(dir)?.uid();
+        ensure!(
+            owner == rustix::process::geteuid().as_raw(),
+            "{} は別のユーザーのもの。持ち主のユーザーで動かすこと (Linux のサービスなら sudo -u hell-mon)",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+/// 持ち主だけが読めるファイルを作る。`body` があれば新しく作って書き、無ければ、あるものを残す
+fn private_file(path: &Path, body: Option<&[u8]>) -> Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).create_new(body.is_some());
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(path)
+        .and_then(|mut file| io::Write::write_all(&mut file, body.unwrap_or_default()))
+        .with_context(|| format!("{} に書けない", path.display()))
+}
+
+// ---- 受け取る
+
+#[derive(Debug)]
+struct Receiver {
+    store: ReceiveStore,
+    parsing: Arc<Semaphore>,
+    hosts: Arc<Mutex<HashMap<i64, Turn>>>,
+}
+
+/// 1 台ごとの、処理中かどうかと、この 1 分の回数
+#[derive(Debug)]
+struct Turn {
+    busy: bool,
+    since: Instant,
+    count: u32,
+}
+
+/// そのホストの処理中の印。捨てると、次の要求を受けられるようになる
+struct Busy(Arc<Mutex<HashMap<i64, Turn>>>, i64);
+
+impl Busy {
+    fn start(hosts: &Arc<Mutex<HashMap<i64, Turn>>>, host: i64) -> Option<Self> {
+        let mut all = hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = all.entry(host).or_insert_with(|| Turn {
+            busy: false,
+            since: Instant::now(),
+            count: 0,
+        });
+        if turn.since.elapsed() >= Duration::from_secs(60) {
+            (turn.since, turn.count) = (Instant::now(), 0);
+        }
+        turn.count = turn.count.saturating_add(1);
+        if turn.busy || turn.count > MAX_PER_MINUTE {
+            return None;
+        }
+        turn.busy = true;
+        Some(Busy(hosts.clone(), host))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(turn) = all.get_mut(&self.1) {
+            turn.busy = false;
+        }
+    }
+}
+
+pub fn router(store: ReceiveStore) -> Router {
+    let receiver = Receiver {
+        store,
+        parsing: Arc::new(Semaphore::new(MAX_PARSING)),
+        hosts: Arc::default(),
+    };
+    Router::new()
+        .route("/ingest/v1/inventory", post(inventory))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .with_state(Arc::new(receiver))
+}
+
+async fn inventory(State(receiver): State<Arc<Receiver>>, request: Request) -> Response {
+    let failed = match receiver.receive(request).await {
+        Ok(true) => {
+            return (StatusCode::CREATED, Json(json!({"result": "stored"}))).into_response()
+        }
+        Ok(false) => return Json(json!({"result": "duplicate"})).into_response(),
+        Err(e) => e,
+    };
+    let extra = match failed.0 {
+        StatusCode::UNAUTHORIZED => Some((header::WWW_AUTHENTICATE, "Bearer")),
+        StatusCode::TOO_MANY_REQUESTS => Some((header::RETRY_AFTER, "60")),
+        _ => None,
+    };
+    let mut response = failed.into_response();
+    if let Some((name, value)) = extra {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn refuse(status: StatusCode, reason: &str) -> ApiError {
+    ApiError(status, reason.to_owned())
+}
+
+impl Receiver {
+    async fn receive(&self, request: Request) -> Result<bool, ApiError> {
+        let token = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or_default();
+        let host = self
+            .store
+            .host_of(token)
+            .await?
+            .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "トークンが無いか、違う"))?;
+        // 断ったことを書くのにも手間がかかるので、回数の制限を先に見る
+        let busy = Busy::start(&self.hosts, host.id).ok_or_else(|| {
+            refuse(
+                StatusCode::TOO_MANY_REQUESTS,
+                "前の報告を処理しているか、回数が多すぎる",
+            )
+        })?;
+        let result = self.accept(host, busy, request).await;
+        if let Err(ApiError(status, reason)) = &result {
+            if status.is_client_error() || *status == StatusCode::INSUFFICIENT_STORAGE {
+                self.store.reject(host, reason).await?;
+            }
+        }
+        result
+    }
+
+    async fn accept(&self, host: Host, busy: Busy, request: Request) -> Result<bool, ApiError> {
+        check_headers(request.headers())?;
+        let body = tokio::time::timeout(BODY_TIMEOUT, Bytes::from_request(request, &()))
+            .await
+            .map_err(|_| refuse(StatusCode::REQUEST_TIMEOUT, "本文が時間内に届かない"))?
+            .map_err(|e| match e.status() {
+                StatusCode::PAYLOAD_TOO_LARGE => {
+                    refuse(StatusCode::PAYLOAD_TOO_LARGE, "報告が大きすぎる")
+                }
+                _ => refuse(StatusCode::BAD_REQUEST, "本文を読めない"),
+            })?;
+        let hash = sha256(&body);
+        if self.store.has(host.id, &hash).await? {
+            return Ok(false);
+        }
+        let size = body.len();
+        let (kept, today) = self.store.used(host.id).await?;
+        if today + size as i64 > MAX_DAY || kept + size as i64 > MAX_HOST {
+            return Err(refuse(
+                StatusCode::TOO_MANY_REQUESTS,
+                "このサーバーの報告の量が上限を超えた",
+            ));
+        }
+        let space = rustix::fs::statvfs(&self.store.dir).map_err(anyhow::Error::from)?;
+        if space.f_bavail.saturating_mul(space.f_frsize) < MIN_FREE {
+            tracing::error!("ディスクの空きが少ないので、報告を断った");
+            return Err(refuse(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "受け口のディスクの空きが少ない",
+            ));
+        }
+        let permit = self.parsing.clone().acquire_owned().await;
+        // 始めた処理は、相手が接続を切っても終わりまで動く。印と枠も、そのあいだは返さない
+        let (report, _busy) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            (read_report(&body), busy)
+        })
+        .await
+        .map_err(anyhow::Error::from)?;
+        let saved = self.store.save(host, &hash, size, &report?).await?;
+        if !saved && !self.store.has(host.id, &hash).await? {
+            return Err(refuse(StatusCode::UNAUTHORIZED, "トークンが使えなくなった"));
+        }
+        Ok(saved)
+    }
+}
+
+fn check_headers(headers: &HeaderMap) -> Result<(), ApiError> {
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    if !json || headers.contains_key(header::CONTENT_ENCODING) {
+        return Err(refuse(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "本文は、圧縮していない application/json だけ",
+        ));
+    }
+    Ok(())
+}
+
+/// 版と時刻だけを確かめ、秘密らしい文字列を隠す。中身の形は確かめない
+fn read_report(body: &[u8]) -> Result<Report, ApiError> {
+    let bad = |reason| refuse(StatusCode::BAD_REQUEST, reason);
+    // 値は、開き括弧かコンマの後にしか無い。小さな値を並べた本文は、読むと何十倍にも膨らむ
+    let values = body.iter().filter(|b| matches!(b, b'{' | b'[' | b','));
+    if values.count() > MAX_VALUES {
+        return Err(refuse(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "報告の中の値が多すぎる",
+        ));
+    }
+    let mut report: Value =
+        serde_json::from_slice(body).map_err(|_| bad("本文を JSON として読めない"))?;
+    if report["schema"].as_u64() != Some(SCHEMA) {
+        return Err(refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "対応していない版の報告",
+        ));
+    }
+    let (Some(agent_version), Some(generated_at), true) = (
+        report["agent_version"].as_str(),
+        report["generated_at"]
+            .as_str()
+            .and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok()),
+        report["modules"].is_object(),
+    ) else {
+        return Err(bad(
+            "agent_version、generated_at、modules のどれかが正しくない",
+        ));
+    };
+    if generated_at > OffsetDateTime::now_utc() + MAX_FUTURE {
+        return Err(refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "報告の時刻が先になっている (サーバーの時計のずれ)",
+        ));
+    }
+    let agent_version = agent_version
+        .chars()
+        .filter(|c| c.is_ascii_graphic())
+        .take(64)
+        .collect();
+    mask(&mut report);
+    let body = report.to_string();
+    // 隠すと少し伸びることがある。監査ツールが読めない大きさのものは残さない
+    if body.len() > MAX_BODY {
+        return Err(refuse(StatusCode::PAYLOAD_TOO_LARGE, "報告が大きすぎる"));
+    }
+    Ok(Report {
+        generated_at: to_ms(generated_at),
+        agent_version,
+        body,
+    })
+}
+
+fn mask(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let std::borrow::Cow::Owned(masked) = redact_known(text) {
+                *text = masked;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(mask),
+        Value::Object(items) => items.values_mut().for_each(mask),
+        _ => {}
+    }
+}
+
+// ---- 待ち受ける
+
+/// つながっている数を抑える。枠は接続が終わるまで持つ
+#[derive(Clone)]
+struct Limited<A> {
+    inner: A,
+    slots: Arc<Semaphore>,
+}
+
+type Slot = Arc<OwnedSemaphorePermit>;
+
+impl<A, I, S> Accept<I, S> for Limited<A>
+where
+    A: Accept<I, S>,
+    A::Future: Send + 'static,
+{
+    type Stream = A::Stream;
+    type Service = AddExtension<A::Service, Slot>;
+    type Future =
+        Pin<Box<dyn Future<Output = io::Result<(Self::Stream, Self::Service)>> + Send + 'static>>;
+
+    fn accept(&self, stream: I, service: S) -> Self::Future {
+        let Ok(slot) = self.slots.clone().try_acquire_owned() else {
+            return Box::pin(async {
+                Err(io::Error::other("つながっている数が上限を超えた"))
+            });
+        };
+        let next = self.inner.accept(stream, service);
+        Box::pin(async move {
+            let (stream, service) = next.await?;
+            Ok((stream, Extension(Arc::new(slot)).layer(service)))
+        })
+    }
+}
+
+/// 1 つのアドレスで受ける。要求の頭を `header_timeout` のあいだに送らない相手と、次の要求を
+/// 送らずにつないだままの相手は切る
+async fn listen(
+    listener: std::net::TcpListener,
+    tls: Option<RustlsConfig>,
+    router: Router,
+    slots: Arc<Semaphore>,
+    header_timeout: Duration,
+) -> io::Result<()> {
+    // HTTP/2 には、待ちっぱなしの接続を切る仕組みが無いので使わない
+    let mut server = axum_server::from_tcp(listener)?
+        .first_request_timeout(header_timeout)
+        .http1_only();
+    server
+        .http_builder()
+        .http1()
+        .header_read_timeout(header_timeout);
+    let service = router.into_make_service();
+    match tls {
+        Some(tls) => {
+            let inner = axum_server::tls_rustls::RustlsAcceptor::new(tls);
+            server
+                .acceptor(Limited { inner, slots })
+                .serve(service)
+                .await
+        }
+        None => {
+            server
+                .map(|inner| Limited { inner, slots })
+                .serve(service)
+                .await
+        }
+    }
+}
+
+/// `[receive]` の設定で受け続ける
+pub async fn run(config: &Config) -> Result<()> {
+    let Some(receive) = &config.receive else {
+        bail!("受け口を使うには、設定ファイルに [receive] を書く");
+    };
+    let store = ReceiveStore::open(&config.receive_database()).await?;
+    let tls = if receive.listen.iter().any(|l| l.tls) {
+        ensure!(
+            config.server.tls.is_some(),
+            "https:// で待ち受けるには、設定の [server.tls] に証明書 (cert) と秘密鍵 (key) を書く"
+        );
+        let files = config.tls_files();
+        let tls = files.load(true).await?;
+        tokio::spawn(files.watch(tls.clone(), true));
+        Some(tls)
+    } else {
+        None
+    };
+    let listeners = crate::web::bind(&receive.listen, tls.is_some())?;
+    tracing::info!("登録したサーバーは {} 台", store.hosts().await?.len());
+    tokio::spawn({
+        let (store, days) = (store.clone(), receive.retention_days);
+        async move {
+            loop {
+                match store.purge(days).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!("{days} 日を過ぎた報告 {n} 件を消した"),
+                    Err(e) => tracing::error!("古い報告を消せない: {e:#}"),
+                }
+                tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+            }
+        }
+    });
+    let router = router(store);
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut servers = tokio::task::JoinSet::new();
+    for (listener, is_tls) in listeners {
+        servers.spawn(listen(
+            listener,
+            tls.clone().filter(|_| is_tls),
+            router.clone(),
+            slots.clone(),
+            HEADER_TIMEOUT,
+        ));
+    }
+    // 保存は 1 つの文で終わり、送り直しは重複として無視するので、途中で止めても壊れない
+    tokio::select! {
+        done = servers.join_next() => match done {
+            Some(done) => Ok(done??),
+            None => Ok(()),
+        },
+        _ = tokio::signal::ctrl_c() => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    async fn store() -> (tempfile::TempDir, ReceiveStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ReceiveStore::open(&dir.path().join("receive/receive.db"))
+            .await
+            .unwrap();
+        (dir, store)
+    }
+
+    async fn put(store: &ReceiveStore, received_at: i64, body: &str) {
+        sqlx::query("INSERT INTO inventory SELECT NULL, id, ?, 0, '', ?, 1, ? FROM hosts")
+            .bind(received_at)
+            .bind(body)
+            .bind(body)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn export_picks_the_last_of_each_day() {
+        let (dir, store) = store().await;
+        store.add("web1").await.unwrap();
+        let hour = 60 * 60 * 1000;
+        let today = now_ms() / DAY_MS * DAY_MS;
+        for day in 1..=10 {
+            put(&store, today - day * DAY_MS, &format!("day{day}")).await;
+        }
+        // 昨日は送り直しで遅れて届き、今日は続けて何度も届いた
+        put(&store, today - 5 * hour, "day1 late").await;
+        put(&store, today + 1, "today").await;
+        put(&store, today + 2, "newest").await;
+        let out = dir.path().join("out");
+        store.export(&out).await.unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(out.join("web1"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        files.reverse();
+        let bodies: Vec<_> = files
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(
+            bodies,
+            [
+                "newest",
+                "day1 late",
+                "day2",
+                "day3",
+                "day4",
+                "day5",
+                "day6",
+                "day7"
+            ]
+        );
+        assert!(store.export(&out).await.is_err(), "空でないフォルダ");
+
+        assert_eq!(store.purge(5).await.unwrap(), 6);
+    }
+
+    #[tokio::test]
+    async fn a_report_in_flight_does_not_outlive_its_token() {
+        let (_dir, store) = store().await;
+        let report = Report {
+            generated_at: 0,
+            agent_version: String::new(),
+            body: "{}".to_owned(),
+        };
+        let old = store.add("web1").await.unwrap();
+        let removed = store.host_of(&old).await.unwrap().unwrap();
+        store.remove("web1").await.unwrap();
+        let old = store.add("web1").await.unwrap();
+        let rotated = store.host_of(&old).await.unwrap().unwrap();
+        assert_ne!(removed.id, rotated.id);
+        let new = store.rotate("web1").await.unwrap();
+        for host in [removed, rotated] {
+            assert!(!store.save(host, &[0; 32], 2, &report).await.unwrap());
+            store.reject(host, "x").await.unwrap();
+        }
+        let now = store.host_of(&new).await.unwrap().unwrap();
+        assert!(store.save(now, &[0; 32], 2, &report).await.unwrap());
+        let status = &store.hosts().await.unwrap()[0];
+        assert_eq!((status.reports, status.last_error_at), (1, None));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_after_the_last_report_is_always_kept() {
+        let (_dir, store) = store().await;
+        let token = store.add("web1").await.unwrap();
+        let host = store.host_of(&token).await.unwrap().unwrap();
+        store.reject(host, "x").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        put(&store, now_ms(), "{}").await;
+        assert!(store.hosts().await.unwrap()[0].rejected().is_none());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        store.reject(host, "x").await.unwrap();
+        assert!(store.hosts().await.unwrap()[0].rejected().is_some());
+    }
+
+    #[tokio::test]
+    async fn one_report_at_a_time_and_a_limit_per_minute() {
+        let hosts = Arc::default();
+        let first = Busy::start(&hosts, 1).unwrap();
+        assert!(Busy::start(&hosts, 1).is_none());
+        assert!(Busy::start(&hosts, 2).is_some(), "ほかのホストは待たせない");
+        drop(first);
+        for _ in 2..MAX_PER_MINUTE {
+            drop(Busy::start(&hosts, 1).unwrap());
+        }
+        assert!(Busy::start(&hosts, 1).is_none());
+    }
+
+    #[tokio::test]
+    async fn idle_and_extra_connections_are_closed() {
+        let (_dir, store) = store().await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let short = Duration::from_millis(300);
+        tokio::spawn(listen(
+            listener,
+            None,
+            router(store),
+            Arc::new(Semaphore::new(1)),
+            short,
+        ));
+        let mut first = tokio::net::TcpStream::connect(addr).await.unwrap();
+        first
+            .write_all(
+                b"POST /ingest/v1/inventory HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut start = [0; 12];
+        first.read_exact(&mut start).await.unwrap();
+        assert_eq!(&start, b"HTTP/1.1 401");
+        // 枠は 1 つなので、2 本目は何も返さずに切る
+        let mut second = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut rest = Vec::new();
+        let _ = second.read_to_end(&mut rest).await;
+        assert!(rest.is_empty());
+        // 1 本目も、次の要求を送らなければ切る
+        tokio::time::timeout(Duration::from_secs(5), first.read_to_end(&mut rest))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut third = tokio::net::TcpStream::connect(addr).await.unwrap();
+        third
+            .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
+            .await
+            .unwrap();
+        third.read_exact(&mut start).await.unwrap();
+        assert_eq!(&start, b"HTTP/1.1 404");
+    }
+}
