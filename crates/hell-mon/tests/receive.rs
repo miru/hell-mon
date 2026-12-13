@@ -168,6 +168,12 @@ async fn refuses_what_it_cannot_keep_and_says_so() {
             with("x", json!(vec![0; 100_001])),
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
+        // 文字列の中のコンマは、値の数に入れない
+        (
+            "i",
+            with("x", json!("\\\",".repeat(200_000))),
+            StatusCode::CREATED,
+        ),
     ];
     for (host, body, expected) in cases {
         let token = store.add(host).await.unwrap();

@@ -594,12 +594,27 @@ fn check_headers(headers: &HeaderMap) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// 値は、開き括弧かコンマの後にしか無い。文字列の中のものは数えない
+/// (ファイル名などにコンマを並べて、報告を受け取れなくできないようにする)
+fn count_values(body: &[u8]) -> usize {
+    let (mut count, mut text, mut escaped) = (0, false, false);
+    for byte in body {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = text,
+            b'"' => text = !text,
+            b'{' | b'[' | b',' if !text => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
 /// 版と時刻だけを確かめ、秘密らしい文字列を隠す。中身の形は確かめない
 fn read_report(body: &[u8]) -> Result<Report, ApiError> {
     let bad = |reason| refuse(StatusCode::BAD_REQUEST, reason);
-    // 値は、開き括弧かコンマの後にしか無い。小さな値を並べた本文は、読むと何十倍にも膨らむ
-    let values = body.iter().filter(|b| matches!(b, b'{' | b'[' | b','));
-    if values.count() > MAX_VALUES {
+    // 小さな値を並べた本文は、読むと何十倍にも膨らむ
+    if count_values(body) > MAX_VALUES {
         return Err(refuse(
             StatusCode::PAYLOAD_TOO_LARGE,
             "報告の中の値が多すぎる",
