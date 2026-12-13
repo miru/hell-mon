@@ -1025,7 +1025,6 @@ dependencies = [
  "tokio",
  "toml",
  "tower",
- "tower-layer",
  "tracing",
  "tracing-subscriber",
  "utoipa",

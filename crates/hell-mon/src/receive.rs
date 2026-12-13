@@ -12,19 +12,20 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context as _, Result};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest as _, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::middleware::AddExtension;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use axum_server::accept::Accept;
 use axum_server::tls_rustls::RustlsConfig;
 use hell_mon_core::redact::redact_known;
@@ -33,8 +34,10 @@ use sqlx::SqlitePool;
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
 use time::OffsetDateTime;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tower_layer::Layer as _;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
+use tokio::time::Sleep;
 
 use crate::auth::{encode_hex, random_bytes, sha256, Hash};
 use crate::config::Config;
@@ -54,6 +57,10 @@ const MIN_FREE: u64 = 1024 * 1024 * 1024;
 /// 1 台が 1 分に送れる回数。断ったものも数える
 const MAX_PER_MINUTE: u32 = 10;
 const MAX_CONNECTIONS: usize = 64;
+/// 1 つのアドレスからの接続の数。1 台が枠を使い切って、ほかのサーバーの報告を止められないようにする
+const MAX_PER_ADDRESS: usize = 4;
+/// 1 つの接続の長さ。応答を読まずに枠を持ち続ける相手も、これで切る
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(120);
 /// 同時に読み解く報告の数 (全部のサーバーで)
 const MAX_PARSING: usize = 2;
 const BODY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -86,6 +93,7 @@ CREATE TABLE inventory (
     agent_version TEXT NOT NULL,
     -- 届いたままの本文の SHA-256。同じものは 2 度保存しない
     sha256        BLOB NOT NULL,
+    -- 届いた長さと body の長さの、大きいほう
     size          INTEGER NOT NULL,
     -- 秘密らしい文字列を隠した JSON
     body          TEXT NOT NULL,
@@ -149,7 +157,7 @@ impl ReceiveStore {
         private_dir(dir)?;
         private_file(path, None)?;
         Ok(ReceiveStore {
-            pool: crate::store::open_pool(path, MIGRATIONS).await?,
+            pool: crate::store::open_pool(path, MIGRATIONS, true).await?,
             dir: dir.to_owned(),
         })
     }
@@ -194,7 +202,7 @@ impl ReceiveStore {
             .execute(&self.pool)
             .await?;
         ensure!(done.rows_affected() == 1, "{name} は登録していない");
-        Ok(())
+        crate::store::shrink(&self.pool).await
     }
 
     pub async fn hosts(&self) -> Result<Vec<HostStatus>> {
@@ -297,6 +305,9 @@ impl ReceiveStore {
             .bind(now_ms() - i64::from(retention_days) * DAY_MS)
             .execute(&self.pool)
             .await?;
+        if done.rows_affected() > 0 {
+            crate::store::shrink(&self.pool).await?;
+        }
         Ok(done.rows_affected())
     }
 
@@ -512,6 +523,17 @@ impl Receiver {
         result
     }
 
+    async fn check_amount(&self, host: Host, size: usize) -> Result<(), ApiError> {
+        let (kept, today) = self.store.used(host.id).await?;
+        if today + size as i64 > MAX_DAY || kept + size as i64 > MAX_HOST {
+            return Err(refuse(
+                StatusCode::TOO_MANY_REQUESTS,
+                "このサーバーの報告の量が上限を超えた",
+            ));
+        }
+        Ok(())
+    }
+
     async fn accept(&self, host: Host, busy: Busy, request: Request) -> Result<bool, ApiError> {
         check_headers(request.headers())?;
         let body = tokio::time::timeout(BODY_TIMEOUT, Bytes::from_request(request, &()))
@@ -528,13 +550,7 @@ impl Receiver {
             return Ok(false);
         }
         let size = body.len();
-        let (kept, today) = self.store.used(host.id).await?;
-        if today + size as i64 > MAX_DAY || kept + size as i64 > MAX_HOST {
-            return Err(refuse(
-                StatusCode::TOO_MANY_REQUESTS,
-                "このサーバーの報告の量が上限を超えた",
-            ));
-        }
+        self.check_amount(host, size).await?;
         let space = rustix::fs::statvfs(&self.store.dir).map_err(anyhow::Error::from)?;
         if space.f_bavail.saturating_mul(space.f_frsize) < MIN_FREE {
             tracing::error!("ディスクの空きが少ないので、報告を断った");
@@ -551,7 +567,11 @@ impl Receiver {
         })
         .await
         .map_err(anyhow::Error::from)?;
-        let saved = self.store.save(host, &hash, size, &report?).await?;
+        // 1e15 のような短い書き方の数は、書き直すと伸びる。残す量は長いほうで数える
+        let report = report?;
+        let size = size.max(report.body.len());
+        self.check_amount(host, size).await?;
+        let saved = self.store.save(host, &hash, size, &report).await?;
         if !saved && !self.store.has(host.id, &hash).await? {
             return Err(refuse(StatusCode::UNAUTHORIZED, "トークンが使えなくなった"));
         }
@@ -643,47 +663,168 @@ fn mask(value: &mut Value) {
 
 // ---- 待ち受ける
 
-/// つながっている数を抑える。枠は接続が終わるまで持つ
-#[derive(Clone)]
-struct Limited<A> {
-    inner: A,
-    slots: Arc<Semaphore>,
+/// 接続の枠。待ち受けるアドレスの全部で分け合う
+#[derive(Debug)]
+struct Slots {
+    total: usize,
+    per_address: usize,
+    used: Mutex<Used>,
 }
 
-type Slot = Arc<OwnedSemaphorePermit>;
+#[derive(Debug, Default)]
+struct Used {
+    by_address: HashMap<IpAddr, usize>,
+    /// 断ったことを最後にログに書いた時刻
+    logged: Option<Instant>,
+}
 
-impl<A, I, S> Accept<I, S> for Limited<A>
-where
-    A: Accept<I, S>,
-    A::Future: Send + 'static,
-{
-    type Stream = A::Stream;
-    type Service = AddExtension<A::Service, Slot>;
-    type Future =
-        Pin<Box<dyn Future<Output = io::Result<(Self::Stream, Self::Service)>> + Send + 'static>>;
+/// 1 つの接続の枠。接続が終わると返る
+#[derive(Debug)]
+struct Slot {
+    slots: Arc<Slots>,
+    address: IpAddr,
+}
 
-    fn accept(&self, stream: I, service: S) -> Self::Future {
-        let Ok(slot) = self.slots.clone().try_acquire_owned() else {
-            return Box::pin(async {
-                Err(io::Error::other("つながっている数が上限を超えた"))
-            });
+impl Slots {
+    fn new(total: usize, per_address: usize) -> Arc<Self> {
+        Arc::new(Slots {
+            total,
+            per_address,
+            used: Mutex::default(),
+        })
+    }
+
+    fn take(self: &Arc<Self>, peer: IpAddr) -> io::Result<Slot> {
+        // IPv6 では 1 台がアドレスをいくつでも使えるので、/64 を 1 つと数える
+        let address = match peer.to_canonical() {
+            IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64)),
+            ip => ip,
         };
-        let next = self.inner.accept(stream, service);
-        Box::pin(async move {
-            let (stream, service) = next.await?;
-            Ok((stream, Extension(Arc::new(slot)).layer(service)))
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        let mine = used.by_address.get(&address).copied().unwrap_or(0);
+        if mine >= self.per_address || used.by_address.values().sum::<usize>() >= self.total {
+            let minute = Duration::from_secs(60);
+            if used.logged.is_none_or(|at| at.elapsed() >= minute) {
+                used.logged = Some(Instant::now());
+                tracing::warn!("{peer} からの接続を断った。つながっている数が上限を超えた");
+            }
+            return Err(io::Error::other("つながっている数が上限を超えた"));
+        }
+        used.by_address.insert(address, mine + 1);
+        Ok(Slot {
+            slots: self.clone(),
+            address,
         })
     }
 }
 
-/// 1 つのアドレスで受ける。要求の頭を `header_timeout` のあいだに送らない相手と、次の要求を
-/// 送らずにつないだままの相手は切る
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut used = self
+            .slots
+            .used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = used.by_address.get_mut(&self.address) {
+            *n -= 1;
+            if *n == 0 {
+                used.by_address.remove(&self.address);
+            }
+        }
+    }
+}
+
+/// 枠を持ち、決めた長さを過ぎると読み書きが失敗する接続
+struct Connection {
+    stream: TcpStream,
+    end: Pin<Box<Sleep>>,
+    _slot: Slot,
+}
+
+impl Connection {
+    fn check_time(&mut self, cx: &mut TaskContext<'_>) -> io::Result<()> {
+        match self.end.as_mut().poll(cx) {
+            Poll::Ready(()) => Err(io::ErrorKind::TimedOut.into()),
+            Poll::Pending => Ok(()),
+        }
+    }
+}
+
+impl AsyncRead for Connection {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.check_time(cx)?;
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Connection {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.check_time(cx)?;
+        Pin::new(&mut self.stream).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+/// 接続の数と長さを抑える。TLS の握手より前に数える
+#[derive(Clone)]
+struct Limited<A> {
+    inner: A,
+    slots: Arc<Slots>,
+    time: Duration,
+}
+
+impl<A, S> Accept<TcpStream, S> for Limited<A>
+where
+    A: Accept<Connection, S>,
+    A::Future: Send + 'static,
+{
+    type Stream = A::Stream;
+    type Service = A::Service;
+    type Future =
+        Pin<Box<dyn Future<Output = io::Result<(Self::Stream, Self::Service)>> + Send + 'static>>;
+
+    fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
+        let slot = stream
+            .peer_addr()
+            .and_then(|peer| self.slots.take(peer.ip()));
+        match slot {
+            Ok(slot) => {
+                let connection = Connection {
+                    stream,
+                    end: Box::pin(tokio::time::sleep(self.time)),
+                    _slot: slot,
+                };
+                Box::pin(self.inner.accept(connection, service))
+            }
+            Err(e) => Box::pin(async { Err(e) }),
+        }
+    }
+}
+
+/// 1 つのアドレスで受ける。要求の頭を `header_timeout` のあいだに送らない相手は切る。
+/// 1 つの接続で受けるのは 1 つの要求だけで、`time` を過ぎれば途中でも切る
 async fn listen(
     listener: std::net::TcpListener,
     tls: Option<RustlsConfig>,
     router: Router,
-    slots: Arc<Semaphore>,
+    slots: Arc<Slots>,
     header_timeout: Duration,
+    time: Duration,
 ) -> io::Result<()> {
     // HTTP/2 には、待ちっぱなしの接続を切る仕組みが無いので使わない
     let mut server = axum_server::from_tcp(listener)?
@@ -692,19 +833,20 @@ async fn listen(
     server
         .http_builder()
         .http1()
+        .keep_alive(false)
         .header_read_timeout(header_timeout);
     let service = router.into_make_service();
     match tls {
         Some(tls) => {
             let inner = axum_server::tls_rustls::RustlsAcceptor::new(tls);
             server
-                .acceptor(Limited { inner, slots })
+                .acceptor(Limited { inner, slots, time })
                 .serve(service)
                 .await
         }
         None => {
             server
-                .map(|inner| Limited { inner, slots })
+                .map(|inner| Limited { inner, slots, time })
                 .serve(service)
                 .await
         }
@@ -745,7 +887,7 @@ pub async fn run(config: &Config) -> Result<()> {
         }
     });
     let router = router(store);
-    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let slots = Slots::new(MAX_CONNECTIONS, MAX_PER_ADDRESS);
     let mut servers = tokio::task::JoinSet::new();
     for (listener, is_tls) in listeners {
         servers.spawn(listen(
@@ -754,6 +896,7 @@ pub async fn run(config: &Config) -> Result<()> {
             router.clone(),
             slots.clone(),
             HEADER_TIMEOUT,
+            CONNECTION_TIMEOUT,
         ));
     }
     // 保存は 1 つの文で終わり、送り直しは重複として無視するので、途中で止めても壊れない
@@ -884,45 +1027,89 @@ mod tests {
         assert!(Busy::start(&hosts, 1).is_none());
     }
 
-    #[tokio::test]
-    async fn idle_and_extra_connections_are_closed() {
+    async fn serve(slots: &Arc<Slots>, header: Duration, time: Duration) -> std::net::SocketAddr {
         let (_dir, store) = store().await;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let short = Duration::from_millis(300);
-        tokio::spawn(listen(
-            listener,
-            None,
-            router(store),
-            Arc::new(Semaphore::new(1)),
-            short,
-        ));
-        let mut first = tokio::net::TcpStream::connect(addr).await.unwrap();
-        first
-            .write_all(
-                b"POST /ingest/v1/inventory HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\n",
-            )
+        let slots = slots.clone();
+        tokio::spawn(async move {
+            let _dir = _dir;
+            listen(listener, None, router(store), slots, header, time).await
+        });
+        addr
+    }
+
+    /// 切られるまでに届いたもの
+    async fn rest(mut stream: TcpStream) -> String {
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out))
             .await
-            .unwrap();
-        let mut start = [0; 12];
-        first.read_exact(&mut start).await.unwrap();
-        assert_eq!(&start, b"HTTP/1.1 401");
-        // 枠は 1 つなので、2 本目は何も返さずに切る
-        let mut second = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let mut rest = Vec::new();
-        let _ = second.read_to_end(&mut rest).await;
-        assert!(rest.is_empty());
-        // 1 本目も、次の要求を送らなければ切る
-        tokio::time::timeout(Duration::from_secs(5), first.read_to_end(&mut rest))
-            .await
-            .unwrap()
-            .unwrap();
-        let mut third = tokio::net::TcpStream::connect(addr).await.unwrap();
-        third
-            .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
-            .await
-            .unwrap();
-        third.read_exact(&mut start).await.unwrap();
-        assert_eq!(&start, b"HTTP/1.1 404");
+            .expect("切られない")
+            .ok();
+        String::from_utf8(out).unwrap()
+    }
+
+    async fn ask(addr: std::net::SocketAddr) -> String {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        // 2 つ続けて送っても、答えるのは 1 つだけ
+        let request = b"GET / HTTP/1.1\r\nhost: x\r\n\r\n".repeat(2);
+        stream.write_all(&request).await.ok();
+        rest(stream).await
+    }
+
+    #[tokio::test]
+    async fn one_address_cannot_hold_the_connections() {
+        let (short, long) = (Duration::from_millis(300), Duration::from_secs(60));
+        // 何も送らない相手は header で、頭だけ送って本文を送らない相手は time で切る
+        for (header, time) in [(short, long), (long, short)] {
+            let slots = Slots::new(64, 1);
+            let addr = serve(&slots, header, time).await;
+            let idle = TcpStream::connect(addr).await.unwrap();
+            while slots.used.lock().unwrap().by_address.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(ask(addr).await, "", "枠は 1 つ");
+            rest(idle).await;
+            let answer = ask(addr).await;
+            assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
+            assert_eq!(answer.matches("HTTP/1.1").count(), 1, "{answer}");
+            assert!(slots.used.lock().unwrap().by_address.is_empty());
+        }
+    }
+
+    #[test]
+    fn counts_connections_by_address() {
+        let slots = Slots::new(3, 2);
+        let take = |ip: &str| slots.take(ip.parse().unwrap());
+        let first = take("2001:db8::1").unwrap();
+        let _second = take("2001:db8::ffff").unwrap();
+        assert!(take("2001:db8::2").is_err(), "同じ /64");
+        let _third = take("192.0.2.1").unwrap();
+        assert!(take("192.0.2.2").is_err(), "全部で 3 つまで");
+        drop(first);
+        let _mapped = take("::ffff:192.0.2.1").unwrap();
+        assert!(take("192.0.2.1").is_err());
+    }
+
+    #[tokio::test]
+    async fn removed_reports_leave_the_file() {
+        let (dir, store) = store().await;
+        store.add("web1").await.unwrap();
+        for n in 0..4 {
+            put(&store, n, &format!("{n}{}", "SECRETMARK".repeat(50_000))).await;
+        }
+        let files = || {
+            let mut all = Vec::new();
+            for entry in std::fs::read_dir(&store.dir).unwrap() {
+                all.extend(std::fs::read(entry.unwrap().path()).unwrap());
+            }
+            all
+        };
+        assert!(files().len() > 2_000_000);
+        store.remove("web1").await.unwrap();
+        let left = files();
+        assert!(left.len() < 200_000, "{}", left.len());
+        assert!(!left.windows(10).any(|w| w == b"SECRETMARK"));
+        drop(dir);
     }
 }

@@ -32,7 +32,6 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 rust-embed = { version = "8", features = ["deterministic-timestamps"] }
 mime_guess = "2"
 futures-util = "0.3"
-tower-layer = "0.3"
 utoipa = "5"
 utoipa-swagger-ui = { version = "9.0.2", features = ["axum", "vendored"] }
 sha2 = "0.10.9"

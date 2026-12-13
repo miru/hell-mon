@@ -229,5 +229,21 @@ async fn one_host_cannot_fill_the_disk_or_push_out_the_past() {
     assert_eq!(send(&app, &other, big(0)).await.0, StatusCode::CREATED);
     let hosts = store.hosts().await.unwrap();
     assert_eq!(hosts[1].reports, 4);
+
+    // 書き直すと伸びる数は、伸びたあとの長さで数える
+    let token = store.add("wide1").await.unwrap();
+    let wide = |n: i32| {
+        let numbers = vec!["1e15"; 90_000].join(",");
+        let text = report(&n.to_string()).to_string();
+        format!(r#"{{"x":[{numbers}],{}"#, &text[1..])
+    };
+    assert!(wide(0).len() < 500_000);
+    for n in 0..4 {
+        assert_eq!(send(&app, &token, wide(n)).await.0, StatusCode::CREATED);
+    }
+    assert_eq!(
+        send(&app, &token, wide(4)).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
     assert!(hosts[1].rejected().is_some());
 }
