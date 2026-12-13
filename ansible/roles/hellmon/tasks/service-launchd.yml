@@ -1,4 +1,4 @@
-# macOS: launchd に登録する (ingest --follow と serve は常駐、GeoIP は月に 1 回)
+# macOS: launchd に登録する (ingest --follow、serve、receive は常駐、GeoIP は月に 1 回)
 - name: launchd の登録先を決める
   ansible.builtin.set_fact:
     hellmon_system: "{{ hellmon_service_scope == 'system' }}"
@@ -29,6 +29,10 @@
         daemon: true
         enabled: true
         args: ["{{ hellmon_bin }}", serve, --config, "{{ hellmon_config }}"]
+      - name: receive
+        daemon: true
+        enabled: "{{ hellmon_reports | bool }}"
+        args: ["{{ hellmon_bin }}", receive, --config, "{{ hellmon_config }}"]
       - name: geoip
         daemon: false
         enabled: "{{ hellmon_geoip | bool }}"

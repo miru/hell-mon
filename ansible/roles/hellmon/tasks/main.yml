@@ -7,9 +7,10 @@
       - hellmon_service_scope in ['user', 'system']
       - hellmon_layout in _hellmon_layouts
       - hellmon_listen is sequence and hellmon_listen is not string and hellmon_listen | length > 0
+      - hellmon_reports_listen is sequence and hellmon_reports_listen is not string and hellmon_reports_listen | length > 0
     fail_msg: >-
       この playbook は macOS と Linux 用。hellmon_service_scope は user か system。
-      hellmon_listen は ["127.0.0.1:8317"] のような配列。
+      hellmon_listen と hellmon_reports_listen は ["127.0.0.1:8317"] のような配列。
     quiet: true
 
 - name: 置き場所を決める
@@ -75,6 +76,8 @@
        + ([{'path': hellmon_config_dir, 'owner': 'root', 'group': hellmon_user, 'mode': '0750'},
            {'path': hellmon_data_dir, 'owner': hellmon_user, 'group': hellmon_user, 'mode': '0750'},
            {'path': hellmon_data_dir ~ '/geoip', 'owner': hellmon_user, 'group': hellmon_user}]
+          + ([{'path': hellmon_data_dir ~ '/receive', 'owner': hellmon_user, 'group': hellmon_user, 'mode': '0700'}]
+             if hellmon_reports | bool else [])
           if hellmon_root else
           [{'path': hellmon_config_dir}, {'path': hellmon_data_dir}, {'path': hellmon_data_dir ~ '/geoip'}])
        + ([{'path': hellmon_log_dir}] if ansible_facts.system == 'Darwin' else []) }}
@@ -115,6 +118,18 @@
       (127.0.0.1 以外で待ち受けるなら、先に hell-mon user add <名前> でユーザーを作る)
   when: hellmon_service | bool
 
+- name: 報告の受け口が待ち受けるまで待つ
+  ansible.builtin.wait_for:
+    host: "{{ _host }}"
+    port: "{{ hellmon_reports_first | regex_search('[0-9]+$') }}"
+    timeout: 30
+    msg: >-
+      receive が {{ hellmon_reports_first }} で待ち受けない。{{ hellmon_log_hint | replace('serve', 'receive') }} を見ること
+  vars:
+    _host: >-
+      {{ hellmon_reports_first | regex_replace(':[0-9]+$', '') | regex_replace('^\[(.*)\]$', '\1') | regex_replace('^0\.0\.0\.0$', '127.0.0.1') | regex_replace('^::$', '::1') }}
+  when: hellmon_service | bool and hellmon_reports | bool
+
 # ---- Claude Code
 
 - name: Claude Code に登録する
@@ -147,4 +162,6 @@
         "MCP: claude mcp add --scope user hell-mon -- '" ~ hellmon_bin ~ "' mcp --config '" ~ hellmon_config ~ "'"
       ]) + ([
         '受け口: ' ~ hellmon_receiver_dir ~ ' (' ~ hellmon_receiver_address ~ ':' ~ hellmon_receiver_port ~ '/tcp)。' ~ ('ファイアウォールは送り元から開けた (hellmon_receiver_open_firewall)' if hellmon_receiver_open_firewall | bool else 'ファイアウォールで送り元からの接続を許すこと (hellmon_receiver_open_firewall=true で開けられる)')
-      ] if hellmon_receiver | bool else []) }}
+      ] if hellmon_receiver | bool else []) + ([
+        '報告の受け口: ' ~ hellmon_reports_first ~ '。サーバーの登録: ' ~ hellmon_cli ~ ' receive add <名前> (トークンの表示はこの 1 回だけ)'
+      ] if hellmon_reports | bool else []) }}

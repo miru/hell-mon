@@ -42,13 +42,14 @@
 
 ![ログを送るサーバーの rsyslog から届いた行を、取り込み (source.rs、core の envelope と redact、readers、store.rs) が SQLite に保存し、問い合わせ (query.rs と filter.rs、geo.rs、reputation.rs) がそれを読んで、web.rs と mcp.rs がブラウザ、スクリプト、AI に答える](docs/images/architecture.svg)
 
-hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3 つの役割になる。データベースは SQLite のファイル 1 つで、ほかに常駐させるものは無い。
+hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4 つの役割になる。データベースは SQLite のファイル 1 つ（`receive` を使うときは、報告のためのものがもう 1 つ）で、ほかに常駐させるものは無い。
 
 | 起動のしかた | 役割 |
 |---|---|
 | `hell-mon ingest --follow` | 取り込み。ログのファイルを追いかけて読み、SQLite に書く |
 | `hell-mon serve` | 画面、REST API、MCP（HTTP の `/mcp`）を配る |
 | `hell-mon mcp` | AI のクライアントが起動する MCP サーバー（標準入出力） |
+| `hell-mon receive` | 監査されるサーバーの報告を受け取る。既定では動かない（「監査の報告を受け取る」） |
 
 **1 行のログがたどる道**
 
@@ -92,7 +93,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 3
 | `readers/selinux` | SELinux の拒否（`avc: denied`）。auditd の syslog プラグイン（`audisp-syslog`）かカーネルのログから。許可、プロセス、対象のパス、型を `attrs` に。permissive のときは記録だけ |
 | `readers/webscan` | helium-audit の Web 探査の自動遮断（`server/webscan`）。nginx が印を付けた要求（`webscan.log`）と、`webscan-ban` の遮断の登録（`webscan-ban.log`）。この遮断はカーネルのログに出ないので、ここからだけ数えられる |
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
-| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、コマンド |
+| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、監査の報告の受け口（`receive.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
 | `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、ログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/example-mac` は Mac 版の例（自分の inventory は git に入らない `inventories/local` などに置く）。下の「インストール」と「ログを送るサーバー」 |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
@@ -297,6 +298,47 @@ hell-mon の受け口が使う名前は、ほかと重ならないものにし�
 - 送り先（`logsource_target`、`logsource_port`）は inventory の `group_vars/sources.yml` などに書く
 - すでに手で入れた転送の設定があるサーバーは、`logsource_conf_name` と `logsource_queue_name` にその名前を書くと、作り直さずに引き継ぐ
 - サーバーのログのファイルは読むだけで、書き換えない
+
+## 監査の報告を受け取る
+
+`hell-mon receive` は、監査されるサーバーで動く agent が、サーバーの状態を集めて送る報告（JSON）を受け取る。既定では動かない。画面と API の `serve` とは別のプロセスで、データベースも別（`receive/receive.db`）。hell-mon は預かるだけで、中身の判定は、書き出したものを読む別の監査ツールがする。画面にはまだ出ない。
+
+```
+cd ansible
+ansible-playbook -i inventories/<名前> install.yml   # group_vars/hellmon.yml に下の 3 行を書いておく
+```
+
+```yaml
+hellmon_reports: true
+hellmon_reports_listen: ["https://100.64.0.1:8318"]   # このマシンの外から届くアドレスは https:// だけ
+hellmon_tls: true                                     # 自己署名の証明書を作る。自分で用意したものがあれば要らない
+```
+
+前から証明書があるときは、新しいアドレスが入っていないことがある。`hell-mon tls generate --force` で作り直す。ファイアウォールは、送ってくるサーバーからの接続だけを自分で許す。
+
+サーバーは 1 台ずつ登録する。Linux の `system` では `sudo -u hell-mon hell-mon receive …` のように、`hell-mon` のユーザーで動かす。
+
+```
+hell-mon receive add web1        # 登録して、トークンを標準出力に出す（表示はこの 1 回だけ）
+hell-mon receive list            # 登録したサーバー、報告の数、最後に受け取った時刻、そのあとで断った理由
+hell-mon receive rotate web1     # トークンを作り直す。前のものはすぐに使えなくなる
+hell-mon receive remove web1 --yes   # 登録と、そのサーバーの報告を全部消す
+hell-mon receive export <フォルダ>    # 監査ツールが読む形で書き出す（無いか、空のフォルダ）
+```
+
+`export` は、サーバーごとに、いちばん新しい報告と、比べるために、前に届いた 7 日分のそれぞれ最後の報告を書き出す（日の区切りは UTC）。登録しただけで届いていないサーバーは空のフォルダになる。最後の受信のあとで断った報告があれば、書き出したうえで理由を出し、0 以外で終わる。書き出したものは、動かしたユーザーだけが読める。Linux の `system` では `hell-mon` のユーザーが作れる場所（`/tmp` の新しいフォルダなど）を渡し、監査ツールに渡すときは `sudo` で写す。
+
+送り先は `POST /ingest/v1/inventory`。`Authorization: Bearer <トークン>` と `Content-Type: application/json` を付け、JSON をそのまま送る（圧縮はしない）。要るのは `schema`（`1`）、`agent_version`（文字列）、`generated_at`（RFC 3339 の時刻）、`modules`（オブジェクト）で、ほかは確かめずに預かる。`201`（保存した）と `200`（同じ報告がもうある）だけが成功。
+
+送る側は乗っ取られているかもしれないので、次のようにしてある。
+
+- どのサーバーの報告かは、本文ではなくトークンで決める。トークンは書き込み専用で、ログや報告は読めない。保存するのはハッシュだけ。1 台も登録していなくても、必ずトークンを求める
+- トークンを確かめるまで本文を読まない。1 件は 2 MiB、値は 10 万個まで。1 台につき同時に 1 件、1 分に 10 回（断ったものも数える）、24 時間に 8 MiB、合計 200 MiB まで。ディスクの空きが 1 GiB を切ったら受け取らない。超えたら新しいものを断り、古い記録は消さない
+- 10 分より先の時刻の報告は断る
+- 保存の前に、パスワードやトークンらしい文字列を隠す。比べて使う値を壊さないよう、下の「秘密のマスク」のうち、でたらめな長い文字列と `?key=` のような短い名前の規則は使わない
+- Linux の `system` の unit からは、ログのデータベースと、`hellmon_receiver_dir` に受けたログが見えない。`database` が `/var/lib/hell-mon` のすぐ下にあることが条件で、違えば `install.yml` が止まる
+
+やめるときは、`uninstall.yml` で常駐を外してから、`hellmon_reports` を消して `install.yml` で入れ直す。
 
 ## 手で動かす
 
@@ -778,7 +820,7 @@ curl -s http://127.0.0.1:8317/mcp \
 | `fortigate` | traffic は `drop`（deny）か `allow`。ほかの種類は FortiGate の action の値そのまま |
 | `arista-eos` | メッセージの名前を小文字にしたもの（`updown` など）。BGP の NOTIFICATION は `bgp_notification` |
 
-古い行の削除（保持期間）はまだ無い。
+古い行の削除（保持期間）はまだ無い。`hell-mon receive` が受け取った報告は別のファイル（`receive/receive.db`）にあり、こちらは `retention_days` を過ぎると消す。
 
 ### 同時アクセス
 
