@@ -168,12 +168,6 @@ async fn refuses_what_it_cannot_keep_and_says_so() {
             with("x", json!(vec![0; 100_001])),
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
-        // 文字列の中のコンマは、値の数に入れない
-        (
-            "i",
-            with("x", json!("\\\",".repeat(200_000))),
-            StatusCode::CREATED,
-        ),
     ];
     for (host, body, expected) in cases {
         let token = store.add(host).await.unwrap();
@@ -202,12 +196,10 @@ async fn refuses_what_it_cannot_keep_and_says_so() {
     let (_, reason) = hosts[4].rejected().unwrap();
     assert!(reason.contains("報告の時刻が先になっている"), "{reason}");
 
-    // 次の報告を受け取れば、断ったことは知らせない
+    // 次の報告を受け取れば、断ったことは知らせない。文字列の中のコンマは、値の数に入れない
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    assert_eq!(
-        send(&app, &token, report("x").to_string()).await.0,
-        StatusCode::CREATED
-    );
+    let commas = with("x", json!("\\\",".repeat(200_000)));
+    assert_eq!(send(&app, &token, commas).await.0, StatusCode::CREATED);
     let hosts = store.hosts().await.unwrap();
     assert!(hosts
         .iter()
