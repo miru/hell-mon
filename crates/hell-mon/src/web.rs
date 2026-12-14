@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -169,19 +169,17 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// `listen` のアドレスすべてで待ち受ける。1 つでも開けなければ、どれも配らずに失敗する。
-/// `tls` は HTTPS のアドレスがあるときに要る
-pub async fn serve(
+/// すべてのアドレスで待ち受ける。1 つでもできなければ誤りにする。`bool` は HTTPS か
+pub(crate) fn bind(
     listen: &[Listen],
-    tls: Option<RustlsConfig>,
-    state: AppState,
-) -> anyhow::Result<()> {
+    has_tls: bool,
+) -> anyhow::Result<Vec<(std::net::TcpListener, bool)>> {
     let mut listeners = Vec::new();
     for (i, entry) in listen.iter().enumerate() {
         if listen[..i].iter().any(|l| l.addr == entry.addr) {
             anyhow::bail!("listen に {} が 2 度ある", entry.addr);
         }
-        if entry.tls && tls.is_none() {
+        if entry.tls && !has_tls {
             anyhow::bail!("{entry} で待ち受けるには [server.tls] に証明書と秘密鍵を書く");
         }
         let listener = std::net::TcpListener::bind(entry.addr).map_err(|e| {
@@ -199,6 +197,17 @@ pub async fn serve(
         listeners.push((listener, entry.tls));
     }
     anyhow::ensure!(!listeners.is_empty(), "待ち受けるアドレスが無い");
+    Ok(listeners)
+}
+
+/// `listen` のアドレスすべてで待ち受ける。1 つでも開けなければ、どれも配らずに失敗する。
+/// `tls` は HTTPS のアドレスがあるときに要る
+pub async fn serve(
+    listen: &[Listen],
+    tls: Option<RustlsConfig>,
+    state: AppState,
+) -> anyhow::Result<()> {
+    let listeners = bind(listen, tls.is_some())?;
     let plain = router(AppState {
         secure: false,
         ..state.clone()
@@ -374,7 +383,7 @@ struct ErrorDetail {
 }
 
 #[derive(Debug)]
-struct ApiError(StatusCode, String);
+pub(crate) struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
 impl ApiError {
     fn forbidden(message: impl Into<String>) -> Self {
@@ -1234,7 +1243,11 @@ fn clear_cookie(state: &AppState) -> Response {
 }
 
 /// 画面のファイル。知らないパスには index.html を返し、画面側が URL を読んで表示を決める。
-async fn asset(uri: Uri) -> Response {
+async fn asset(method: Method, uri: Uri) -> Response {
+    // 送る先のポートを間違えた相手 (受け口に送るつもりのサーバーなど) に、届いたと思わせない
+    if method != Method::GET && method != Method::HEAD {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
     let path = uri.path().trim_start_matches('/');
     let (name, file) = match Assets::get(path) {
         Some(file) if !path.is_empty() => (path, file),

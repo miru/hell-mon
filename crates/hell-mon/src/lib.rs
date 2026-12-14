@@ -8,6 +8,7 @@
 //! - [`geo`] — 送信元アドレスから国と都市を引く (GeoIP)
 //! - [`auth`] — API のトークンと、画面のログイン
 //! - [`query`] — 集計と検索の問い合わせ (画面、API、MCP が共通で使う)
+//! - [`receive`] — 監査されるサーバーの報告の受け口 (別のプロセス、別のデータベース)
 //! - [`reputation`] — 送信元アドレスの評判を VirusTotal で引いて覚える
 //! - [`tls`] — HTTPS の証明書と秘密鍵
 //! - [`web`] — 画面と REST API を配る HTTP サーバー
@@ -20,6 +21,7 @@ pub mod geo;
 pub mod ingest;
 pub mod mcp;
 pub mod query;
+pub mod receive;
 pub mod reputation;
 pub mod source;
 pub mod store;
