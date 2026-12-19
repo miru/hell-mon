@@ -1,0 +1,39 @@
+# 保存先: {{ receiver_dir }}/<ホスト名>/年/月/日/<プログラム名>.log (日付はこのマシンが受け取った日)
+template(name="HellmonReceiverFile" type="string"
+         string="{{ receiver_dir }}/%$.host:::secpath-replace%/%$year%/%$month%/%$day%/%programname:::secpath-replace%.log")
+# 1 行: 送られた時刻 (送り元の時刻)、ファシリティ.重要度、タグ、本文
+template(name="HellmonReceiverLine" type="string"
+         string="%timereported:::date-rfc3339% %syslogfacility-text%.%syslogseverity-text% %syslogtag%%msg:::sp-if-no-1st-sp%%msg:::drop-last-lf%\n")
+
+# 受け取りと書き込みを分ける (書き込みが詰まっても受け取りを止めない)。このマシン自身のログとは混ぜない
+ruleset(name="hellmon_receiver" queue.type="LinkedList" queue.size="100000") {
+  # ホスト名は、送り元のアドレスから決める。行に書かれたホスト名は送る側が自由に書けるので、
+  # そのまま信じると、1 台がほかのサーバーのログを偽れる
+  set $.claimed = tolower($hostname);
+  set $.host = "";
+{% for b in receiver_bindings %}
+  {{ 'if' if loop.first else '} else if' }} $fromhost-ip == "{{ b.ip }}" then {
+{%   if b.hosts | length == 1 %}
+    set $.host = "{{ b.hosts[0] }}";
+{%   else %}
+    # 同じアドレスから届くサーバーが 2 台以上ある。この中でだけ、行に書かれたホスト名で分ける
+    if $.claimed == {{ b.hosts | to_json }} then {
+      set $.host = $.claimed;
+    }
+{%   endif %}
+{% endfor %}
+{% set bound = receiver_bindings | map(attribute='hosts') | flatten | unique | list %}
+  # inventory に無い送り元。行に書かれたホスト名を使うが、上のサーバーの名前とアドレスの形は名乗らせない
+  # ($ を含む文字列は、rsyslog では ' で囲む)
+  {{ '} else if' if receiver_bindings else 'if' }} re_match($.claimed, '^[a-z0-9][a-z0-9._-]*$') and not re_match($.claimed, '^[0-9.]*$')
+{%- if bound %} and not ($.claimed == {{ bound | to_json }}){% endif %} then {
+    set $.host = $.claimed;
+  }
+  # 決められなければ、送り元のアドレスのフォルダに置く (捨てない)
+  if $.host == "" then {
+    set $.host = $fromhost-ip;
+  }
+  action(type="omfile" dynaFile="HellmonReceiverFile" template="HellmonReceiverLine"
+         dirCreateMode="0750" fileCreateMode="0640" dynaFileCacheSize="200"
+         asyncWriting="off" flushOnTXEnd="on")
+}

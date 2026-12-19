@@ -5,8 +5,12 @@
 receiver_dir: /var/log/hell-mon-sources
 receiver_address: 0.0.0.0
 receiver_port: 10514
-# 受け付ける送り元 (アドレスか名前)。空ならどこからでも受け付ける
+# 受け付ける送り元 (アドレスか名前)。空なら止まる (receiver_allow_any を true にしたときだけ、どこからでも受け付ける)
 receiver_allowed: []
+receiver_allow_any: false
+# 送り元とホスト名の組。[{address: <アドレスか名前、またはその並び>, host: <ホスト名>}]。address から届いたログは、
+# 行に何と書いてあっても host のフォルダに置く
+receiver_senders: []
 # 受けたログのファイルのグループ (hell-mon を動かすユーザーが入っているもの)
 receiver_group: hell-mon-logs
 # 送ってくるサーバーのホスト名 (フォルダを先に作る)

@@ -25,7 +25,8 @@
       PATH: "{{ ansible_facts.user_dir }}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:{{ ansible_facts.env.PATH }}"
 
 # inventory の sources のサーバーごとに、受け口のフォルダ (先に作っておく) と受け付けるアドレスを決める。
-# 受け口のフォルダの名前は、サーバーが名乗るホスト名 (logsource_hostname、既定は inventory の名前)
+# 受け口のフォルダの名前は、サーバーのホスト名 (logsource_hostname、既定は inventory の名前)。
+# ログが届くアドレスは logsource_address (既定は ansible_host)
 - name: ログを送ってくるサーバーを数える
   ansible.builtin.set_fact:
     hellmon_receiver_pipelines: >-
@@ -34,8 +35,28 @@
            'host': hostvars[item].logsource_hostname | default(item),
            'root': hellmon_receiver_dir ~ '/' ~ (hostvars[item].logsource_hostname | default(item) | lower)}] }}
     hellmon_receiver_senders: >-
-      {{ hellmon_receiver_senders | default([]) + [hostvars[item].ansible_host | default(item)] }}
+      {{ hellmon_receiver_senders | default([]) + [{
+           'address': hostvars[item].logsource_address | default(hostvars[item].ansible_host | default(item), true),
+           'host': hostvars[item].logsource_hostname | default(item) | lower}] }}
   loop: "{{ groups.get('sources', []) }}"
+  when: hellmon_receiver | bool
+
+- name: 受け付ける送り元を決める
+  ansible.builtin.set_fact:
+    hellmon_receiver_accept: >-
+      {{ hellmon_receiver_allowed if hellmon_receiver_allowed is not none
+         else hellmon_receiver_senders | default([]) | map(attribute='address') | flatten | unique }}
+  when: hellmon_receiver | bool
+
+# 時間のかかるビルドの前に確かめる
+- name: 受け付ける送り元を確かめる
+  ansible.builtin.include_role:
+    name: log_receiver
+    tasks_from: check.yml
+  vars:
+    receiver_allowed: "{{ hellmon_receiver_accept }}"
+    receiver_allow_any: "{{ hellmon_receiver_allow_any }}"
+    receiver_address: "{{ hellmon_receiver_address }}"
   when: hellmon_receiver | bool
 
 - name: ビルドする
@@ -53,7 +74,9 @@
     receiver_dir: "{{ hellmon_receiver_dir }}"
     receiver_address: "{{ hellmon_receiver_address }}"
     receiver_port: "{{ hellmon_receiver_port }}"
-    receiver_allowed: "{{ hellmon_receiver_allowed if hellmon_receiver_allowed is not none else hellmon_receiver_senders | default([]) }}"
+    receiver_allowed: "{{ hellmon_receiver_accept }}"
+    receiver_allow_any: "{{ hellmon_receiver_allow_any }}"
+    receiver_senders: "{{ hellmon_receiver_senders | default([]) }}"
     receiver_group: "{{ hellmon_log_group }}"
     receiver_hosts: "{{ hellmon_receiver_pipelines | default([]) | map(attribute='root') | map('basename') | list }}"
     receiver_open_firewall: "{{ hellmon_receiver_open_firewall }}"

@@ -42,3 +42,7 @@ logsource_firewalld_log_denied: ""
 # このサーバーが名乗るホスト名 (hostname の出力)。inventory の名前と違うときだけ書く。
 # hell-mon の受け口 (hellmon_receiver) はこの名前のフォルダに保存し、install.yml はこの名前でパイプラインを作る
 # logsource_hostname: web1.example.com
+
+# 受け口から見た、このサーバーのアドレス (アドレスか名前、またはその並び)。SSH で入るアドレス (ansible_host) と違うときだけ書く
+# (SSH は公開のアドレス、ログは Tailscale で送る、など)。受け口はこのアドレスから届いたログだけを、このサーバーのものとして保存する
+# logsource_address: 100.64.0.2
