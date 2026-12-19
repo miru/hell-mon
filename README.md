@@ -830,7 +830,7 @@ curl -s http://127.0.0.1:8317/mcp \
 | `apache_access` | `request` |
 | `modsecurity` | `block`（遮断）、`detect`（検知だけ） |
 | `selinux` | `denied` |
-| `webscan` | 印そのまま: `probe`（無いものを探すパス）、`bad`（壊れた要求）、`waf`（ModSecurity が止めた）、`attack`（ModSecurity が重大な攻撃として止めた） |
+| `webscan` | 印そのまま: `probe`（無いものを探すパス）、`trap`（そのサーバーに無い機器やアプリのパス）、`bad`（壊れた要求）、`waf`（ModSecurity が止めた）、`attack`（ModSecurity が重大な攻撃として止めた） |
 | `webscan_ban` | `ban`（送信元の登録。IPv6 は /64）、`ban_net`（/24 ごと）、`restore`（起動し直して戻した登録）、`skip`（Tailscale・許可リストなどで登録しない）、`start`、`error` |
 | `fortigate` | traffic は `drop`（deny）か `allow`。ほかの種類は FortiGate の action の値そのまま |
 | `arista-eos` | メッセージの名前を小文字にしたもの（`updown` など）。BGP の NOTIFICATION は `bgp_notification` |

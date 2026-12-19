@@ -6,12 +6,14 @@
 //!
 //! ```text
 //! 203.0.113.5 probe 404 443 "GET /.env"
+//! 203.0.113.5 trap 404 443 "GET /HNAP1"
 //! 203.0.113.5 bad 400 80 " "
 //! ```
 //!
 //! 並びは「送信元 印 応答コード 受けたポート "方式 パス"」。印は `probe` (無いものを探すパス)、
-//! `bad` (壊れた要求)、`waf` (ModSecurity が止めた、406)、`attack` (ModSecurity が重大な攻撃と
-//! して止めた、444)。引用符の中は JSON の文字列としてエスケープされている。
+//! `trap` (そのサーバーに無い機器やアプリだけが持つパス。2026-12-14 から)、`bad` (壊れた要求)、
+//! `waf` (ModSecurity が止めた、406)、`attack` (ModSecurity が重大な攻撃として止めた、444)。
+//! 引用符の中は JSON の文字列としてエスケープされている。
 //!
 //! `webscan-ban.log`: 常駐の `webscan-ban` が数えて nft の `inet webscan` に登録した記録:
 //!
@@ -42,8 +44,9 @@ pub const BAN_KIND: &str = "webscan_ban";
 /// `attrs` に入れる文字列の上限 (文字数)
 const MAX_TEXT: usize = 1024;
 
-static MARK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^(\S+) (probe|bad|waf|attack) (\d{3}) (\d+) "(.*)"$"#).unwrap());
+static MARK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^(\S+) (probe|trap|bad|waf|attack) (\d{3}) (\d+) "(.*)"$"#).unwrap()
+});
 
 static BAN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\[webscan (ban|net|restore|skip|start|error)\] ?(.*)$").unwrap()
@@ -53,7 +56,7 @@ const FIELDS: &[FieldSpec] = &[
     FieldSpec {
         name: "class",
         ty: FieldType::String,
-        description: "印: probe (無いものを探すパス) / bad (壊れた要求) / waf (ModSecurity が止めた) / attack (ModSecurity が重大な攻撃として止めた)",
+        description: "印: probe (無いものを探すパス) / trap (そのサーバーに無い機器やアプリのパス) / bad (壊れた要求) / waf (ModSecurity が止めた) / attack (ModSecurity が重大な攻撃として止めた)",
     },
     FieldSpec {
         name: "status",
@@ -76,7 +79,7 @@ const BAN_FIELDS: &[FieldSpec] = &[
     FieldSpec {
         name: "class",
         ty: FieldType::String,
-        description: "登録のきっかけになった印 (probe / bad / waf / attack)",
+        description: "登録のきっかけになった印 (probe / trap / bad / waf / attack)",
     },
     FieldSpec {
         name: "hits",
@@ -148,7 +151,7 @@ impl Parser for WebscanParser {
         ev.severity = match class {
             "attack" => Severity::Alert,
             "waf" => Severity::Warn,
-            "probe" => Severity::Notice,
+            "probe" | "trap" => Severity::Notice,
             _ => Severity::Info,
         };
         ev.src_ip = Some(src);

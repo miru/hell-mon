@@ -45,6 +45,7 @@ const ACTION_LABEL: Record<string, string> = {
   sudo_denied: "実行の拒否",
   request: "リクエスト",
   probe: "探査",
+  trap: "無い機器の探査",
   bad: "壊れた要求",
   waf: "WAF が止めた",
   attack: "攻撃",

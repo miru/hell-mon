@@ -5,4 +5,5 @@
 2026-12-05T01:51:05.074273+09:00 local7.info webscan message repeated 6 times: [ 198.51.100.188 bad 400 80 " "]
 2026-12-05T02:10:00.000000+09:00 local7.info webscan 2001:db8::1 attack 444 443 "GET /?q=";cat /etc/passwd"
 2026-12-05T02:10:01.000000+09:00 local7.info webscan 203.0.113.7 waf 406 443 "POST /api/search"
+2026-12-14T02:10:01.500000+09:00 local7.info webscan 203.0.113.8 trap 404 443 "GET /HNAP1"
 2026-12-05T02:10:02.000000+09:00 local7.info webscan 203.0.113.7 something 406 443 "POST /"
