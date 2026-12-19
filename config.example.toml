@@ -61,6 +61,12 @@ root = "/var/log/hell-mon-sources/web1"
 # key = "~/Library/Application Support/hell-mon/tls/key.pem"     # 秘密鍵。chmod 600 にしておく (ほかの人にも
 #                                                                # 読めると起動しない)。リポジトリには入れない
 
+# 監査されるサーバーの報告の受け口 (hell-mon receive)。書いたときだけ使える
+# [receive]
+# listen = "127.0.0.1:8318"   # 書き方は [server] の listen と同じ。このマシンの外から届くアドレスは https:// だけ
+#                             # (証明書は上の [server.tls])
+# retention_days = 90         # 報告を残す日数 (受け取った時刻から)
+
 # 地図のための GeoIP データベース。書かなければ地図は出ない (ほかの画面はそのまま動く)
 # [geoip]
 # database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"   # tools/fetch-geoip.sh で取ってくる。

@@ -29,6 +29,32 @@ pub struct Config {
     pub formats: Formats,
     #[serde(default)]
     pub sshd: Sshd,
+    /// 書いたときだけ `hell-mon receive` が使える
+    pub receive: Option<Receive>,
+}
+
+/// 監査されるサーバーの報告の受け口 (`hell-mon receive`)
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Receive {
+    /// 待ち受けるアドレス。書き方は `[server]` の `listen` と同じで、`https://` には
+    /// `[server.tls]` の証明書を使う。このマシンの外から届くアドレスは `https://` だけ
+    #[serde(deserialize_with = "one_or_many")]
+    pub listen: Vec<Listen>,
+    /// 報告を残す日数 (受け取った時刻から)。1 から 3650
+    pub retention_days: u32,
+}
+
+impl Default for Receive {
+    fn default() -> Self {
+        Receive {
+            listen: vec![Listen {
+                addr: SocketAddr::from(([127, 0, 0, 1], 8318)),
+                tls: false,
+            }],
+            retention_days: 90,
+        }
+    }
 }
 
 /// SSH のログインの読み方
@@ -371,6 +397,18 @@ impl Config {
                  1 以上、auto_top は 0 から 200"
             );
         }
+        if let Some(receive) = &config.receive {
+            if let Some(open) = receive
+                .listen
+                .iter()
+                .find(|l| !l.tls && !l.addr.ip().is_loopback())
+            {
+                bail!("[receive] listen の {open} は平文。このマシンの外から届くアドレスには https:// を付ける");
+            }
+            if !(1..=3650).contains(&receive.retention_days) {
+                bail!("[receive] retention_days は 1 から 3650");
+            }
+        }
         for p in &mut config.pipelines {
             p.root = expand_home(&p.root);
         }
@@ -410,6 +448,11 @@ impl Config {
 }
 
 impl Config {
+    /// 報告のデータベースの場所。ログのデータベースとは別のフォルダ
+    pub fn receive_database(&self) -> PathBuf {
+        self.database.with_file_name("receive").join("receive.db")
+    }
+
     /// 証明書と秘密鍵の場所。`[server.tls]` に書いていなければ、データベースと同じフォルダの
     /// `tls/cert.pem` と `tls/key.pem` (`hell-mon tls generate` が書く先)
     pub fn tls_files(&self) -> crate::tls::TlsFiles {

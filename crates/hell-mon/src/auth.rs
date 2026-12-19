@@ -899,11 +899,11 @@ fn now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
-fn sha256(bytes: &[u8]) -> Hash {
+pub(crate) fn sha256(bytes: &[u8]) -> Hash {
     Sha256::digest(bytes).into()
 }
 
-fn random_bytes() -> Result<Hash> {
+pub(crate) fn random_bytes() -> Result<Hash> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| anyhow!("乱数を取れない: {e}"))?;
     Ok(bytes)
@@ -913,7 +913,7 @@ fn generate_token() -> Result<String> {
     Ok(format!("{TOKEN_PREFIX}{}", encode_hex(&random_bytes()?)))
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut out, b| {
         let _ = write!(out, "{b:02x}");
         out

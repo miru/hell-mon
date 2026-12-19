@@ -102,6 +102,16 @@ hellmon_tls: false
 # 自己署名の証明書に足す名前やアドレス (開くときに使うもの)。listen のアドレスと allowed_hosts は書かなくても入る
 hellmon_tls_names: []
 
+# ---- 監査の報告の受け口 (hell-mon receive)。ログを受ける hellmon_receiver とは別のもの
+
+# true にすると、監査されるサーバーの報告を受ける常駐のプロセスを足し、
+# 設定ファイルに [receive] が無ければ足す。サーバーの登録とトークンは hell-mon receive add <名前> で作る
+hellmon_reports: false
+# 待ち受けるアドレス。このマシンの外から届くアドレスは https:// だけ (証明書が要る。上の hellmon_tls)。
+# 設定ファイルに [receive] を足すときだけ使う。ファイアウォールは自分で開ける
+#   hellmon_reports_listen: ["https://100.64.0.1:8318"]
+hellmon_reports_listen: ["127.0.0.1:8318"]
+
 # GeoIP のデータベース (地図と国別の集計) を取ってきて、月に 1 回新しくする
 hellmon_geoip: true
 

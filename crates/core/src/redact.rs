@@ -55,12 +55,16 @@ static PREFIXED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         format!(
             r#"(?i)(?P<p>[a-z0-9_.-]*(?:{SECRET_WORDS})[a-z0-9_.-]*["']?\s*[=:]\s*){value}"#
         ),
-        // URL のクエリなどの短い名前: ?key=xxx&sig=xxx
-        r#"(?i)(?P<p>(?:^|[?&;\s"'])(?:pass|pw|key|sig|auth|sid|session(?:id)?)=)(?P<v>[^\s&;"']+)"#.to_owned(),
     ]
     .iter()
     .map(|re| Regex::new(re).expect("マスクの正規表現"))
     .collect()
+});
+
+/// URL のクエリなどの短い名前: ?key=xxx&sig=xxx
+static SHORT_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?P<p>(?:^|[?&;\s"'])(?:pass|pw|key|sig|auth|sid|session(?:id)?)=)(?P<v>[^\s&;"']+)"#)
+        .expect("マスクの正規表現")
 });
 
 /// 丸ごと隠すもの: 秘密鍵のブロックと、形でそれと分かるトークン
@@ -89,25 +93,8 @@ static FINGERPRINT: LazyLock<Regex> =
 /// パスワード、トークン、API キーらしい部分を [`MASK`] に置き換える。
 /// 何度かけても結果は変わらない。隠すものが無ければ元の文字列をそのまま返す。
 pub fn redact(text: &str) -> Cow<'_, str> {
-    let mut out = Cow::Borrowed(text);
-    for re in PREFIXED.iter() {
-        out = replace(out, re, |c| {
-            let value = &c["v"];
-            if value.starts_with('-') {
-                return None;
-            }
-            let quote = value.chars().next().filter(|q| matches!(q, '"' | '\''));
-            let masked = match quote {
-                Some(q) => format!("{q}{MASK}{q}"),
-                None => MASK.to_owned(),
-            };
-            let suffix = c.name("s").map_or("", |s| s.as_str());
-            Some(format!("{}{masked}{suffix}", &c["p"]))
-        });
-    }
-    for re in WHOLE.iter() {
-        out = replace(out, re, |_| Some(MASK.to_owned()));
-    }
+    let out = known_shapes(text, false);
+    let out = replace(out, &SHORT_NAME, |_, c| mask_value(c));
     let snapshot = out.clone();
     // 公開鍵の指紋 (sshd の `SHA256:…`) は秘密ではなく、誰の鍵かを追うのに要る。
     // 指紋は `/` や `+` を含むので、でたらめな並びの検査が途中から拾わないよう範囲で除く
@@ -115,7 +102,7 @@ pub fn redact(text: &str) -> Cow<'_, str> {
         .find_iter(&snapshot)
         .map(|m| m.range())
         .collect();
-    replace(out, &RANDOM, |c| {
+    replace(out, &RANDOM, |before, c| {
         let m = c.get(0).unwrap();
         if fingerprints
             .iter()
@@ -123,23 +110,70 @@ pub fn redact(text: &str) -> Cow<'_, str> {
         {
             return None;
         }
-        looks_random(m.as_str(), &snapshot[..m.start()]).then(|| MASK.to_owned())
+        looks_random(m.as_str(), before).then(|| MASK.to_owned())
     })
+}
+
+/// 形で秘密と分かるものだけを隠す。版、ハッシュ、監査の規則の名前 (`key=…`) のような、
+/// 比べて使う事実の中の文字列に使う。でたらめな並びと、短い名前の値は隠さない。
+pub fn redact_known(text: &str) -> Cow<'_, str> {
+    known_shapes(text, true)
+}
+
+/// `facts` なら、秘密と同じ形でも、事実の中では秘密でないと分かるものを残す
+fn known_shapes(text: &str, facts: bool) -> Cow<'_, str> {
+    let mut out = Cow::Borrowed(text);
+    for re in PREFIXED.iter() {
+        out = replace(out, re, |before, c| {
+            // コンテナのイメージのタグ (example.com/token-service:1.2)。版の変化を比べるのに使う
+            let image_tag = facts && before.ends_with('/') && c["p"].ends_with(':');
+            if image_tag {
+                None
+            } else {
+                mask_value(c)
+            }
+        });
+    }
+    for re in WHOLE.iter() {
+        out = replace(out, re, |_, c| {
+            // OpenSSH の鍵の種類の名前 (sk-ssh-ed25519-cert-v01@openssh.com など)
+            let key_type = facts && (c[0].starts_with("sk-ssh-") || c[0].starts_with("sk-ecdsa-"));
+            (!key_type).then(|| MASK.to_owned())
+        });
+    }
+    out
+}
+
+/// `(前置き)(値)` の値だけを隠す
+fn mask_value(c: &Captures<'_>) -> Option<String> {
+    let value = &c["v"];
+    if value.starts_with('-') {
+        return None;
+    }
+    let quote = value.chars().next().filter(|q| matches!(q, '"' | '\''));
+    let masked = match quote {
+        Some(q) => format!("{q}{MASK}{q}"),
+        None => MASK.to_owned(),
+    };
+    let suffix = c.name("s").map_or("", |s| s.as_str());
+    Some(format!("{}{masked}{suffix}", &c["p"]))
 }
 
 /// 一致した箇所を置き換える。`with` が `None` を返した箇所と、一致が無いときはそのまま。
 fn replace<'a>(
     text: Cow<'a, str>,
     re: &Regex,
-    mut with: impl FnMut(&Captures<'_>) -> Option<String>,
+    mut with: impl FnMut(&str, &Captures<'_>) -> Option<String>,
 ) -> Cow<'a, str> {
     let mut changed = false;
-    let replaced = re.replace_all(&text, |c: &Captures<'_>| match with(c) {
-        Some(new) => {
-            changed |= new != c[0];
-            new
+    let replaced = re.replace_all(&text, |c: &Captures<'_>| {
+        match with(&text[..c.get_match().start()], c) {
+            Some(new) => {
+                changed |= new != c[0];
+                new
+            }
+            None => c[0].to_owned(),
         }
-        None => c[0].to_owned(),
     });
     if changed {
         Cow::Owned(replaced.into_owned())
@@ -365,6 +399,23 @@ mod tests {
             "*** tail",
         );
         check("-----BEGIN RSA PRIVATE KEY----- MIIEow", "***");
+    }
+
+    #[test]
+    fn known_shapes_only() {
+        for line in [
+            "-w /etc/passwd -p wa -F key=identity",
+            "sk-ssh-ed25519-cert-v01@openssh.com,sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "ghcr.io/external-secrets/external-secrets:v0.9.1",
+            "2.39-0ubuntu8.6+esm1~really1a2b3c4d5e6f7a8b9c0d",
+        ] {
+            assert_eq!(redact_known(line), line);
+        }
+        // ログでは、例外を作らずに隠す
+        assert_eq!(redact("/token-service:1.2"), "/token-service:***");
+        assert_eq!(redact_known("x --password hunter2"), "x --password ***");
+        assert_eq!(redact_known(&format!("sk-{}", random(40))), MASK);
     }
 
     #[test]

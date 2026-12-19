@@ -1012,6 +1012,7 @@ dependencies = [
  "rmcp",
  "rpassword",
  "rust-embed",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "schemars",
