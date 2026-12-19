@@ -243,11 +243,15 @@ ansible-playbook -i inventories/<名前> sources.yml                  # 入れ�
 
 受け口（hell-mon のマシン、`hellmon_receiver: true`）では、次のことをする。macOS で違うところは、この下の「macOS の受け口」にある。
 
-1. rsyslog が無ければ入れ、`10514/tcp`（`hellmon_receiver_port`）で待ち受ける。受け付けるのは inventory の `sources` のアドレスだけ（`hellmon_receiver_allowed` で変えられる）。TLS は使わないので、Tailscale や VPN のような閉じた経路で使い、ファイアウォールで送り元からの接続を許す（`hellmon_receiver_open_firewall: true` にすると、firewalld か ufw の動いている方に、送り元のアドレスからだけ許す規則を足す）
+1. rsyslog が無ければ入れ、`10514/tcp`（`hellmon_receiver_port`）で待ち受ける。受け付けるのは inventory の `sources` のアドレスだけ（`hellmon_receiver_allowed` で変えられる）。受け付ける送り元が 1 つも無ければ、何も変えずに止まる。閉じたネットワークでどこからでも受け付けるなら、`hellmon_receiver_allow_any: true` と書く。TLS は使わないので、Tailscale や VPN のような閉じた経路で使い、ファイアウォールで送り元からの接続を許す（`hellmon_receiver_open_firewall: true` にすると、firewalld か ufw の動いている方に、送り元のアドレスからだけ許す規則を足す）
 2. SELinux が有効なマシン（RHEL 系）では、待ち受けるポートに `syslogd_port_t` の型を付ける（`semanage port`。無ければ `policycoreutils-python-utils` を入れる）。付けないと rsyslog が待ち受けられない
 3. 受けたログを `/var/log/hell-mon-sources/<ホスト名>/YYYY/MM/DD/<プログラム名>.log` に書く（日付は受け取った日）。ファイルのグループは `hell-mon-logs` で、hell-mon を動かすユーザーをこのグループに入れる
 4. 設定ファイルを新しく作るときは、受け口のフォルダを `per_host = true` のパイプライン 1 つ（名前 `sources`）で読むようにする。サーバーを足しても設定は変えなくてよく、ホスト名はフォルダの名前から取る（[docs/config.md](docs/config.md#pipeline)）。前の版の playbook で作った設定（サーバーごとのパイプライン）はそのまま動く。書き換えるときは、パイプラインの名前が変わると同じログを読み直して二重に入ることに気をつける
-5. フォルダの名前は、サーバーが名乗るホスト名（`hostname` の出力）。inventory の名前と違うときは、そのサーバーの `logsource_hostname` に書く
+5. フォルダの名前（hell-mon のホスト名）は、行に書かれたホスト名ではなく、送り元のアドレスから決める。行のホスト名は送る側が自由に書けるので、乗っ取られた 1 台がほかのサーバーのログを偽れるため
+   - `sources` のサーバーのアドレス（`ansible_host`）から届いたログは、そのサーバーのフォルダに置く。名前は inventory の名前で、ホスト名（`hostname` の出力）と違うときは `logsource_hostname` に書く
+   - ログが `ansible_host` と違うアドレスから届くサーバー（SSH は公開のアドレス、ログは Tailscale、など）は、届くアドレスを `logsource_address` に書く。`ansible_host` が名前なら、`install.yml` を実行したときに引いたアドレスを使う。アドレスが変わったら、もう一度実行する
+   - 同じアドレスから届くサーバーが 2 台以上あるとき（NAT の内側など）は、その中でだけ、行のホスト名で分ける
+   - `sources` に無い送り元（`hellmon_receiver_allowed` で足したルーターなど）は、行のホスト名を使う。`sources` のサーバーの名前を名乗った行は、送り元のアドレスを名前にしたフォルダに置く。`sources` に無い送り元どうしの偽りは見分けない
 
 ### macOS の受け口
 
@@ -292,7 +296,7 @@ hell-mon の受け口が使う名前は、ほかと重ならないものにし�
 
 1. inventory の `sources` にそのサーバーを足す（名前、アドレス、SSH のユーザー）
 2. ファイルにしか出ないログや auditd を送るなら、`host_vars/<名前>.yml` に書く（[web1 の例](ansible/inventories/example-mac/host_vars/web1.yml)。項目の一覧は [roles/log_source/defaults/main.yml](ansible/roles/log_source/defaults/main.yml)）
-3. 受け口が hell-mon の Linux のマシンなら、`install.yml` をもう一度実行して受け付けるアドレスを足す（`per_host` のパイプラインで読んでいれば、`config.toml` は変えなくてよい）
+3. 受け口が hell-mon のマシンなら、`install.yml` をもう一度実行して、受け付けるアドレスとホスト名の組を足す（`per_host` のパイプラインで読んでいれば、`config.toml` は変えなくてよい）
 4. `ansible-playbook -i inventories/<名前> sources.yml --limit <名前>`
 
 - 送り先（`logsource_target`、`logsource_port`）は inventory の `group_vars/sources.yml` などに書く

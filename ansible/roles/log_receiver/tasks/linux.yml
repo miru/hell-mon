@@ -146,6 +146,6 @@
 - name: 送り元を絞っていない
   ansible.builtin.debug:
     msg: >-
-      注意: receiver_allowed (hellmon_receiver_allowed) が空なので、{{ receiver_port }}/tcp に届くどこからでも受け付ける。
+      注意: 受け付ける送り元を絞っていない (hellmon_receiver_allow_any) ので、{{ receiver_port }}/tcp に届くどこからでも受け付ける。
       ファイアウォールか、Tailscale のような閉じた経路で守ること
   when: receiver_allowed | length == 0
