@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
+use crate::audit::AuditWatch;
 use crate::reputation::{Secret, Settings, API_KEY_ENV};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -31,6 +32,24 @@ pub struct Config {
     pub sshd: Sshd,
     /// 書いたときだけ `hell-mon receive` が使える
     pub receive: Option<Receive>,
+    /// 書いたときだけ、毎日の監査が止まっていないかを見る
+    pub audit: Option<Audit>,
+}
+
+/// 毎日の監査 (hell-audit の `tools/daily-audit.sh`) が止まっていないかを見る
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Audit {
+    /// 監査が終わるたびに書く `<HELL_AUDIT_HOME>/last-run.json`。先頭の `~/` はホームに置き換える
+    pub last_run: PathBuf,
+    /// 最後に終わってからこの時間を過ぎたら、止まったとみなす。1 から 8760
+    #[serde(default = "default_audit_hours")]
+    pub max_age_hours: u32,
+}
+
+/// 1 日 1 回に、半日の余裕
+fn default_audit_hours() -> u32 {
+    36
 }
 
 /// 監査されるサーバーの報告の受け口 (`hell-mon receive`)
@@ -314,6 +333,14 @@ pub struct Pipeline {
 }
 
 impl Config {
+    /// 毎日の監査の見張り。`[audit]` が無ければ見ない
+    pub fn audit_watch(&self) -> Option<AuditWatch> {
+        self.audit.as_ref().map(|a| AuditWatch {
+            last_run: a.last_run.clone(),
+            max_age_hours: a.max_age_hours,
+        })
+    }
+
     /// 設定ファイルの場所を決める。`--config` があればそれ。無ければ、いまのフォルダの
     /// `config.toml`、それも無ければ既定の置き場所 ([`Config::default_path`])。そこにも無く、
     /// `/etc/hell-mon/config.toml` があれば (Linux でサービスとして入れたとき) それ
@@ -407,6 +434,12 @@ impl Config {
             }
             if !(1..=3650).contains(&receive.retention_days) {
                 bail!("[receive] retention_days は 1 から 3650");
+            }
+        }
+        if let Some(audit) = &mut config.audit {
+            audit.last_run = expand_home(&audit.last_run);
+            if !(1..=8760).contains(&audit.max_age_hours) {
+                bail!("[audit] max_age_hours は 1 から 8760");
             }
         }
         for p in &mut config.pipelines {
@@ -522,6 +555,26 @@ mod tests {
             config.token_file(),
             config.database.parent().unwrap().join("tokens")
         );
+    }
+
+    #[test]
+    fn audit_watch_needs_a_path_and_a_sane_age() {
+        let base = "database = '/d.db'\n[[pipeline]]\nname = 'x'\nroot = '/a'\n";
+        assert!(Config::parse(base).unwrap().audit_watch().is_none());
+        let with = |text: &str| Config::parse(&format!("{base}[audit]\n{text}\n"));
+        let watch = with("last_run = '~/a/last-run.json'")
+            .unwrap()
+            .audit_watch()
+            .unwrap();
+        assert!(watch.last_run.is_absolute() && watch.last_run.ends_with("a/last-run.json"));
+        assert_eq!(watch.max_age_hours, 36);
+        for bad in [
+            "",
+            "last_run = '/a'\nmax_age_hours = 0",
+            "last_run = '/a'\nmax_age = 1",
+        ] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -441,6 +441,19 @@ async fn mistakes_come_back_as_readable_tool_errors() {
 }
 
 #[tokio::test]
+async fn sources_tell_when_the_daily_audit_stopped() {
+    let (dir, mut state) = common::state().await;
+    let before = call(&router(state.clone()), "list_sources", json!({})).await;
+    assert!(before.get("audit").is_none());
+    state.audit = Some(hell_mon::audit::AuditWatch {
+        last_run: dir.path().join("last-run.json"),
+        max_age_hours: 36,
+    });
+    let after = call(&router(state), "list_sources", json!({})).await;
+    assert_eq!(after["audit"]["state"], "missing");
+}
+
+#[tokio::test]
 async fn sources_resources_and_prompts() {
     let (_dir, app) = app().await;
     let sources = call(&app, "list_sources", json!({})).await;

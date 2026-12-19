@@ -403,6 +403,7 @@ async fn data_needs_a_login_or_token_once_a_user_exists() {
         "/api/v1/entities/ip/203.0.113.5",
         "/api/v1/sources",
         "/api/v1/hosts",
+        "/api/v1/audit",
         "/api/v1/stream",
         "/api/v1/account",
         "/api/v1/users",
@@ -748,6 +749,32 @@ async fn account_needs_a_user_even_without_auth() {
 }
 
 #[tokio::test]
+async fn audit_that_stopped_is_told() {
+    let (dir, mut state) = common::state().await;
+    // 設定に [audit] が無ければ見ない
+    assert!(get(&router(state.clone()), "/api/v1/audit").await.is_null());
+    let last_run = dir.path().join("last-run.json");
+    state.audit = Some(hell_mon::audit::AuditWatch {
+        last_run: last_run.clone(),
+        max_age_hours: 36,
+    });
+    let app = router(state);
+    assert_eq!(get(&app, "/api/v1/audit").await["state"], "missing");
+    std::fs::write(&last_run, r#"{"finished_at":"2001-01-01T00:00:00Z"}"#).unwrap();
+    let old = get(&app, "/api/v1/audit").await;
+    assert_eq!(old["state"], "stale");
+    assert_eq!(old["finished_at"], "2001-01-01T00:00:00Z");
+    assert!(old["message"].as_str().unwrap().contains("止まっている"));
+    let now = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    std::fs::write(&last_run, json!({ "finished_at": now }).to_string()).unwrap();
+    let ok = get(&app, "/api/v1/audit").await;
+    assert_eq!(ok["state"], "ok");
+    assert!(ok["message"].is_null());
+}
+
+#[tokio::test]
 async fn openapi_describes_every_route() {
     let (_dir, app) = app().await;
     let doc = get(&app, "/api/v1/openapi.json").await;
@@ -761,6 +788,7 @@ async fn openapi_describes_every_route() {
         "/api/v1/events/{id}",
         "/api/v1/entities/ip/{ip}",
         "/api/v1/sources",
+        "/api/v1/audit",
         "/api/v1/stream",
         "/api/v1/session",
         "/api/v1/account",
@@ -770,7 +798,7 @@ async fn openapi_describes_every_route() {
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 23);
+    assert_eq!(paths.len(), 24);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"

@@ -35,6 +35,7 @@ use serde_json::{json, Value};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
+use crate::audit::AuditWatch;
 use crate::filter::{self, Field, Filter};
 use crate::query::{auto_bucket, Aggregate, Dim, Invalid, Metric, Queries, TimeRange};
 use crate::reputation::{Level, Reputation};
@@ -223,6 +224,8 @@ pub struct HellMonMcp {
     parsers: Arc<ParserSet>,
     /// 送信元アドレスの評判 (VirusTotal)。無ければ評判は付かない
     reputation: Option<Arc<Reputation>>,
+    /// 毎日の監査の見張り。無ければ `list_sources` に監査の状態は出ない
+    audit: Option<AuditWatch>,
     /// 1 つのツールの結果の長さの上限 (文字数)
     max_output_chars: usize,
     tool_router: ToolRouter<Self>,
@@ -235,10 +238,17 @@ impl HellMonMcp {
             queries,
             parsers,
             reputation: None,
+            audit: None,
             max_output_chars: DEFAULT_MAX_OUTPUT_CHARS,
             tool_router: Self::tool_router(),
             prompt_router: Self::prompt_router(),
         }
+    }
+
+    /// 毎日の監査が止まっていないかを答える
+    pub fn with_audit(mut self, audit: Option<AuditWatch>) -> Self {
+        self.audit = audit;
+        self
     }
 
     /// 送信元アドレスの評判を付ける
@@ -678,6 +688,9 @@ impl HellMonMcp {
                 }
             }
         }
+        if let Some(audit) = &self.audit {
+            out["audit"] = json!(audit.status(time::OffsetDateTime::now_utc()));
+        }
         out["filter_syntax"] = json!(filter::SYNTAX);
         out["hint"] = json!(
             "parsers の id がイベントの kind。fields は attr.<name> として絞り込みと切り口に使える。\
@@ -798,7 +811,7 @@ impl HellMonMcp {
                 "hell-mon のツールを使って、直近 {range} のサーバーのログの日報を日本語で書いてください。\n\n\
                  手順:\n\
                  1. list_sources で、ログの種類と項目、ホストの一覧、取り込みが止まっていないか\
-                 (hosts の last_seen) を確かめる。ホストが複数あれば、ホストごとの違いにも触れる\n\
+                 (hosts の last_seen)、毎日の監査が止まっていないか (audit があれば、その state) を確かめる。ホストが複数あれば、ホストごとの違いにも触れる\n\
                  2. get_summary (range=\"{range}\") で全体の件数と、直前の期間からの増減を見る\n\
                  3. aggregate で、遮断の多い送信元 (group_by=[\"src_ip\"], filter=\"action:drop\")、\
                  狙われた宛先ポート、送信元の国 (geo_summary。目立つ国は country を付けて中身を見る)、\
