@@ -8,6 +8,7 @@ use clap::{Parser as _, Subcommand};
 use hell_mon::auth::{Auth, Role};
 use hell_mon::config::{Config, Listen};
 use hell_mon::ingest::{run_once, Stats};
+use hell_mon::receive::ReceiveStore;
 use hell_mon::store::SqliteStore;
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
@@ -50,6 +51,15 @@ enum Command {
         /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所 (Mac は ~/Library/Application Support/hell-mon、ほかは ~/.config/hell-mon) のもの、Linux ではそれも無ければ /etc/hell-mon/config.toml
         #[arg(short, long)]
         config: Option<PathBuf>,
+    },
+    /// 監査されるサーバーの報告を受け取る。設定に [receive] があるときだけ動く
+    Receive {
+        /// 設定ファイル。書かなければ ./config.toml、無ければ既定の置き場所 (Mac は ~/Library/Application Support/hell-mon、ほかは ~/.config/hell-mon) のもの、Linux ではそれも無ければ /etc/hell-mon/config.toml
+        #[arg(short, long, global = true)]
+        config: Option<PathBuf>,
+        /// 書かなければ受け口を動かす
+        #[command(subcommand)]
+        action: Option<ReceiveAction>,
     },
     /// 画面にログインするユーザーを作る、一覧する、変える、消す
     User {
@@ -163,6 +173,32 @@ enum UserAction {
 }
 
 #[derive(Subcommand)]
+enum ReceiveAction {
+    /// サーバーを登録し、送るためのトークンを標準出力に出す (表示はこの 1 回だけ)
+    Add {
+        /// Ansible の inventory の名前
+        host: String,
+    },
+    /// 登録したサーバーと、最後に受け取った時刻の一覧
+    List,
+    /// トークンを作り直して標準出力に出す。前のものはすぐに使えなくなる
+    Rotate { host: String },
+    /// 登録と、そのサーバーの報告を全部消す
+    Remove {
+        host: String,
+        /// 消してよいことの確認
+        #[arg(long, required = true)]
+        yes: bool,
+    },
+    /// 監査ツールが読む形で、フォルダに書き出す。最後の受信のあとで断った報告があれば、
+    /// 書き出したうえで、理由を出して 0 以外で終わる
+    Export {
+        /// 書き出す先。無いか、空のフォルダ
+        dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum TokenAction {
     /// 新しいトークンを作って表示する (表示はこの 1 回だけ)
     Add {
@@ -238,6 +274,7 @@ async fn main() -> Result<()> {
         Command::Serve { config, listen } => {
             let config = Config::load(&Config::locate(config))?;
             let parsers = hell_mon::parsers(&config)?;
+            let audit = config.audit_watch();
             let listen = if listen.is_empty() {
                 config.server.listen.clone()
             } else {
@@ -272,9 +309,9 @@ async fn main() -> Result<()> {
                     );
                 }
                 let files = config.tls_files();
-                let tls = files.load().await?;
+                let tls = files.load(false).await?;
                 tracing::info!("証明書 {} で HTTPS を使う", files.cert.display());
-                tokio::spawn(files.watch(tls.clone()));
+                tokio::spawn(files.watch(tls.clone(), false));
                 Some(tls)
             } else {
                 None
@@ -310,6 +347,7 @@ async fn main() -> Result<()> {
                 tokio::spawn(reputation.clone().run_auto(queries.clone()));
             }
             let state = hell_mon::web::AppState {
+                audit,
                 queries,
                 reputation,
                 parsers: Arc::new(parsers),
@@ -326,6 +364,7 @@ async fn main() -> Result<()> {
             let config = Config::load(&Config::locate(config))?;
             let parsers = hell_mon::parsers(&config)?;
             let store = SqliteStore::open(&config.database).await?;
+            let audit = config.audit_watch();
             // 国と都市を答えるために、画面と同じ GeoIP のデータベースを読む
             let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, None));
             let server = hell_mon::mcp::HellMonMcp::new(
@@ -336,6 +375,7 @@ async fn main() -> Result<()> {
                 store.pool().clone(),
                 config.virustotal.settings(),
             )))
+            .with_audit(audit)
             .with_max_output_chars(config.mcp.max_output_chars);
             hell_mon::mcp::serve_stdio(server).await?;
         }
@@ -347,6 +387,8 @@ async fn main() -> Result<()> {
                     let mut names: Vec<String> =
                         vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
                     names.extend(config.server.listen.iter().map(|l| l.addr.ip().to_string()));
+                    let receive = config.receive.iter().flat_map(|r| &r.listen);
+                    names.extend(receive.map(|l| l.addr.ip().to_string()));
                     names.extend(config.server.allowed_hosts.iter().cloned());
                     names.extend(name);
                     let made = hell_mon::tls::generate(&names, days)?;
@@ -369,10 +411,20 @@ async fn main() -> Result<()> {
                     );
                 }
                 TlsAction::Check => {
-                    files.load().await?;
+                    files.load(false).await?;
                     println!("証明書: {}", files.cert.display());
                     println!("秘密鍵: {}", files.key.display());
                     println!("SHA-256: {}", files.fingerprint()?);
+                }
+            }
+        }
+        Command::Receive { config, action } => {
+            let config = Config::load(&Config::locate(config))?;
+            match action {
+                None => hell_mon::receive::run(&config).await?,
+                Some(action) => {
+                    let store = ReceiveStore::open(&config.receive_database()).await?;
+                    receive_command(&store, action).await?;
                 }
             }
         }
@@ -473,6 +525,42 @@ fn when(ts: Option<i64>) -> String {
             .ok()
         })
         .unwrap_or_else(|| "-".to_owned())
+}
+
+async fn receive_command(store: &ReceiveStore, action: ReceiveAction) -> Result<()> {
+    match action {
+        ReceiveAction::Add { host } => println!("{}", store.add(&host).await?),
+        ReceiveAction::Rotate { host } => println!("{}", store.rotate(&host).await?),
+        ReceiveAction::Remove { host, yes: _ } => store.remove(&host).await?,
+        ReceiveAction::Export { dir } => {
+            // 書き出しは全部のホストで終えてから、断った報告があることを知らせる
+            let mut rejected = 0;
+            for h in store.export(&dir).await? {
+                if let Some((at, reason)) = h.rejected() {
+                    eprintln!("{}: {} に断った: {reason}", h.name, when(Some(at / 1000)));
+                    rejected += 1;
+                }
+            }
+            anyhow::ensure!(
+                rejected == 0,
+                "書き出したが、最後の受信のあとで報告を断ったサーバーが {rejected} 台ある"
+            );
+        }
+        ReceiveAction::List => {
+            for h in store.hosts().await? {
+                let rejected = h.rejected().map_or(String::new(), |(at, reason)| {
+                    format!("  {} に断った: {reason}", when(Some(at / 1000)))
+                });
+                println!(
+                    "{:<20}  報告 {:>4}  最後の受信 {}{rejected}",
+                    h.name,
+                    h.reports,
+                    when(h.received_at.map(|ms| ms / 1000)),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn user_command(auth: &Auth, action: UserAction) -> Result<()> {

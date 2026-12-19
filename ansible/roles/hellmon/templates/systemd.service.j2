@@ -26,6 +26,14 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full
 ProtectHome=read-only
+{% if unit.only is defined %}
+TemporaryFileSystem={{ hellmon_data_dir }}:ro
+BindPaths={{ unit.only }}
+BindReadOnlyPaths=-{{ hellmon_data_dir }}/tls
+InaccessiblePaths=-{{ hellmon_receiver_dir }}
+# 同じユーザーで動く serve や ingest の /proc/<pid>/root から、隠したものに届かないようにする
+PrivateUsers=yes
+{% endif %}
 {% endif %}
 
 [Install]

@@ -194,6 +194,25 @@
     ]
   },
   {
+    "events": [
+      {
+        "action": "trap",
+        "attrs": {
+          "class": "trap",
+          "method": "GET",
+          "path": "/HNAP1",
+          "status": 404
+        },
+        "dst_port": 443,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "notice",
+        "src_ip": "203.0.113.8",
+        "ts": "2026-12-13T17:10:01.5Z"
+      }
+    ]
+  },
+  {
     "error": "webscan: webscan の形でない"
   }
 ]

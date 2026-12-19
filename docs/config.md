@@ -5,7 +5,7 @@
 - [設定ファイルの場所](#設定ファイルの場所)
 - [変えたあとの手順](#変えたあとの手順)（確かめる、起動し直す）
 - [項目の一覧](#項目の一覧)
-- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[sshd]`](#sshd) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
+- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[sshd]`](#sshd) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[receive]`](#receive) / [`[audit]`](#audit) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
 - [設定ファイルの外にあるもの](#設定ファイルの外にあるもの)（トークン、環境変数）
 - [よくある変更](#よくある変更)
 
@@ -29,12 +29,13 @@
 
 ### Ansible は、すでにある設定ファイルを書き換えない
 
-`install.yml` は、設定ファイルが無いときだけ作る。もう一度実行しても（更新のときも）、手で書き換えた内容はそのまま残る。例外は次の 2 つで、どちらも「その節が無いときに、末尾に足す」だけ。
+`install.yml` は、設定ファイルが無いときだけ作る。もう一度実行しても（更新のときも）、手で書き換えた内容はそのまま残る。例外は次の 3 つで、どれも「その節が無いときに、末尾に足す」だけ。
 
 - `[geoip]` が無ければ、`database = ".../geoip/dbip-city-lite.mmdb"` を足す（`hellmon_geoip=true`、既定）
 - `[server.tls]` が無ければ、`cert` と `key` を足す（`hellmon_tls=true` のときだけ）
+- `[receive]` が無ければ、`listen` を足す（`hellmon_reports=true` のときだけ）
 
-足したところは `# BEGIN ansible/install.yml が足した ...` と `# END ...` の行で囲んである。囲みの中は書き換えてよい（`[geoip]` や `[server.tls]` の見出しが残っていれば、次の実行でも手を付けない）。節を見出しごと消すと、次の実行でまた足される。GeoIP が要らないときは `-e hellmon_geoip=false` で実行する。
+足したところは `# BEGIN ansible/install.yml が足した ...` と `# END ...` の行で囲んである。囲みの中は書き換えてよい（`[geoip]`、`[server.tls]`、`[receive]` の見出しが残っていれば、次の実行でも手を付けない）。節を見出しごと消すと、次の実行でまた足される。GeoIP が要らないときは `-e hellmon_geoip=false` で実行する。
 
 そのため、`hellmon_log_root`、`hellmon_pipelines`、`hellmon_listen` などの Ansible の変数は、設定ファイルを新しく作るときにしか効かない。入れたあとは、この説明書を見て `config.toml` を手で直す。
 
@@ -108,8 +109,12 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | [`[server]`](#server) `listen` | 文字列か配列 | `"127.0.0.1:8317"` | serve |
 | `[server]` `allowed_hosts` | 文字列の配列 | `[]` | serve |
 | `[server]` `token_file` | パス | データベースと同じフォルダの `tokens` | 前の版のトークンを取り込むときだけ |
-| [`[server.tls]`](#servertls) `cert` | パス | （節を書くなら必須） | serve |
-| `[server.tls]` `key` | パス | （節を書くなら必須） | serve |
+| [`[server.tls]`](#servertls) `cert` | パス | （節を書くなら必須） | serve、receive |
+| `[server.tls]` `key` | パス | （節を書くなら必須） | serve、receive |
+| [`[receive]`](#receive) `listen` | 文字列か配列 | `"127.0.0.1:8318"` | receive |
+| `[receive]` `retention_days` | 整数 | `90` | receive |
+| [`[audit]`](#audit) `last_run` | パス | （節を書くなら必須） | serve、mcp |
+| `[audit]` `max_age_hours` | 整数 | `36` | serve、mcp |
 | [`[geoip]`](#geoip) `database` | パス | 無し（地図と国は出ない） | serve、mcp |
 | `[geoip]` `home` | `{ lat, lon, label }` | 無し（宛先アドレスから引く） | serve |
 | `[geoip.homes]` `<ホスト名>` | `{ lat, lon, label }` | 無し（`home`、それも無ければ宛先アドレスから引く） | serve |
@@ -268,6 +273,44 @@ key = "~/Library/Application Support/hell-mon/tls/key.pem"
 - ファイルの中身が新しくなると、`serve` は 30 秒以内に読み直す。証明書の更新のために起動し直さなくてよい。読み直せないとき（鍵と証明書が対になっていないなど）は、前の証明書のまま動き続け、ログにエラーを出す
 - いまの証明書のフィンガープリントは `hell-mon tls check` で見られる
 - 秘密鍵をリポジトリに入れたり、ほかの人に送ったりしない
+
+## `[receive]`
+
+監査されるサーバーの報告を受け取る `hell-mon receive` の設定。この節を書いたときだけ `hell-mon receive` が使える。ログを受ける rsyslog の受け口（`hellmon_receiver`）とは別のもの。
+
+```toml
+[receive]
+listen = ["https://100.64.0.1:8318"]
+retention_days = 90
+```
+
+| 項目 | 意味 |
+|---|---|
+| `listen` | 待ち受けるアドレスとポート。書き方は [`[server]` の `listen`](#listen) と同じ。このマシンの外から届くアドレスは `https://` だけで、平文を書くと設定の誤りになる。証明書は `[server.tls]` のものを使う |
+| `retention_days` | 報告を残す日数（受け取った時刻から）。1〜3650。過ぎたものは 1 時間おきに消す |
+
+- 報告は、`database` と同じフォルダの `receive/receive.db` に入る。ログのデータベースとは別のファイル
+- 変えたら `receive` を起動し直す（macOS は `com.github.miru.hell-mon.receive`、Linux は `hell-mon-receive`）。サーバーの登録とトークンの変更はすぐ効く
+- 使い方と上限は README の「監査の報告を受け取る」
+
+## `[audit]`
+
+監査ツール（hell-audit）の毎日の流れが止まっていないかを見る。書かなければ見ない。
+
+```toml
+[audit]
+last_run = "~/hell-audit/last-run.json"
+max_age_hours = 36
+```
+
+| 項目 | 意味 |
+|---|---|
+| `last_run` | 毎日の流れが最後まで動くたびに書くファイル（`HELL_AUDIT_HOME` の `last-run.json`）。読むのは中の時刻だけ |
+| `max_age_hours` | 最後に終わってからこの時間を過ぎたら、止まったとみなす。1〜8760。流れが 1 日 1 回なら 36 のままでよい |
+
+- 止まったとき、ファイルが無いとき、読めないときに、画面の上（どのページでも）、`/api/v1/audit`、MCP の `list_sources` で知らせる。確かめられないことを「動いている」とは見せない
+- `serve` を動かすユーザーがファイルを読めること。Linux でサービスとして入れたときは `hell-mon` のユーザーで動くので、毎日の流れも同じユーザーで動かすか、フォルダとファイルを読めるようにする
+- 変えたら `serve` を起動し直す
 
 ## `[geoip]`
 

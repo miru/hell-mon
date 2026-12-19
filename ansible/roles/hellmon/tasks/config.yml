@@ -1,4 +1,4 @@
-# 設定ファイルを用意する。すでにあれば書き換えない (足すのは [geoip] と [server.tls] だけ)
+# 設定ファイルを用意する。すでにあれば書き換えない (足すのは [receive]、[geoip]、[server.tls] だけ)
 - name: 設定ファイルがあるか見る
   become: "{{ hellmon_root }}"
   ansible.builtin.stat:
@@ -43,6 +43,28 @@
     group: "{{ hellmon_user if hellmon_root else omit }}"
   when: not configs.results[0].stat.exists and not configs.results[1].stat.exists
 
+# 証明書に入るアドレスは listen から決まるので、証明書を作る前に足す
+- name: 設定ファイルに [receive] があるか見る
+  become: "{{ hellmon_root }}"
+  ansible.builtin.command:
+    argv: [grep, -Eq, '^[[:space:]]*\[receive\]', "{{ hellmon_config }}"]
+  register: receive_section
+  changed_when: false
+  failed_when: receive_section.rc > 1
+  check_mode: false
+  when: hellmon_reports | bool
+
+- name: 設定ファイルに [receive] が無ければ足す
+  become: "{{ hellmon_root }}"
+  ansible.builtin.blockinfile:
+    path: "{{ hellmon_config }}"
+    marker: "# {mark} ansible/install.yml が足した報告の受け口の設定"
+    prepend_newline: true
+    block: |
+      [receive]
+      listen = {{ hellmon_reports_listen | to_json }}
+  when: hellmon_reports | bool and receive_section.rc == 1
+
 - name: 設定ファイルを読む
   become: "{{ hellmon_root }}"
   ansible.builtin.slurp:
@@ -53,17 +75,33 @@
   ansible.builtin.set_fact:
     hellmon_config_text: "{{ config_file.content | b64decode }}"
 
+# receive の unit からは、データのフォルダのうち receive と tls だけが見える
+- name: 報告の受け口を動かせる置き場所か確かめる
+  ansible.builtin.assert:
+    that: hellmon_config_text is search('(?m)^\s*database\s*=\s*["\']' ~ (hellmon_data_dir | regex_escape) ~ '/[^/"\']+["\']')
+    fail_msg: >-
+      hellmon_reports を使うには、{{ hellmon_config }} の database を {{ hellmon_data_dir }}/hell-mon.db のように、
+      {{ hellmon_data_dir }} のすぐ下に置くこと
+    quiet: true
+  when: hellmon_root and hellmon_reports | bool
+
 - name: 待ち受けのアドレスと、案内に使うコマンドを決める
   vars:
+    # [receive] にも listen があるので、分けて読む
+    _receive_re: '(?ms)^[ \t]*\[receive\].*?(?=^[ \t]*\[|\Z)'
+    _receive: "{{ hellmon_config_text | regex_search(_receive_re) | default('', true) }}"
+    _others: "{{ hellmon_config_text | regex_replace(_receive_re, '') }}"
     _listen_re: '(?m)^\s*listen\s*=\s*\[?\s*["''](?:https?://)?([^"''/]+)/?["'']'
     _https_re: '(?m)^\s*listen\s*=\s*\[?\s*["'']https://'
   ansible.builtin.set_fact:
     # 設定ファイルの listen の最初のアドレス (配列でも 1 つの文字列でも)。待ち受けの確認に使う。
     # 0.0.0.0 と [::] はすべてのアドレスという意味なので、このマシン自身のアドレスで確かめる
     hellmon_first_listen: >-
-      {{ hellmon_config_text | regex_search(_listen_re, '\1') | default(['127.0.0.1:8317'], true) | first }}
+      {{ _others | regex_search(_listen_re, '\1') | default(['127.0.0.1:8317'], true) | first }}
     hellmon_first_scheme: >-
-      {{ 'https' if hellmon_config_text is search(_https_re) else 'http' }}
+      {{ 'https' if _others is search(_https_re) else 'http' }}
+    hellmon_reports_first: >-
+      {{ _receive | regex_search(_listen_re, '\1') | default(['127.0.0.1:8318'], true) | first }}
     # hell-mon のコマンドを手で使うときの形。system では hell-mon のユーザーで動かす
     hellmon_cli: >-
       {{ ('sudo -u ' ~ hellmon_user ~ ' ' ~ hellmon_bin) if hellmon_root else 'hell-mon' }}

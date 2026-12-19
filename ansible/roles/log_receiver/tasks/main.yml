@@ -1,9 +1,33 @@
 # hell-mon のマシンの rsyslog で、ほかのサーバーから送られてくるログを受ける。
 # 送る側は sources.yml (roles/log_source)。受けたログは hell-mon がそのまま読める形で書く:
-#   <receiver_dir>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log  (日付はこのマシンが受け取った日)
+#   <receiver_dir>/<ホスト名>/YYYY/MM/DD/<プログラム名>.log  (日付はこのマシンが受け取った日。ホスト名は送り元のアドレスから決める)
 #   1 行: <送り元の時刻 RFC 3339> <facility>.<severity> <タグ><本文>
 # Linux は OS の rsyslog に設定を足す (linux.yml)。macOS は Homebrew の rsyslog を、
 # 受け口だけのために専用のユーザーと launchd で動かす (macos.yml。OS の syslogd には触らない)。
+- name: 受け付ける送り元を確かめる
+  ansible.builtin.import_tasks: check.yml
+
+# 受けたログのホスト名は、送り元のアドレスから決める (templates/ruleset.j2)
+- name: 送り元のアドレスとホスト名の組を決める
+  ansible.builtin.script:
+    cmd: "resolve-senders.py {{ {'senders': receiver_senders, 'allowed': receiver_allowed} | to_json | quote }}"
+    executable: "{{ ansible_facts.python.executable | default('/usr/bin/python3') }}"
+  register: receiver_resolved
+  changed_when: false
+  check_mode: false
+
+- name: 送り元のアドレスとホスト名の組を覚える
+  ansible.builtin.set_fact:
+    receiver_bindings: "{{ (receiver_resolved.stdout | from_json).bindings }}"
+    receiver_unresolved: "{{ (receiver_resolved.stdout | from_json).unresolved }}"
+
+- name: アドレスを引けない送り元がある
+  ansible.builtin.debug:
+    msg: >-
+      注意: {{ receiver_unresolved | join(', ') }} のアドレスを引けないので、ホスト名と結び付けていない。
+      そこから届くログは、行に書かれたホスト名で保存する。logsource_address にアドレスを書くか、引けるようにして、もう一度実行すること
+  when: receiver_unresolved | length > 0
+
 - name: Linux の受け口
   ansible.builtin.include_tasks: linux.yml
   when: ansible_facts.system == 'Linux'

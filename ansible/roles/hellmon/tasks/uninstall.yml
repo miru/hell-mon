@@ -15,7 +15,7 @@
       ansible.builtin.command:
         argv: [launchctl, bootout, "{{ hellmon_domain }}/{{ hellmon_label }}.{{ item }}"]
       become: "{{ hellmon_system }}"
-      loop: [ingest, serve, geoip]
+      loop: [ingest, serve, receive, geoip]
       register: bootout
       changed_when: bootout.rc == 0
       failed_when: false
@@ -25,14 +25,14 @@
         path: "{{ hellmon_plist_dir }}/{{ hellmon_label }}.{{ item }}.plist"
         state: absent
       become: "{{ hellmon_system }}"
-      loop: [ingest, serve, geoip]
+      loop: [ingest, serve, receive, geoip]
 
 - name: systemd の登録を外す (Linux)
   when: ansible_facts.system == 'Linux'
   become: "{{ hellmon_root }}"
   vars:
     hellmon_unit_dir: "{{ '/etc/systemd/system' if hellmon_root else _hellmon_xdg_config ~ '/systemd/user' }}"
-    hellmon_unit_files: "{{ ['ingest.service', 'serve.service', 'geoip.timer', 'geoip.service'] | map('regex_replace', '^', hellmon_unit_prefix ~ '-') | list }}"
+    hellmon_unit_files: "{{ ['ingest.service', 'serve.service', 'receive.service', 'geoip.timer', 'geoip.service'] | map('regex_replace', '^', hellmon_unit_prefix ~ '-') | list }}"
   block:
     - name: 止めて無効にする
       ansible.builtin.systemd_service:

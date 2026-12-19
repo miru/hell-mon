@@ -6,6 +6,7 @@
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Context as _, Result};
@@ -35,18 +36,24 @@ impl TlsFiles {
         Ok((cert, key))
     }
 
-    /// HTTPS の設定を作る
-    pub async fn load(&self) -> Result<RustlsConfig> {
+    /// HTTPS の設定を作る。`http1_only` なら HTTP/2 を名乗らない
+    pub async fn load(&self, http1_only: bool) -> Result<RustlsConfig> {
         // reqwest と同じ暗号の実装を使う。すでに決まっていれば何もしない
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (cert, key) = self.read()?;
-        RustlsConfig::from_pem(cert, key).await.with_context(|| {
+        let tls = RustlsConfig::from_pem(cert, key).await.with_context(|| {
             format!(
                 "証明書 {} と秘密鍵 {} を使えない (PEM の形式で、対になっていること)",
                 self.cert.display(),
                 self.key.display()
             )
-        })
+        })?;
+        if http1_only {
+            let mut config = (*tls.get_inner()).clone();
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            tls.reload_from_config(Arc::new(config));
+        }
+        Ok(tls)
     }
 
     fn modified(&self) -> Option<(SystemTime, SystemTime)> {
@@ -56,7 +63,7 @@ impl TlsFiles {
 
     /// ファイルが新しくなったら読み直し続ける (証明書の更新で `serve` を起動し直さなくて済む)。
     /// 読み直せなければ、前の証明書のまま動き続ける
-    pub async fn watch(self, config: RustlsConfig) {
+    pub async fn watch(self, config: RustlsConfig, http1_only: bool) {
         let mut seen = self.modified();
         loop {
             tokio::time::sleep(WATCH_INTERVAL).await;
@@ -65,18 +72,14 @@ impl TlsFiles {
                 continue;
             }
             seen = now;
-            let reloaded = match self.read() {
-                Ok((cert, key)) => config
-                    .reload_from_pem(cert, key)
-                    .await
-                    .map_err(anyhow::Error::from),
-                Err(e) => Err(e),
-            };
-            match reloaded {
-                Ok(()) => tracing::info!(
-                    "証明書 {} が新しくなったので読み直した",
-                    self.cert.display()
-                ),
+            match self.load(http1_only).await {
+                Ok(new) => {
+                    config.reload_from_config(new.get_inner());
+                    tracing::info!(
+                        "証明書 {} が新しくなったので読み直した",
+                        self.cert.display()
+                    );
+                }
                 Err(e) => tracing::error!(
                     "新しい証明書 {} を読み直せない。前の証明書のまま動く: {e:#}",
                     self.cert.display()
@@ -252,7 +255,9 @@ mod tests {
         assert!(generate(&names, 365).unwrap().write(&files, false).is_err());
         assert_eq!(files.fingerprint().unwrap(), made.fingerprint);
         assert_eq!(made.fingerprint.len(), 32 * 3 - 1);
-        files.load().await.unwrap();
+        let alpn = |tls: RustlsConfig| tls.get_inner().alpn_protocols.clone();
+        assert_eq!(alpn(files.load(false).await.unwrap()).len(), 2);
+        assert_eq!(alpn(files.load(true).await.unwrap()), [b"http/1.1"]);
 
         #[cfg(unix)]
         {
@@ -261,7 +266,7 @@ mod tests {
             assert_eq!(mode(&files.key), 0o600);
             // ほかの人にも読める鍵は使わない
             std::fs::set_permissions(&files.key, std::fs::Permissions::from_mode(0o644)).unwrap();
-            let err = files.load().await.unwrap_err().to_string();
+            let err = files.load(false).await.unwrap_err().to_string();
             assert!(err.contains("chmod 600"), "{err}");
         }
     }

@@ -38,9 +38,11 @@ hellmon_receiver_address: 0.0.0.0
 hellmon_receiver_port: 10514
 # 置く rsyslog の設定ファイルの名前 (/etc/rsyslog.d/ の中。Linux だけ)
 hellmon_receiver_conf_name: 10-hellmon-receiver.conf
-# 受け付ける送り元 (アドレスか名前) の配列。null なら inventory の sources の ansible_host (無ければ名前)。
-# [] にすると、どこからでも受け付ける (閉じたネットワークのときだけ)
+# 受け付ける送り元 (アドレスか名前) の配列。null なら inventory の sources の logsource_address
+# (無ければ ansible_host、それも無ければ名前)。空 (sources も空) なら止まる
 hellmon_receiver_allowed: null
+# true にすると、受け付ける送り元が空のとき、どこからでも受け付ける (閉じたネットワークのときだけ)
+hellmon_receiver_allow_any: false
 # 受け口のフォルダを読むパイプラインの名前 (イベントの source に入る。あとから変えない)
 hellmon_receiver_pipeline_name: sources
 # true にすると、このマシンのファイアウォール (firewalld か ufw) で、受け付ける送り元から受け口のポートへの接続を許す。
@@ -101,6 +103,16 @@ hellmon_listen: ["127.0.0.1:8317"]
 hellmon_tls: false
 # 自己署名の証明書に足す名前やアドレス (開くときに使うもの)。listen のアドレスと allowed_hosts は書かなくても入る
 hellmon_tls_names: []
+
+# ---- 監査の報告の受け口 (hell-mon receive)。ログを受ける hellmon_receiver とは別のもの
+
+# true にすると、監査されるサーバーの報告を受ける常駐のプロセスを足し、
+# 設定ファイルに [receive] が無ければ足す。サーバーの登録とトークンは hell-mon receive add <名前> で作る
+hellmon_reports: false
+# 待ち受けるアドレス。このマシンの外から届くアドレスは https:// だけ (証明書が要る。上の hellmon_tls)。
+# 設定ファイルに [receive] を足すときだけ使う。ファイアウォールは自分で開ける
+#   hellmon_reports_listen: ["https://100.64.0.1:8318"]
+hellmon_reports_listen: ["127.0.0.1:8318"]
 
 # GeoIP のデータベース (地図と国別の集計) を取ってきて、月に 1 回新しくする
 hellmon_geoip: true

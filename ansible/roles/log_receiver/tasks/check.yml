@@ -1,0 +1,9 @@
+# 受け付ける送り元が空のまま、ほかのマシンから届くアドレスで待ち受けない。平文の TCP で認証も無いので、
+# 届くところにいる誰でも、ログを書き込める
+- name: 受け付ける送り元が要る
+  ansible.builtin.assert:
+    that: receiver_allowed | length > 0 or receiver_allow_any | bool or receiver_address in ['127.0.0.1', '::1']
+    fail_msg: >-
+      ログを受け付ける送り元が空。inventory の sources にログを送るサーバーを書くか、hellmon_receiver_allowed に
+      アドレスを書くこと。どこからでも受け付けてよい閉じたネットワークなら、hellmon_receiver_allow_any: true にする
+    quiet: true

@@ -29,6 +29,14 @@ export interface HostInfo {
   last_seen: string | null;
 }
 
+/** 毎日の監査 (hell-audit) が止まっていないか。設定に [audit] が無ければ null */
+export interface AuditStatus {
+  state: "ok" | "stale" | "missing" | "unreadable";
+  finished_at: string | null;
+  max_age_hours: number;
+  message: string | null;
+}
+
 export interface Summary {
   range: TimeRange;
   total: number;
