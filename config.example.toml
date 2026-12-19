@@ -67,6 +67,11 @@ root = "/var/log/hell-mon-sources/web1"
 #                             # (証明書は上の [server.tls])
 # retention_days = 90         # 報告を残す日数 (受け取った時刻から)
 
+# 監査ツール (hell-audit) の毎日の流れが止まっていないかを見る。止まったら画面の上で知らせる。書かなければ見ない
+# [audit]
+# last_run = "~/hell-audit/last-run.json"   # 毎日の流れが最後まで動くたびに書くファイル (HELL_AUDIT_HOME の下)
+# max_age_hours = 36                        # 最後に終わってからこの時間を過ぎたら知らせる
+
 # 地図のための GeoIP データベース。書かなければ地図は出ない (ほかの画面はそのまま動く)
 # [geoip]
 # database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"   # tools/fetch-geoip.sh で取ってくる。

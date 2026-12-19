@@ -5,7 +5,7 @@
 - [設定ファイルの場所](#設定ファイルの場所)
 - [変えたあとの手順](#変えたあとの手順)（確かめる、起動し直す）
 - [項目の一覧](#項目の一覧)
-- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[sshd]`](#sshd) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[receive]`](#receive) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
+- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[sshd]`](#sshd) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[receive]`](#receive) / [`[audit]`](#audit) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
 - [設定ファイルの外にあるもの](#設定ファイルの外にあるもの)（トークン、環境変数）
 - [よくある変更](#よくある変更)
 
@@ -113,6 +113,8 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | `[server.tls]` `key` | パス | （節を書くなら必須） | serve、receive |
 | [`[receive]`](#receive) `listen` | 文字列か配列 | `"127.0.0.1:8318"` | receive |
 | `[receive]` `retention_days` | 整数 | `90` | receive |
+| [`[audit]`](#audit) `last_run` | パス | （節を書くなら必須） | serve、mcp |
+| `[audit]` `max_age_hours` | 整数 | `36` | serve、mcp |
 | [`[geoip]`](#geoip) `database` | パス | 無し（地図と国は出ない） | serve、mcp |
 | `[geoip]` `home` | `{ lat, lon, label }` | 無し（宛先アドレスから引く） | serve |
 | `[geoip.homes]` `<ホスト名>` | `{ lat, lon, label }` | 無し（`home`、それも無ければ宛先アドレスから引く） | serve |
@@ -290,6 +292,25 @@ retention_days = 90
 - 報告は、`database` と同じフォルダの `receive/receive.db` に入る。ログのデータベースとは別のファイル
 - 変えたら `receive` を起動し直す（macOS は `com.github.miru.hell-mon.receive`、Linux は `hell-mon-receive`）。サーバーの登録とトークンの変更はすぐ効く
 - 使い方と上限は README の「監査の報告を受け取る」
+
+## `[audit]`
+
+監査ツール（hell-audit）の毎日の流れが止まっていないかを見る。書かなければ見ない。
+
+```toml
+[audit]
+last_run = "~/hell-audit/last-run.json"
+max_age_hours = 36
+```
+
+| 項目 | 意味 |
+|---|---|
+| `last_run` | 毎日の流れが最後まで動くたびに書くファイル（`HELL_AUDIT_HOME` の `last-run.json`）。読むのは中の時刻だけ |
+| `max_age_hours` | 最後に終わってからこの時間を過ぎたら、止まったとみなす。1〜8760。流れが 1 日 1 回なら 36 のままでよい |
+
+- 止まったとき、ファイルが無いとき、読めないときに、画面の上（どのページでも）、`/api/v1/audit`、MCP の `list_sources` で知らせる。確かめられないことを「動いている」とは見せない
+- `serve` を動かすユーザーがファイルを読めること。Linux でサービスとして入れたときは `hell-mon` のユーザーで動くので、毎日の流れも同じユーザーで動かすか、フォルダとファイルを読めるようにする
+- 変えたら `serve` を起動し直す
 
 ## `[geoip]`
 

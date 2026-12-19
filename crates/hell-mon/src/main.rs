@@ -274,6 +274,7 @@ async fn main() -> Result<()> {
         Command::Serve { config, listen } => {
             let config = Config::load(&Config::locate(config))?;
             let parsers = hell_mon::parsers(&config)?;
+            let audit = config.audit_watch();
             let listen = if listen.is_empty() {
                 config.server.listen.clone()
             } else {
@@ -346,6 +347,7 @@ async fn main() -> Result<()> {
                 tokio::spawn(reputation.clone().run_auto(queries.clone()));
             }
             let state = hell_mon::web::AppState {
+                audit,
                 queries,
                 reputation,
                 parsers: Arc::new(parsers),
@@ -362,6 +364,7 @@ async fn main() -> Result<()> {
             let config = Config::load(&Config::locate(config))?;
             let parsers = hell_mon::parsers(&config)?;
             let store = SqliteStore::open(&config.database).await?;
+            let audit = config.audit_watch();
             // 国と都市を答えるために、画面と同じ GeoIP のデータベースを読む
             let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, None));
             let server = hell_mon::mcp::HellMonMcp::new(
@@ -372,6 +375,7 @@ async fn main() -> Result<()> {
                 store.pool().clone(),
                 config.virustotal.settings(),
             )))
+            .with_audit(audit)
             .with_max_output_chars(config.mcp.max_output_chars);
             hell_mon::mcp::serve_stdio(server).await?;
         }

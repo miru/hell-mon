@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
 import { useCallback, useEffect, useRef } from "react";
 import { checkSession, useAuth } from "./auth";
+import { AuditNotice } from "./components/AuditNotice";
 import { FilterBar } from "./components/FilterBar";
 import { Login } from "./components/Login";
 import { RepDefs } from "./components/Rep";
@@ -75,6 +76,7 @@ function Dashboard() {
     <MotionConfig reducedMotion="user">
       <RepDefs />
       <FilterBar />
+      <AuditNotice />
       {page}
     </MotionConfig>
   );
