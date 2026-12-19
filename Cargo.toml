@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/core", "crates/formats", "crates/hell-mon", "readers/firewall", "readers/auth", "readers/nginx", "readers/webscan", "readers/modsecurity", "readers/selinux"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 publish = false
