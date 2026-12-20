@@ -25,9 +25,11 @@ pub const APACHE_KIND: &str = "apache_access";
 /// `attrs` に入れる文字列の上限 (文字数)
 const MAX_TEXT: usize = 1024;
 
+/// Basic 認証の名前 (`$remote_user`、`%u`) は、確かめる前のものも出て、空白や角かっこを含み得る。
+/// 中の `"` は必ず逃がされるので、名前の終わりは「`[時刻] "`」で見つかる
 static LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"^(\S+) \S+ (\S+) \[([^\]]+)\] "((?:[^"\\]|\\.)*)" (\d{3}) (\d+|-)(?: "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)")?"#,
+        r#"^(\S+) \S+ (.*?) \[([^\[\]]+)\] "((?:[^"\\]|\\.)*)" (\d{3}) (\d+|-)(?: "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)")?"#,
     )
     .unwrap()
 });
@@ -184,8 +186,8 @@ fn parse_access(rec: &Record<'_>, kind: &str, apache: bool) -> Result<Vec<LogEve
             _ => {}
         }
 
-        if &c[2] != "-" {
-            ev.attr("remote_user", clip(&c[2]));
+        if !matches!(&c[2], "-" | "") {
+            ev.attr("remote_user", clip(&text(&c[2])));
         }
         for (name, group) in [("referer", 7), ("user_agent", 8)] {
             if let Some(v) = c.get(group).map(|m| m.as_str()).filter(|v| *v != "-") {
