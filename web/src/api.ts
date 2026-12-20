@@ -85,6 +85,45 @@ export interface EventPage {
   next_cursor: string | null;
 }
 
+/** 遮断 1 件。形は crates/hell-mon/src/blocks.rs と同じ */
+export interface Block {
+  mechanism: "webscan" | "portscan" | "scanblock" | "geoblock";
+  /** address は個別、net は範囲 (/24、/64)、list は期限の無い一覧 */
+  scope: "address" | "net" | "list";
+  target: string;
+  prefix: number | null;
+  host: string | null;
+  status: "active" | "expired" | "lifted" | "replaced" | "listed";
+  blocked_at: string | null;
+  blocked_at_estimated: boolean;
+  expires_at: string | null;
+  ended_at: string | null;
+  reason: {
+    code: string;
+    text: string;
+    hits: number | null;
+    sources: number | null;
+    ports: number[];
+    paths: string[];
+    rules: { rule_id: string | null; msg: string | null; uri: string | null }[];
+    addresses: string[];
+  };
+  country_code: string | null;
+  country: string | null;
+  city: string | null;
+  drops: { direction: string; count: number; first_seen: string; last_seen: string } | null;
+  event_id: number | null;
+}
+
+export interface BlockPage {
+  range: TimeRange;
+  total: number;
+  counts: { mechanism: Block["mechanism"]; count: number }[];
+  blocks: Block[];
+  next_offset: number | null;
+  hours: { webscan: number; portscan: number };
+}
+
 export interface IpProfile {
   ip: string;
   first_seen: string | null;

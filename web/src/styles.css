@@ -767,6 +767,80 @@ button {
   background: var(--grid);
 }
 
+/* ---- 遮断のページ ---- */
+.block-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+.block-ip {
+  flex: 1 1 280px;
+  max-width: 440px;
+}
+.block-form .input,
+.block-form .btn {
+  height: 38px;
+}
+.block-form .btn {
+  padding: 0 18px;
+}
+.block-clear {
+  padding: 7px 0;
+}
+.block-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: 12px;
+}
+.block-count {
+  margin-left: 4px;
+  opacity: 0.75;
+}
+.block-status {
+  display: inline-block;
+  padding: 0 10px;
+  border: 1px solid var(--axis);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
+.block-active {
+  border-color: var(--series-8);
+  background: color-mix(in srgb, var(--series-8) 14%, transparent);
+  color: var(--text);
+  font-weight: 500;
+}
+.block-listed {
+  color: var(--text);
+}
+.block-sub {
+  display: block;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
+.block-cancelled {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.block-reason {
+  min-width: 260px;
+  width: 45%;
+}
+.block-reason .block-sub {
+  /* パスやルールの説明は長いことがある。全部は行を開いて読む */
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.block-note {
+  margin-top: 12px;
+}
+
 @media (max-width: 720px) {
   .bar,
   .page {

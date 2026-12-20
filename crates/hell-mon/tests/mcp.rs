@@ -120,6 +120,7 @@ async fn initializes_and_lists_read_only_tools() {
             "get_summary",
             "list_sources",
             "lookup_ip",
+            "search_blocks",
             "search_events"
         ]
     );
@@ -545,7 +546,7 @@ async fn http_needs_a_token_once_one_exists_and_checks_the_host() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, body) = post(&app, "127.0.0.1:8317", Some(&token), list.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 7);
 
     // 設定の allowed_hosts にある名前は通り、知らない名前は認証の前に断る
     let (status, _) = post(&app, "mac.example:8317", Some(&token), list.clone()).await;
