@@ -7,12 +7,14 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::net::IpAddr;
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{ConnectInfo, Extension, FromRequestParts, Path, Query, Request, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -239,11 +241,23 @@ pub async fn serve(
         match (&tls, is_tls) {
             (Some(tls), true) => {
                 let server = axum_server::from_tcp_rustls(listener, tls.clone())?.handle(handle);
-                servers.spawn(server.serve(secure.clone().into_make_service()));
+                servers.spawn(
+                    server.serve(
+                        secure
+                            .clone()
+                            .into_make_service_with_connect_info::<SocketAddr>(),
+                    ),
+                );
             }
             _ => {
                 let server = axum_server::from_tcp(listener)?.handle(handle);
-                servers.spawn(server.serve(plain.clone().into_make_service()));
+                servers.spawn(
+                    server.serve(
+                        plain
+                            .clone()
+                            .into_make_service_with_connect_info::<SocketAddr>(),
+                    ),
+                );
             }
         }
     }
@@ -428,6 +442,7 @@ impl From<anyhow::Error> for ApiError {
                 AccountError::Invalid(_) => StatusCode::BAD_REQUEST,
                 AccountError::NotFound(_) => StatusCode::NOT_FOUND,
                 AccountError::Conflict(_) => StatusCode::CONFLICT,
+                AccountError::Busy => StatusCode::SERVICE_UNAVAILABLE,
             };
             return ApiError(status, e.to_string());
         }
@@ -1197,17 +1212,28 @@ pub(crate) async fn describe_sources(
 )]
 async fn stream(
     State(state): State<AppState>,
+    who: Option<Extension<Principal>>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     // 取り込みは別のプロセスでもよい。データベースの最後の id を見て、増えた分を送る
     let start = state.queries.last_event_id().await?;
-    let stream = stream::unfold((state.queries, start), |(queries, after)| async move {
+    let who = who.map(|Extension(who)| who);
+    let stream = stream::unfold((state, who, start), |(state, who, after)| async move {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            match queries.events_after(after, 200).await {
+            // ログアウトした後や、止められた後まで流し続けない
+            match state.auth.still_valid(who.as_ref()).await {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(e) => {
+                    tracing::warn!("認証を確かめられない: {e:#}");
+                    return None;
+                }
+            }
+            match state.queries.events_after(after, 200).await {
                 Ok((events, count, last)) if count > 0 => {
                     let body = json!({ "count": count, "last_id": last, "events": events });
                     let event = Event::default().event("batch").data(body.to_string());
-                    return Some((Ok(event), (queries, last)));
+                    return Some((Ok(event), (state, who, last)));
                 }
                 Ok(_) => {}
                 Err(e) => tracing::warn!("新着を読めない: {e:#}"),
@@ -1266,7 +1292,7 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
 /// 画面のログイン
 ///
 /// ユーザー名とパスワードが正しければ、セッションのクッキーを返す。セッションは最後に使ってから
-/// 30 日で切れ、`serve` を再起動しても残る。ブラウザの画面のための入口で、スクリプトはトークンを
+/// 30 日、長くてもログインから 90 日で切れ、`serve` を再起動しても残る。ブラウザの画面のための入口で、スクリプトはトークンを
 /// `Authorization` ヘッダーで送ればよい。
 #[utoipa::path(
     post, path = "/api/v1/session", tag = "認証",
@@ -1275,23 +1301,23 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
         (status = 204, description = "ログインした。クッキーが付く"),
         (status = 400, body = ErrorBody, description = "本文の形が違う"),
         (status = 401, body = ErrorBody, description = "ユーザー名かパスワードが違う"),
+        (status = 429, body = ErrorBody, description = "間違えた回数が多すぎる。`Retry-After` の秒だけ待つ"),
+        (status = 503, body = ErrorBody, description = "混み合っている"),
     )
 )]
 async fn login(
     State(state): State<AppState>,
+    peer: Peer,
     body: Result<Json<LoginBody>, JsonRejection>,
-) -> Result<Response, ApiError> {
+) -> axum::response::Result<Response> {
     let Json(body) = body.map_err(|_| {
         ApiError::bad_request("本文は {\"username\": \"…\", \"password\": \"…\"} の JSON にする")
     })?;
-    if !state.auth.required().await? {
+    if !state.auth.required().await.map_err(ApiError::from)? {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    match state
-        .auth
-        .login(body.username.trim(), &body.password)
-        .await?
-    {
+    let login = state.auth.login(body.username.trim(), &body.password);
+    match guess(&state, peer, login).await? {
         Some(id) => Ok((
             StatusCode::NO_CONTENT,
             [(
@@ -1306,9 +1332,47 @@ async fn login(
             Err(ApiError(
                 StatusCode::UNAUTHORIZED,
                 "ユーザー名かパスワードが違う".into(),
-            ))
+            )
+            .into())
         }
     }
+}
+
+/// つないできた相手のアドレス
+struct Peer(IpAddr);
+
+impl<S: Send + Sync> FromRequestParts<S> for Peer {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        Ok(Peer(
+            peer.map_or(Ipv4Addr::UNSPECIFIED.into(), |p| p.0.ip()),
+        ))
+    }
+}
+
+/// パスワードを確かめる。同じ送信元が間違え続けていれば、確かめずに断る
+async fn guess<T>(
+    state: &AppState,
+    Peer(peer): Peer,
+    check: impl Future<Output = anyhow::Result<Option<T>>>,
+) -> axum::response::Result<Option<T>> {
+    if let Err(wait) = state.auth.attempts.start(peer) {
+        let mut res = ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "間違えた回数が多すぎる。しばらく待ってから試す".into(),
+        )
+        .into_response();
+        let wait = HeaderValue::from(wait.as_secs().max(1));
+        res.headers_mut().insert(header::RETRY_AFTER, wait);
+        return Err(res.into());
+    }
+    let done = check.await;
+    if !matches!(done, Ok(None)) {
+        state.auth.attempts.forgive(peer);
+    }
+    Ok(done.map_err(ApiError::from)?)
 }
 
 /// 画面のログアウト

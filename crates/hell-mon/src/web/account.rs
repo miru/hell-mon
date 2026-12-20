@@ -13,7 +13,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-use super::{clear_cookie, ApiError, ApiResult, AppState, ErrorBody};
+use super::{clear_cookie, guess, ApiError, ApiResult, AppState, ErrorBody, Peer};
 use crate::auth::{NewToken, Principal, Role, TokenInfo, UserInfo, Via};
 
 pub(super) fn routes() -> Router<AppState> {
@@ -100,20 +100,22 @@ pub(super) struct PasswordBody {
     responses(
         (status = 204, description = "変えた"),
         (status = 400, body = ErrorBody, description = "いまのパスワードが違う、新しいものが短い"),
+        (status = 429, body = ErrorBody, description = "間違えた回数が多すぎる。`Retry-After` の秒だけ待つ"),
     )
 )]
 pub(super) async fn change_password(
     State(state): State<AppState>,
     Me(who): Me,
+    peer: Peer,
     b: Result<Json<PasswordBody>, JsonRejection>,
-) -> Result<StatusCode, ApiError> {
+) -> axum::response::Result<StatusCode> {
     let b = body(b, "{\"current\": \"…\", \"new\": \"…\"}")?;
-    if !state
-        .auth
-        .change_own_password(&who, &b.current, &b.new)
-        .await?
-    {
-        return Err(ApiError::bad_request("いまのパスワードが違う"));
+    let change = async {
+        let done = state.auth.change_own_password(&who, &b.current, &b.new);
+        Ok(done.await?.then_some(()))
+    };
+    if guess(&state, peer, change).await?.is_none() {
+        return Err(ApiError::bad_request("いまのパスワードが違う").into());
     }
     Ok(StatusCode::NO_CONTENT)
 }

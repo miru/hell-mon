@@ -16,6 +16,7 @@
 //! - [`web`] — 画面と REST API を配る HTTP サーバー
 //! - [`mcp`] — AI が問い合わせる MCP サーバー (stdio と `/mcp`)
 
+pub mod attempts;
 pub mod audit;
 pub mod auth;
 pub mod blocks;
