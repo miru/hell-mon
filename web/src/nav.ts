@@ -53,6 +53,11 @@ export function scope(params: Record<string, string>): Record<string, string> {
   return out;
 }
 
+/** 期間だけを残す。書いていなければ空 */
+export function rangeOf(params: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(params).filter(([key]) => RANGE_KEYS.includes(key)));
+}
+
 export const RANGE_KEYS = ["range", "from", "to"];
 export const FILTER_KEYS = ["host", "kind", "action", "src_ip", "dst_port", "proto", "severity", "dst_ip", "q"];
 
