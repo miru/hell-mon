@@ -223,6 +223,29 @@ async fn ip_profile_and_sources() {
     assert_eq!(by_host["rows"][0]["keys"][0], "helium");
 }
 
+/// イベントの時刻は送り元が決める。先の時刻の行を 1 つ送っておくだけで、ログが止まったことを
+/// 隠せてはいけない
+#[tokio::test]
+async fn an_event_from_the_future_does_not_hide_a_silent_host() {
+    let (dir, state) = common::state().await;
+    let store = hell_mon::store::SqliteStore::open(&dir.path().join("hell-mon.db"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO events (ts, source, kind, severity, host, attrs, raw) \
+         SELECT ?, source, kind, severity, host, attrs, raw FROM events LIMIT 1",
+    )
+    .bind(4_000_000_000_000_i64)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let app = router(state);
+    let hosts = get(&app, "/api/v1/hosts").await;
+    assert_eq!(hosts[0]["last_seen"], "2026-12-02T01:00:02Z");
+    let summary = get(&app, &format!("/api/v1/summary?{RANGE}")).await;
+    assert_eq!(summary["last_event_ts"], "2026-12-02T01:00:02Z");
+}
+
 #[tokio::test]
 async fn rejects_bad_requests_and_unknown_hosts() {
     let (_dir, app) = app().await;

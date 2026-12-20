@@ -119,6 +119,8 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 | `audisp-syslog` | SELinux（auditd の syslog プラグイン経由の AVC） |
 | `webscan`、`webscan-ban` | helium-audit の Web 探査の自動遮断 |
 
+nginx は、エラーログに書くパスの改行（URL の `%0A`）を逃がさない。このため、`nginx-error` から読む ModSecurity のイベントは、URL に改行を入れて行ごと偽れる。hell-mon は行の形を確かめるが、行ごと偽ったものは見分けられない。遮断の根拠にするときは、同じ時刻のアクセスログ（`nginx-access`。改行は逃がされる）か、ModSecurity の監査ログと突き合わせる。
+
 ## インストール
 
 macOS か Linux に入れて常駐させるところまでを、Ansible の playbook 1 つで行う。要るのは次のもの。
