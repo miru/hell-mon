@@ -2,7 +2,7 @@ import { logout, useAuth, useMe } from "../auth";
 import { fieldLabel, fmtMinute, valueLabel } from "../labels";
 import { setLive, useLive } from "../live";
 import { hostLabel, useHosts } from "../hosts";
-import { filtersOf, href, navigate, PRESETS, scope, useLoc } from "../nav";
+import { filtersOf, href, navigate, PRESETS, rangeOf, scope, useLoc } from "../nav";
 import { A } from "./ui";
 
 /** 期間、絞り込み、ライブの切り替え。どのページでも同じ場所にある */
@@ -36,6 +36,12 @@ export function FilterBar() {
         </A>
         <A to={href("/map", scope(params))} className={`page-link ${path === "/map" ? "is-on" : ""}`}>
           地図
+        </A>
+        <A
+          to={href("/blocks", { ...rangeOf(params), host: params.host })}
+          className={`page-link ${path === "/blocks" ? "is-on" : ""}`}
+        >
+          遮断
         </A>
       </nav>
 

@@ -6,6 +6,7 @@
 //! - [`ingest`] — 読む・解析する・保存するをつなぐ
 //! - [`filter`] — 絞り込みの式 (`action:drop AND dst_port:22`)
 //! - [`geo`] — 送信元アドレスから国と都市を引く (GeoIP)
+//! - [`blocks`] — 遮断されたアドレスの検索 (個別か範囲か、解除の予定、理由)
 //! - [`audit`] — 毎日の監査 (hell-audit) が止まっていないかを見る
 //! - [`auth`] — API のトークンと、画面のログイン
 //! - [`query`] — 集計と検索の問い合わせ (画面、API、MCP が共通で使う)
@@ -15,8 +16,10 @@
 //! - [`web`] — 画面と REST API を配る HTTP サーバー
 //! - [`mcp`] — AI が問い合わせる MCP サーバー (stdio と `/mcp`)
 
+pub mod attempts;
 pub mod audit;
 pub mod auth;
+pub mod blocks;
 pub mod config;
 pub mod filter;
 pub mod geo;

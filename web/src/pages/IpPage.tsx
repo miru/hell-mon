@@ -97,6 +97,9 @@ export function IpPage({ ip }: { ip: string }) {
             </dl>
           )}
         </State>
+        <p className="detail-links">
+          <A to={href("/blocks", { ...scope.range, ip, mechanism: "all" })}>この送信元の遮断を調べる</A>
+        </p>
       </header>
 
       <Panel title="この送信元の件数" note="グラフを横になぞると、その範囲に期間を絞れます。">

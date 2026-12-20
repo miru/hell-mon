@@ -276,18 +276,27 @@ impl Parser for SudoParser {
             // 引数の無いコマンドは `COMMAND=/usr/bin/zsh ` のように空白で終わる
             .attr("command", clip(command.trim_end()));
         let mut reasons = Vec::new();
+        // 拒否の理由は、最初の `KEY=` の前にだけ書かれる。その後ろの `KEY=` でない部分は、
+        // ` ; ` を含むディレクトリの名前 (PWD) などの続きで、使う人が自由に決められる
+        let mut in_items = false;
         for part in head.split(" ; ").map(str::trim).filter(|p| !p.is_empty()) {
             let part = part.trim_end_matches(';').trim_end();
             let (key, value) = match part.split_once('=') {
                 Some(("TTY", v)) => ("tty", v),
                 Some(("PWD", v)) => ("pwd", v),
                 Some(("USER", v)) => ("run_as", v),
-                Some(_) => continue,
+                Some(_) => {
+                    in_items = true;
+                    continue;
+                }
                 None => {
-                    reasons.push(part);
+                    if !in_items {
+                        reasons.push(part);
+                    }
                     continue;
                 }
             };
+            in_items = true;
             ev.attr(key, clip(value));
         }
         if reasons.is_empty() {

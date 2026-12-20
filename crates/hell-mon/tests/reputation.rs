@@ -309,3 +309,29 @@ async fn mcp_carries_the_same_levels() {
     assert!(events.iter().any(|e| e["src_reputation"] == "red"));
     assert_eq!(s.hits.load(Ordering::SeqCst), 1);
 }
+
+/// 問い合わせ先が別の場所へ送ろうとしても、API キーを付けたまま付いていかない
+#[tokio::test]
+async fn the_api_key_does_not_follow_a_redirect() {
+    let (elsewhere, hits) = fake_virustotal().await;
+    let app = axum::Router::new().route(
+        "/ip_addresses/{ip}",
+        get(move |Path(ip): Path<String>| async move {
+            axum::response::Redirect::temporary(&format!("{elsewhere}/ip_addresses/{ip}"))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("hell-mon.db"))
+        .await
+        .unwrap();
+    let reputation = Reputation::for_test(store.pool().clone(), settings(Some(KEY)), &url);
+    let answer = reputation.get(ip("203.0.113.5")).await;
+    assert!(
+        !matches!(&answer, Ok(Some(a)) if a.level.is_some()),
+        "{answer:?}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}

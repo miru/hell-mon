@@ -223,6 +223,29 @@ async fn ip_profile_and_sources() {
     assert_eq!(by_host["rows"][0]["keys"][0], "helium");
 }
 
+/// イベントの時刻は送り元が決める。先の時刻の行を 1 つ送っておくだけで、ログが止まったことを
+/// 隠せてはいけない
+#[tokio::test]
+async fn an_event_from_the_future_does_not_hide_a_silent_host() {
+    let (dir, state) = common::state().await;
+    let store = hell_mon::store::SqliteStore::open(&dir.path().join("hell-mon.db"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO events (ts, source, kind, severity, host, attrs, raw) \
+         SELECT ?, source, kind, severity, host, attrs, raw FROM events LIMIT 1",
+    )
+    .bind(4_000_000_000_000_i64)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let app = router(state);
+    let hosts = get(&app, "/api/v1/hosts").await;
+    assert_eq!(hosts[0]["last_seen"], "2026-12-02T01:00:02Z");
+    let summary = get(&app, &format!("/api/v1/summary?{RANGE}")).await;
+    assert_eq!(summary["last_event_ts"], "2026-12-02T01:00:02Z");
+}
+
 #[tokio::test]
 async fn rejects_bad_requests_and_unknown_hosts() {
     let (_dir, app) = app().await;
@@ -394,6 +417,7 @@ async fn data_needs_a_login_or_token_once_a_user_exists() {
     for path in [
         "/api/v1/summary",
         "/api/v1/aggregate",
+        "/api/v1/blocks",
         "/api/v1/geo/map",
         "/api/v1/geo/lookup",
         "/api/v1/reputation",
@@ -537,6 +561,185 @@ async fn log_in(app: &axum::Router, username: &str, password: &str) -> String {
     assert_eq!(res.status(), StatusCode::NO_CONTENT, "{username}");
     let set_cookie = res.headers()["set-cookie"].to_str().unwrap();
     set_cookie.split(';').next().unwrap().to_owned()
+}
+
+/// `from` からのログイン
+async fn try_log_in(app: &axum::Router, from: &str, password: &str) -> axum::response::Response {
+    let mut req = request("POST", "/api/v1/session")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "username": "miru", "password": password }).to_string(),
+        ))
+        .unwrap();
+    let from: std::net::SocketAddr = from.parse().unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(from));
+    send(app, req).await
+}
+
+/// パスワードの総当たり。間違え続けた送信元だけを止め、ユーザーは締め出さない
+#[tokio::test]
+async fn guessing_passwords_is_stopped_by_address() {
+    let (_dir, state) = common::state().await;
+    state
+        .auth
+        .add_user("miru", Role::Admin, Some("correct horse"))
+        .await
+        .unwrap();
+    let app = router(state);
+    // 正しいパスワードは数えない
+    let ok = try_log_in(&app, "[2001:db8::1]:1000", "correct horse").await;
+    assert_eq!(ok.status(), StatusCode::NO_CONTENT);
+    // 並べて送っても、試せる数は変わらない
+    let tries = (0..14).map(|n| {
+        let app = app.clone();
+        async move {
+            let from = format!("[2001:db8::{n}]:1000");
+            try_log_in(&app, &from, "wrong password").await.status()
+        }
+    });
+    let answers = futures_util::future::join_all(tries).await;
+    let count = |status| answers.iter().filter(|s| **s == status).count();
+    assert_eq!(count(StatusCode::UNAUTHORIZED), 10, "{answers:?}");
+    assert_eq!(count(StatusCode::TOO_MANY_REQUESTS), 4, "{answers:?}");
+
+    let refused = try_log_in(&app, "[2001:db8::99]:1000", "correct horse").await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let wait: u64 = refused.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=300).contains(&wait), "{wait}");
+    let other = try_log_in(&app, "192.0.2.1:1000", "correct horse").await;
+    assert_eq!(other.status(), StatusCode::NO_CONTENT);
+}
+
+/// 盗んだセッションで、いまのパスワードを当てることもできない
+#[tokio::test]
+async fn guessing_the_current_password_is_stopped_too() {
+    let (_dir, state) = common::state().await;
+    state
+        .auth
+        .add_user("miru", Role::Viewer, Some("correct horse"))
+        .await
+        .unwrap();
+    let app = router(state);
+    let cookie = log_in(&app, "miru", "correct horse").await;
+    let change = json!({ "current": "wrong password", "new": "another horse" });
+    let path = "/api/v1/account/password";
+    for _ in 0..10 {
+        let (status, _) = call(&app, &cookie, "PUT", path, Some(change.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) = call(&app, &cookie, "PUT", path, Some(change)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// 開いたままの新着の流れは、ログアウト、トークンの削除、最初のユーザーの追加で終わる
+#[tokio::test]
+async fn streams_end_with_the_login() {
+    let (_dir, state) = common::state().await;
+    let auth = state.auth.clone();
+    let app = router(state);
+    let open = |name: &'static str, value: String| {
+        let app = app.clone();
+        async move {
+            let req = request("GET", "/api/v1/stream")
+                .header(name, value)
+                .body(Body::empty())
+                .unwrap();
+            let res = send(&app, req).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            res.into_body()
+        }
+    };
+    let ends = |body: Body| tokio::time::timeout(std::time::Duration::from_secs(5), body.collect());
+
+    let nobody = open("x-none", String::new()).await;
+    auth.add_user("miru", Role::Admin, Some("correct horse"))
+        .await
+        .unwrap();
+    assert!(ends(nobody).await.is_ok(), "ユーザーを作る前から開いていた");
+
+    let cookie = log_in(&app, "miru", "correct horse").await;
+    let token = auth.add_token("miru", "script").await.unwrap();
+    let by_cookie = open("cookie", cookie.clone()).await;
+    let by_token = open("authorization", format!("Bearer {}", token.token)).await;
+    let mut kept = open("authorization", format!("Bearer {}", token.token)).await;
+    // 認証が続くあいだは終わらない
+    let wait = std::time::Duration::from_millis(2500);
+    assert!(tokio::time::timeout(wait, kept.frame()).await.is_err());
+
+    let (status, _) = call(&app, &cookie, "DELETE", "/api/v1/session", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(ends(by_cookie).await.is_ok(), "ログアウトした");
+    auth.remove_token("miru", token.id).await.unwrap();
+    assert!(ends(by_token).await.is_ok(), "トークンを消した");
+}
+
+/// ほかのページから、利用者のブラウザを使って API を呼べない。認証なしで動いているときと、
+/// 同じマシンの別のポートのページ (same-site なので、クッキーが付く) のため
+#[tokio::test]
+async fn other_pages_cannot_call_the_api() {
+    let (_dir, app) = app().await;
+    let send = |method: &'static str, path: &'static str, site: &str, mode: &str, dest: &str| {
+        let req = request(method, path)
+            .header("sec-fetch-site", site)
+            .header("sec-fetch-mode", mode)
+            .header("sec-fetch-dest", dest)
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move { send(&app, req).await.status() }
+    };
+    let path = "/api/v1/summary";
+    for site in ["cross-site", "same-site"] {
+        for (method, path) in [
+            ("GET", path),
+            ("DELETE", "/api/v1/session"),
+            ("POST", "/mcp"),
+        ] {
+            let status = send(method, path, site, "no-cors", "empty").await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} {site}");
+        }
+        let frame = send("GET", path, site, "navigate", "iframe").await;
+        assert_eq!(frame, StatusCode::FORBIDDEN);
+        let form = send("POST", "/api/v1/session", site, "navigate", "document").await;
+        assert_eq!(form, StatusCode::FORBIDDEN);
+        // リンクで開くのと、画面のファイルは止めない
+        let link = send("GET", path, site, "navigate", "document").await;
+        assert_eq!(link, StatusCode::OK);
+        let page = send("GET", "/", site, "navigate", "document").await;
+        assert_ne!(page, StatusCode::FORBIDDEN);
+    }
+    for site in ["same-origin", "none"] {
+        let status = send("GET", path, site, "cors", "empty").await;
+        assert_eq!(status, StatusCode::OK, "{site}");
+    }
+}
+
+/// どの応答も枠に入れられず、ログの中身はブラウザにも途中のキャッシュにも残らない
+#[tokio::test]
+async fn every_answer_carries_the_safety_headers() {
+    let (_dir, app) = app().await;
+    for (host, path) in [
+        ("127.0.0.1:8317", "/api/v1/summary"),
+        ("127.0.0.1:8317", "/api/v1/nothing"),
+        ("127.0.0.1:8317", "/"),
+        ("evil.example", "/api/v1/summary"),
+    ] {
+        let req = Request::get(path).header("host", host).body(Body::empty());
+        let res = send(&app, req.unwrap()).await;
+        let header = |name: &str| res.headers().get(name).map(|v| v.to_str().unwrap());
+        assert_eq!(header("x-frame-options"), Some("DENY"), "{host}{path}");
+        assert_eq!(header("x-content-type-options"), Some("nosniff"));
+        let csp = header("content-security-policy").unwrap_or_default();
+        assert!(csp.contains("frame-ancestors 'none'"), "{host}{path}");
+        if path.starts_with("/api") {
+            assert_eq!(header("cache-control"), Some("no-store"), "{host}{path}");
+        }
+    }
 }
 
 /// クッキーを付けて呼び、ステータスと本文を返す
@@ -782,6 +985,7 @@ async fn openapi_describes_every_route() {
     for path in [
         "/api/v1/summary",
         "/api/v1/aggregate",
+        "/api/v1/blocks",
         "/api/v1/geo/map",
         "/api/v1/geo/lookup",
         "/api/v1/events",
@@ -798,7 +1002,7 @@ async fn openapi_describes_every_route() {
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 24);
+    assert_eq!(paths.len(), 25);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"

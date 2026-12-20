@@ -15,7 +15,7 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{anyhow, bail, Context, Result};
 use argon2::password_hash::phc::PasswordHash;
@@ -25,8 +25,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use utoipa::ToSchema;
+
+use crate::attempts::Attempts;
 
 pub type Hash = [u8; 32];
 
@@ -36,6 +38,9 @@ pub const TOKEN_PREFIX: &str = "hellmon_";
 pub const SESSION_COOKIE: &str = "hell_mon_session";
 /// 画面のセッションが切れるまで (最後に使ってから 30 日)
 pub const SESSION_SECONDS: i64 = 30 * 86400;
+/// 使い続けていても、ログインからこれだけ経てば切れる (90 日)。盗まれたセッションを
+/// いつまでも延ばせないようにする
+const MAX_SESSION_SECONDS: i64 = 90 * 86400;
 /// パスワードの長さ (文字数) の下限
 pub const MIN_PASSWORD_CHARS: usize = 8;
 /// 新しく決めるパスワードの長さ (文字数) の上限。画面 (web/src/password.ts) と README と揃える
@@ -89,6 +94,8 @@ pub enum AccountError {
     Invalid(String),
     NotFound(String),
     Conflict(String),
+    /// パスワードの計算が混み合っている
+    Busy,
 }
 
 impl std::fmt::Display for AccountError {
@@ -97,6 +104,7 @@ impl std::fmt::Display for AccountError {
             AccountError::Invalid(m) | AccountError::NotFound(m) | AccountError::Conflict(m) => {
                 f.write_str(m)
             }
+            AccountError::Busy => f.write_str("混み合っている。少し待ってから試す"),
         }
     }
 }
@@ -199,14 +207,20 @@ pub struct Imported {
 pub struct Auth {
     pool: SqlitePool,
     /// パスワードのハッシュを同時に計算する数。1 つで 19 MiB ほど使う
-    hashing: Semaphore,
+    hashing: Arc<Semaphore>,
+    /// 計算しているものと待っているものの数。これを超えたら、待たせずに断る
+    waiting: Arc<Semaphore>,
+    /// パスワードを間違えた回数
+    pub attempts: Attempts,
 }
 
 impl Auth {
     pub fn new(pool: SqlitePool) -> Self {
         Auth {
             pool,
-            hashing: Semaphore::new(2),
+            hashing: Arc::new(Semaphore::new(2)),
+            waiting: Arc::new(Semaphore::new(16)),
+            attempts: Attempts::default(),
         }
     }
 
@@ -252,22 +266,23 @@ impl Auth {
     pub async fn check_session(&self, id: &str) -> Result<Option<Principal>> {
         let hash = sha256(id.as_bytes());
         let now = now();
-        let row: Option<(i64, String, String, i64)> = sqlx::query_as(
-            "SELECT u.id, u.name, u.role, s.last_seen_at FROM sessions s \
+        let row: Option<(i64, String, String, i64, i64)> = sqlx::query_as(
+            "SELECT u.id, u.name, u.role, s.last_seen_at, s.created_at FROM sessions s \
              JOIN users u ON u.id = s.user_id \
-             WHERE s.id_hash = ? AND s.expires_at > ? AND u.disabled = 0",
+             WHERE s.id_hash = ? AND s.expires_at > ? AND s.created_at > ? AND u.disabled = 0",
         )
         .bind(&hash[..])
         .bind(now)
+        .bind(now - MAX_SESSION_SECONDS)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((user_id, name, role, last_seen)) = row else {
+        let Some((user_id, name, role, last_seen, created)) = row else {
             return Ok(None);
         };
         if now - last_seen >= TOUCH_SECONDS {
             sqlx::query("UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id_hash = ?")
                 .bind(now)
-                .bind(now + SESSION_SECONDS)
+                .bind((now + SESSION_SECONDS).min(created + MAX_SESSION_SECONDS))
                 .bind(&hash[..])
                 .execute(&self.pool)
                 .await?;
@@ -278,6 +293,28 @@ impl Auth {
             role: role.parse()?,
             via: Via::Session(hash),
         }))
+    }
+
+    /// 前に通った相手が、まだ通るか。開いたままの流れ (SSE) のために、使ったことにはせず、
+    /// 切れるまでも延ばさない。`None` は、ユーザーがいなくて認証なしで通った相手
+    pub async fn still_valid(&self, who: Option<&Principal>) -> Result<bool> {
+        let now = now();
+        let query = match who.map(|w| &w.via) {
+            None => return Ok(!self.required().await?),
+            Some(Via::Session(hash)) => sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id \
+                 WHERE s.id_hash = ? AND s.expires_at > ? AND s.created_at > ? AND u.disabled = 0)",
+            )
+            .bind(hash.to_vec())
+            .bind(now)
+            .bind(now - MAX_SESSION_SECONDS),
+            Some(Via::Token(id)) => sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM api_tokens t JOIN users u ON u.id = t.user_id \
+                 WHERE t.id = ? AND u.disabled = 0)",
+            )
+            .bind(*id),
+        };
+        Ok(query.fetch_one(&self.pool).await?)
     }
 
     /// ユーザー名とパスワードが正しければセッションを作り、その id を返す。
@@ -732,11 +769,20 @@ impl Auth {
 
     // ---- パスワードのハッシュ
 
+    /// 計算の順番を待つ。返したものは計算が終わるまで持つ (相手が接続を切っても、始めた計算は
+    /// 続くので、計算する側に渡す)
+    async fn turn(&self) -> Result<[OwnedSemaphorePermit; 2]> {
+        let waiting = self.waiting.clone().try_acquire_owned();
+        let waiting = waiting.map_err(|_| AccountError::Busy)?;
+        Ok([waiting, self.hashing.clone().acquire_owned().await?])
+    }
+
     async fn hash_password(&self, password: &str) -> Result<String> {
         check_password(password)?;
-        let _permit = self.hashing.acquire().await?;
+        let turn = self.turn().await?;
         let password = password.to_owned();
         tokio::task::spawn_blocking(move || {
+            let _turn = turn;
             Argon2::default()
                 .hash_password(password.as_bytes())
                 .map(|h| h.to_string())
@@ -747,9 +793,10 @@ impl Auth {
 
     /// パスワードがハッシュと合うか。ハッシュが無いときも同じだけ時間をかけて false を返す
     async fn verify_password(&self, password: &str, hash: Option<String>) -> Result<bool> {
-        let _permit = self.hashing.acquire().await?;
+        let turn = self.turn().await?;
         let password = password.to_owned();
         tokio::task::spawn_blocking(move || {
+            let _turn = turn;
             let (hash, real) = match hash {
                 Some(h) => (h, true),
                 None => (dummy_hash().to_owned(), false),
@@ -1000,6 +1047,47 @@ mod tests {
         assert!(auth.check_session(&id).await.unwrap().is_none());
         let info = auth.user("miru").await.unwrap();
         assert!(info.has_password && info.last_login_at.is_some() && info.sessions == 0);
+    }
+
+    /// 盗まれたセッションを、使い続けるだけでいつまでも延ばせてはいけない
+    #[tokio::test]
+    async fn sessions_end_even_while_they_are_used() {
+        let (_dir, auth) = auth().await;
+        auth.add_user("miru", Role::Admin, Some("correct horse"))
+            .await
+            .unwrap();
+        let id = auth.login("miru", "correct horse").await.unwrap().unwrap();
+        let age = |days: i64| {
+            sqlx::query("UPDATE sessions SET created_at = ?, last_seen_at = 0")
+                .bind(now() - days * 86400)
+                .execute(&auth.pool)
+        };
+        age(89).await.unwrap();
+        assert!(auth.check_session(&id).await.unwrap().is_some());
+        let left: i64 = sqlx::query_scalar("SELECT expires_at FROM sessions")
+            .fetch_one(&auth.pool)
+            .await
+            .unwrap();
+        assert!(left <= now() + 86400, "残りは 1 日");
+        age(91).await.unwrap();
+        assert!(auth.check_session(&id).await.unwrap().is_none());
+    }
+
+    /// 計算を待つ要求がたまり続けて、正しい人のログインまで遅くなってはいけない
+    #[tokio::test]
+    async fn too_many_waiting_logins_are_refused() {
+        let (_dir, auth) = auth().await;
+        auth.add_user("miru", Role::Admin, Some("correct horse"))
+            .await
+            .unwrap();
+        let tries = (0..100).map(|_| auth.login("miru", "wrong password"));
+        let answers = futures_util::future::join_all(tries).await;
+        let busy = answers
+            .iter()
+            .filter(|a| matches!(a, Err(e) if matches!(kind(e), Some(AccountError::Busy))))
+            .count();
+        assert!((1..100).contains(&busy), "{busy}");
+        assert!(auth.login("miru", "correct horse").await.unwrap().is_some());
     }
 
     #[tokio::test]

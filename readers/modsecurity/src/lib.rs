@@ -33,15 +33,35 @@ const MAX_TEXT: usize = 512;
 static ITEM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\[([a-z_]+) "((?:[^"\\]|\\.)*)"\]"#).unwrap());
 
-/// 送信元: Apache の `[client 203.0.113.5:51234]`、ModSecurity の `[client 203.0.113.5]`、
-/// nginx の `, client: 203.0.113.5,`
-static CLIENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:\[client ([0-9A-Fa-f:.\[\]]+)\]|, client: ([0-9A-Fa-f:.]+),)").unwrap()
+/// 項目の並び。値の中に書かれた項目と取り違えないように、`unique_id` を含む最初の並びを使う
+static ITEMS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?:\[[a-z_]+ "(?:[^"\\]|\\.)*"\] ?)+"#).unwrap());
+
+/// nginx のエラーログの先頭から `ModSecurity: ` まで。ほかのエラーの行は、復号したパスなど
+/// 要求を送った側の文を含むので、行の途中の `ModSecurity: ` は信じない
+static NGINX_HEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} \[[a-z]+\] \d+#\d+: (?:\*\d+ )?(?:\[client ([0-9A-Fa-f:.]+)\] )?ModSecurity: ",
+    )
+    .unwrap()
 });
+
+/// Apache のエラーログの先頭から `ModSecurity: ` まで。角かっこの項目だけが並ぶ
+static APACHE_HEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\[(?:[^\[\]]|\[[0-9A-Fa-f:.]*\])*\] )+ModSecurity: ").unwrap()
+});
+
+/// Apache の `[client 203.0.113.5:51234]` と、ModSecurity の `[client 203.0.113.5]`
+static APACHE_CLIENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[client ([0-9A-Fa-f:.\[\]]+)\] ").unwrap());
+
+/// 項目の並びのすぐ後ろに nginx が書く送信元: `, client: 203.0.113.5,`
+static NGINX_CLIENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^, client: ([0-9A-Fa-f:.]+)(?:,|$)").unwrap());
 
 /// 遮断の状態コード: `Access denied with code 403 (phase 2)`
 static DENIED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"ModSecurity: Access denied with (?:code (\d{3})|connection close|redirection[^(]*)(?: \(phase (\d)\))?").unwrap()
+    Regex::new(r"^ModSecurity: Access denied with (?:code (\d{3})|connection close|redirection[^(]*)(?: \(phase (\d)\))?").unwrap()
 });
 
 /// nginx が後ろに付ける要求行: `request: "GET / HTTP/1.1"`
@@ -129,22 +149,15 @@ impl Parser for ModSecurityParser {
     }
 
     fn matches(&self, rec: &Record<'_>) -> bool {
-        self.programs().contains(&rec.env.program) && rec.env.msg.contains("ModSecurity: ")
+        self.programs().contains(&rec.env.program) && head(rec).is_some()
     }
 
     fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
-        let msg = rec.env.msg;
-        let at = msg
-            .find("ModSecurity: ")
-            .ok_or_else(|| ParseError::new("ModSecurity の行でない"))?;
-        let body = &msg[at..];
+        let head = head(rec).ok_or_else(|| ParseError::new("ModSecurity の行でない"))?;
+        let body = &rec.env.msg[head.end - "ModSecurity: ".len()..];
 
         let mut ev = LogEvent::from_record(rec, KIND);
-        let server = if rec.env.program.starts_with("nginx") {
-            "nginx"
-        } else {
-            "apache"
-        };
+        let server = if is_nginx(rec) { "nginx" } else { "apache" };
         ev.attr("server", server);
 
         if let Some(c) = DENIED.captures(body) {
@@ -164,15 +177,21 @@ impl Parser for ModSecurityParser {
             return Ok(vec![]);
         }
 
-        // 送信元は ModSecurity の手前 (Apache) か、後ろの nginx の項目にある
-        let client = CLIENT
-            .captures_iter(msg)
-            .find_map(|c| c.get(1).or(c.get(2)).and_then(|m| parse_ip(m.as_str())));
-        ev.src_ip = client;
+        let items = ITEMS
+            .find_iter(body)
+            .find(|m| m.as_str().contains("[unique_id \""))
+            .or_else(|| ITEMS.find(body));
+        let (items, tail) = items.map_or(("", ""), |m| (m.as_str(), &body[m.end()..]));
+
+        // nginx は `[client …]` を付けないことがある。そのときは項目の後ろの送信元を使う
+        ev.src_ip = head.client.or_else(|| {
+            let c = NGINX_CLIENT.captures(tail).filter(|_| server == "nginx")?;
+            c[1].parse().ok()
+        });
         ev.proto = Some("tcp".to_owned());
 
         let mut tags = Vec::new();
-        for c in ITEM.captures_iter(body) {
+        for c in ITEM.captures_iter(items) {
             let value = unescape(&c[2]);
             match &c[1] {
                 "id" => {
@@ -206,7 +225,7 @@ impl Parser for ModSecurityParser {
         if !tags.is_empty() {
             ev.attr("tags", tags.join(" "));
         }
-        if let Some(c) = REQUEST.captures(body) {
+        if let Some(c) = REQUEST.captures(tail) {
             ev.attr("request", clip(&unescape(&c[1])));
         }
         Ok(vec![ev])
@@ -215,6 +234,39 @@ impl Parser for ModSecurityParser {
     fn fields(&self) -> &'static [FieldSpec] {
         FIELDS
     }
+}
+
+/// 行の先頭から `ModSecurity: ` まで
+struct Head {
+    end: usize,
+    client: Option<IpAddr>,
+}
+
+fn is_nginx(rec: &Record<'_>) -> bool {
+    rec.env.program.starts_with("nginx")
+}
+
+/// ModSecurity が書いた行なら、その先頭。ほかのエラーの行なら `None`
+fn head(rec: &Record<'_>) -> Option<Head> {
+    let msg = rec.env.msg;
+    if is_nginx(rec) {
+        let c = NGINX_HEAD.captures(msg)?;
+        let client = c.get(1).and_then(|m| m.as_str().parse().ok());
+        return Some(Head {
+            end: c.get(0)?.end(),
+            client,
+        });
+    }
+    let m = APACHE_HEAD.find(msg)?;
+    // 最後の `[client …]` は ModSecurity が書いたもので、ポートが付かない
+    let client = APACHE_CLIENT
+        .captures_iter(m.as_str())
+        .last()
+        .and_then(|c| parse_ip(&c[1]));
+    Some(Head {
+        end: m.end(),
+        client,
+    })
 }
 
 /// `203.0.113.5`、`203.0.113.5:51234`、`[2001:db8::1]:51234`、`2001:db8::1`

@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -396,7 +396,7 @@ fn private_dir(dir: &Path) -> Result<()> {
 }
 
 /// 持ち主だけが読めるファイルを作る。`body` があれば新しく作って書き、無ければ、あるものを残す
-fn private_file(path: &Path, body: Option<&[u8]>) -> Result<()> {
+pub(crate) fn private_file(path: &Path, body: Option<&[u8]>) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).create_new(body.is_some());
     #[cfg(unix)]
@@ -680,7 +680,7 @@ fn mask(value: &mut Value) {
 
 /// 接続の枠。待ち受けるアドレスの全部で分け合う
 #[derive(Debug)]
-struct Slots {
+pub(crate) struct Slots {
     total: usize,
     per_address: usize,
     used: Mutex<Used>,
@@ -701,7 +701,7 @@ struct Slot {
 }
 
 impl Slots {
-    fn new(total: usize, per_address: usize) -> Arc<Self> {
+    pub(crate) fn new(total: usize, per_address: usize) -> Arc<Self> {
         Arc::new(Slots {
             total,
             per_address,
@@ -710,11 +710,7 @@ impl Slots {
     }
 
     fn take(self: &Arc<Self>, peer: IpAddr) -> io::Result<Slot> {
-        // IPv6 では 1 台がアドレスをいくつでも使えるので、/64 を 1 つと数える
-        let address = match peer.to_canonical() {
-            IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64)),
-            ip => ip,
-        };
+        let address = crate::attempts::sender(peer);
         let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         let mine = used.by_address.get(&address).copied().unwrap_or(0);
         if mine >= self.per_address || used.by_address.values().sum::<usize>() >= self.total {
@@ -749,18 +745,18 @@ impl Drop for Slot {
     }
 }
 
-/// 枠を持ち、決めた長さを過ぎると読み書きが失敗する接続
-struct Connection {
+/// 枠を持ち、決めた長さ (あれば) を過ぎると読み書きが失敗する接続
+pub(crate) struct Connection {
     stream: TcpStream,
-    end: Pin<Box<Sleep>>,
+    end: Option<Pin<Box<Sleep>>>,
     _slot: Slot,
 }
 
 impl Connection {
     fn check_time(&mut self, cx: &mut TaskContext<'_>) -> io::Result<()> {
-        match self.end.as_mut().poll(cx) {
-            Poll::Ready(()) => Err(io::ErrorKind::TimedOut.into()),
-            Poll::Pending => Ok(()),
+        match self.end.as_mut().map(|end| end.as_mut().poll(cx)) {
+            Some(Poll::Ready(())) => Err(io::ErrorKind::TimedOut.into()),
+            _ => Ok(()),
         }
     }
 }
@@ -797,10 +793,11 @@ impl AsyncWrite for Connection {
 
 /// 接続の数と長さを抑える。TLS の握手より前に数える
 #[derive(Clone)]
-struct Limited<A> {
-    inner: A,
-    slots: Arc<Slots>,
-    time: Duration,
+pub(crate) struct Limited<A> {
+    pub(crate) inner: A,
+    pub(crate) slots: Arc<Slots>,
+    /// 1 つの接続の長さの上限
+    pub(crate) time: Option<Duration>,
 }
 
 impl<A, S> Accept<TcpStream, S> for Limited<A>
@@ -821,7 +818,7 @@ where
             Ok(slot) => {
                 let connection = Connection {
                     stream,
-                    end: Box::pin(tokio::time::sleep(self.time)),
+                    end: self.time.map(|time| Box::pin(tokio::time::sleep(time))),
                     _slot: slot,
                 };
                 Box::pin(self.inner.accept(connection, service))
@@ -851,6 +848,7 @@ async fn listen(
         .keep_alive(false)
         .header_read_timeout(header_timeout);
     let service = router.into_make_service();
+    let time = Some(time);
     match tls {
         Some(tls) => {
             let inner = axum_server::tls_rustls::RustlsAcceptor::new(tls);

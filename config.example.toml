@@ -81,6 +81,12 @@ root = "/var/log/hell-mon-sources/web1"
 # [geoip.homes]                                            # ホストごとの場所。ここに無いホストは home に集まる
 # web1 = { lat = 50.11, lon = 8.68, label = "Frankfurt" }
 
+# 自動遮断の長さ (時間)。ログには書かれないので、サーバーの側で変えたときはここにも同じ値を書く。
+# 「遮断」の画面の解除予定に使うだけで、サーバーの遮断は変わらない。書かなければ 24 時間として計算する
+# [blocks]
+# webscan_hours = 24    # Web の探査の自動遮断。1 から 720
+# portscan_hours = 24   # ポートの走査の自動遮断。1 から 720
+
 # MCP サーバー (hell-mon mcp と serve の /mcp)。書かなければ下の既定で動く
 # [mcp]
 # max_output_chars = 50000   # 1 回の結果の長さの上限 (文字数)。大きくすると 1 回に読めるイベントが増える。

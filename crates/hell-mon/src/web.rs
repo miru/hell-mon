@@ -7,12 +7,14 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::net::IpAddr;
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{ConnectInfo, Extension, FromRequestParts, Path, Query, Request, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -28,10 +30,11 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
 use utoipa_swagger_ui::SwaggerUi;
 
-use axum_server::tls_rustls::RustlsConfig;
+use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 
 use crate::audit::{AuditStatus, AuditWatch};
 use crate::auth::{AccountError, Auth, Principal, Role, SESSION_COOKIE, SESSION_SECONDS};
+use crate::blocks::{BlockArgs, BlockPage, BlockSearch};
 use crate::config::Listen;
 use crate::filter::{self, Column, Field, Filter};
 use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Place};
@@ -40,9 +43,18 @@ use crate::query::{
     attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, HostInfo,
     Invalid, IpProfile, Metric, ParseErrorRow, PipelineStatus, Queries, Summary, TimeRange,
 };
+use crate::receive::{Limited, Slots};
 use crate::reputation::{IpReputation, Reputation};
 
 mod account;
+
+/// 同時につなげる数。ブラウザは 1 つの画面で 6 本まで使う
+const MAX_CONNECTIONS: usize = 128;
+const MAX_PER_ADDRESS: usize = 32;
+/// つないでから、最初の要求の頭が届くまで
+const FIRST_REQUEST: Duration = Duration::from_secs(10);
+/// 次の要求の頭が届くまで。過ぎたら切る (使うときにブラウザがつなぎ直す)
+const NEXT_REQUEST: Duration = Duration::from_secs(60);
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../web/dist"]
@@ -73,7 +85,7 @@ pub struct AppState {
 #[openapi(
     info(title = "hell-mon API", description = "placeholder"),
     paths(
-        summary, aggregate, geo_map, geo_lookup, reputations, events, event, ip_profile,
+        summary, aggregate, blocks, geo_map, geo_lookup, reputations, events, event, ip_profile,
         ip_reputation, sources, hosts, audit, stream,
         session, login, logout,
         account::me, account::change_password, account::end_my_sessions,
@@ -85,6 +97,7 @@ pub struct AppState {
     modifiers(&ApiDocExtras),
     tags(
         (name = "集計", description = "件数の要約と、切り口ごとの集計"),
+        (name = "遮断", description = "遮断されたアドレス。個別か範囲か、解除の予定、理由"),
         (name = "地図", description = "送信元アドレスの国と都市 (GeoIP)"),
         (name = "評判", description = "送信元アドレスの評判 (VirusTotal)。赤・黄・緑の 3 段"),
         (name = "イベント", description = "1 件ずつのイベント"),
@@ -135,6 +148,7 @@ pub fn router(state: AppState) -> Router {
     let data = Router::new()
         .route("/summary", get(summary))
         .route("/aggregate", get(aggregate))
+        .route("/blocks", get(blocks))
         .route("/geo/map", get(geo_map))
         .route("/geo/lookup", get(geo_lookup))
         .route("/reputation", get(reputations))
@@ -230,24 +244,55 @@ pub async fn serve(
             handle.graceful_shutdown(Some(Duration::from_secs(3)));
         }
     });
+    let slots = Slots::new(MAX_CONNECTIONS, MAX_PER_ADDRESS);
     let mut servers = tokio::task::JoinSet::new();
     for (listener, is_tls) in listeners {
-        let handle = handle.clone();
-        match (&tls, is_tls) {
-            (Some(tls), true) => {
-                let server = axum_server::from_tcp_rustls(listener, tls.clone())?.handle(handle);
-                servers.spawn(server.serve(secure.clone().into_make_service()));
-            }
-            _ => {
-                let server = axum_server::from_tcp(listener)?.handle(handle);
-                servers.spawn(server.serve(plain.clone().into_make_service()));
-            }
-        }
+        let router = if is_tls { &secure } else { &plain };
+        servers.spawn(answer(
+            listener,
+            tls.clone().filter(|_| is_tls),
+            router.clone(),
+            slots.clone(),
+            (FIRST_REQUEST, NEXT_REQUEST),
+            handle.clone(),
+        ));
     }
     while let Some(done) = servers.join_next().await {
         done??;
     }
     Ok(())
+}
+
+/// 1 つのアドレスで配る。つなぐだけで何も送らない相手に、接続を使い切らせない。
+/// `first` と `next` は、最初の要求と次の要求の頭を待つ長さ
+async fn answer(
+    listener: std::net::TcpListener,
+    tls: Option<RustlsConfig>,
+    router: Router,
+    slots: Arc<Slots>,
+    (first, next): (Duration, Duration),
+    handle: axum_server::Handle<SocketAddr>,
+) -> std::io::Result<()> {
+    let mut server = axum_server::from_tcp(listener)?
+        .first_request_timeout(first)
+        .handle(handle);
+    server.http_builder().http1().header_read_timeout(next);
+    // HTTP/2 では、応えなくなった相手だけを切る
+    server.http_builder().http2().keep_alive_interval(next);
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    // 新着の流れ (SSE) は開いたままにするので、接続の長さは決めない
+    let time = None;
+    match tls {
+        Some(tls) => {
+            let inner = RustlsAcceptor::new(tls);
+            let server = server.acceptor(Limited { inner, slots, time });
+            server.serve(service).await
+        }
+        None => {
+            let server = server.map(|inner| Limited { inner, slots, time });
+            server.serve(service).await
+        }
+    }
 }
 
 /// 知らない名前あての要求を断り、応答に安全のためのヘッダーを付ける。
@@ -270,15 +315,24 @@ async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Respo
                 .iter()
                 .any(|a| a.eq_ignore_ascii_case(h))
     });
-    if !allowed {
-        return ApiError(
-            StatusCode::FORBIDDEN,
-            "この名前では開けない。アドレスで開くか、設定の allowed_hosts に名前を足す".into(),
+    let path = req.uri().path();
+    let data = path.starts_with("/api/v1") || path.starts_with("/mcp");
+    let mut res = if !allowed {
+        ApiError::forbidden(
+            "この名前では開けない。アドレスで開くか、設定の allowed_hosts に名前を足す",
         )
-        .into_response();
-    }
-    let mut res = next.run(req).await;
+        .into_response()
+    } else if data && from_another_page(&req) {
+        ApiError::forbidden("ほかのページからは使えない").into_response()
+    } else {
+        next.run(req).await
+    };
     let headers = res.headers_mut();
+    if data {
+        // ログの中身を、ブラウザや途中のキャッシュに残さない
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
@@ -295,6 +349,16 @@ async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Respo
         HeaderValue::from_static("no-referrer"),
     );
     res
+}
+
+/// ほかのサイトか、同じマシンの別のポートのページが、利用者のブラウザに送らせた要求か。
+/// リンクで開いただけのものは数えない。ブラウザでない相手は `Sec-Fetch-Site` を送らない
+fn from_another_page(req: &Request) -> bool {
+    let is = |name: &str, value: &str| req.headers().get(name).is_some_and(|v| v == value);
+    let link = req.method() == Method::GET
+        && is("sec-fetch-mode", "navigate")
+        && is("sec-fetch-dest", "document");
+    (is("sec-fetch-site", "cross-site") || is("sec-fetch-site", "same-site")) && !link
 }
 
 /// `Host` ヘッダーからポートと IPv6 の角かっこを外す
@@ -425,6 +489,7 @@ impl From<anyhow::Error> for ApiError {
                 AccountError::Invalid(_) => StatusCode::BAD_REQUEST,
                 AccountError::NotFound(_) => StatusCode::NOT_FOUND,
                 AccountError::Conflict(_) => StatusCode::CONFLICT,
+                AccountError::Busy => StatusCode::SERVICE_UNAVAILABLE,
             };
             return ApiError(status, e.to_string());
         }
@@ -664,6 +729,71 @@ async fn aggregate(
         limit,
     };
     Ok(Json(state.queries.aggregate(range, &query).await?))
+}
+
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)]
+struct BlocksParams {
+    /// 遮断した相手。アドレス (`203.0.113.5`。それを含む /24 や /64 の遮断も当たる)、
+    /// 範囲 (`203.0.113.0/24`)、先頭の部分 (`203.0.113.`) のどれか
+    ip: Option<String>,
+    /// `webscan` `portscan` `scanblock` `geoblock` (カンマ区切り)。`auto` (既定) は期限のある
+    /// 自動遮断 (webscan と portscan)、`all` はすべて
+    mechanism: Option<String>,
+    /// `address` (個別)、`net` (/24 か /64)、`list` (一覧による遮断)
+    scope: Option<String>,
+    /// `active` (遮断中)、`expired` (期限切れ)、`lifted` (手で解除)、`replaced` (登録し直し)、
+    /// `listed` (期限の無い一覧)
+    status: Option<String>,
+    /// 遮断したサーバー (`/hosts` の `host`)
+    host: Option<String>,
+    /// 相手の国。ISO 3166-1 の 2 文字。GeoIP のデータベースが要る
+    country: Option<String>,
+    /// 返す件数。既定は 100、最大 1000
+    limit: Option<i64>,
+    /// 先頭から飛ばす件数。続きは前の結果の `next_offset` を渡して読む
+    offset: Option<i64>,
+}
+
+/// 遮断されたアドレスの検索
+///
+/// 期間の中で遮断された相手を新しい順に返す。1 つのアドレスか範囲 (/24、/64) か、遮断した時刻、
+/// 解除の予定、今の状態、遮断した理由が分かる。
+///
+/// nftables の今の中身は見ておらず、ログからの推定である。解除の予定は、遮断した時刻に遮断の長さ
+/// (`hours`。設定の `[blocks]`) を足したもので、webscan は起動し直したときの残り時間の記録が
+/// あればそれに合わせる。sudo の `nft delete element` での解除は `lifted` になる。nftables の
+/// 読み直しや再起動で消えた portscan の登録と、sudo を通さない解除は分からない。
+#[utoipa::path(
+    get, path = "/api/v1/blocks", tag = "遮断",
+    params(RangeParams, BlocksParams),
+    responses(
+        (status = 200, body = BlockPage),
+        (status = 400, body = ErrorBody, description = "指定の誤り"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
+async fn blocks(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<BlockPage> {
+    let mut params = Params(params);
+    let range = params.range()?;
+    let search = BlockSearch::new(BlockArgs {
+        ip: params.take("ip"),
+        mechanism: params.take("mechanism"),
+        scope: params.take("scope"),
+        status: params.take("status"),
+        host: params.take("host"),
+        country: params.take("country"),
+        limit: params.take_int("limit")?,
+        offset: params.take_int("offset")?,
+    })?;
+    params.finish()?;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    Ok(Json(state.queries.blocks(range, &search, now).await?))
 }
 
 #[derive(IntoParams)]
@@ -1129,17 +1259,28 @@ pub(crate) async fn describe_sources(
 )]
 async fn stream(
     State(state): State<AppState>,
+    who: Option<Extension<Principal>>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     // 取り込みは別のプロセスでもよい。データベースの最後の id を見て、増えた分を送る
     let start = state.queries.last_event_id().await?;
-    let stream = stream::unfold((state.queries, start), |(queries, after)| async move {
+    let who = who.map(|Extension(who)| who);
+    let stream = stream::unfold((state, who, start), |(state, who, after)| async move {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            match queries.events_after(after, 200).await {
+            // ログアウトした後や、止められた後まで流し続けない
+            match state.auth.still_valid(who.as_ref()).await {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(e) => {
+                    tracing::warn!("認証を確かめられない: {e:#}");
+                    return None;
+                }
+            }
+            match state.queries.events_after(after, 200).await {
                 Ok((events, count, last)) if count > 0 => {
                     let body = json!({ "count": count, "last_id": last, "events": events });
                     let event = Event::default().event("batch").data(body.to_string());
-                    return Some((Ok(event), (queries, last)));
+                    return Some((Ok(event), (state, who, last)));
                 }
                 Ok(_) => {}
                 Err(e) => tracing::warn!("新着を読めない: {e:#}"),
@@ -1198,7 +1339,7 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
 /// 画面のログイン
 ///
 /// ユーザー名とパスワードが正しければ、セッションのクッキーを返す。セッションは最後に使ってから
-/// 30 日で切れ、`serve` を再起動しても残る。ブラウザの画面のための入口で、スクリプトはトークンを
+/// 30 日、長くてもログインから 90 日で切れ、`serve` を再起動しても残る。ブラウザの画面のための入口で、スクリプトはトークンを
 /// `Authorization` ヘッダーで送ればよい。
 #[utoipa::path(
     post, path = "/api/v1/session", tag = "認証",
@@ -1207,23 +1348,23 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
         (status = 204, description = "ログインした。クッキーが付く"),
         (status = 400, body = ErrorBody, description = "本文の形が違う"),
         (status = 401, body = ErrorBody, description = "ユーザー名かパスワードが違う"),
+        (status = 429, body = ErrorBody, description = "間違えた回数が多すぎる。`Retry-After` の秒だけ待つ"),
+        (status = 503, body = ErrorBody, description = "混み合っている"),
     )
 )]
 async fn login(
     State(state): State<AppState>,
+    peer: Peer,
     body: Result<Json<LoginBody>, JsonRejection>,
-) -> Result<Response, ApiError> {
+) -> axum::response::Result<Response> {
     let Json(body) = body.map_err(|_| {
         ApiError::bad_request("本文は {\"username\": \"…\", \"password\": \"…\"} の JSON にする")
     })?;
-    if !state.auth.required().await? {
+    if !state.auth.required().await.map_err(ApiError::from)? {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    match state
-        .auth
-        .login(body.username.trim(), &body.password)
-        .await?
-    {
+    let login = state.auth.login(body.username.trim(), &body.password);
+    match guess(&state, peer, login).await? {
         Some(id) => Ok((
             StatusCode::NO_CONTENT,
             [(
@@ -1238,9 +1379,47 @@ async fn login(
             Err(ApiError(
                 StatusCode::UNAUTHORIZED,
                 "ユーザー名かパスワードが違う".into(),
-            ))
+            )
+            .into())
         }
     }
+}
+
+/// つないできた相手のアドレス
+struct Peer(IpAddr);
+
+impl<S: Send + Sync> FromRequestParts<S> for Peer {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        Ok(Peer(
+            peer.map_or(Ipv4Addr::UNSPECIFIED.into(), |p| p.0.ip()),
+        ))
+    }
+}
+
+/// パスワードを確かめる。同じ送信元が間違え続けていれば、確かめずに断る
+async fn guess<T>(
+    state: &AppState,
+    Peer(peer): Peer,
+    check: impl Future<Output = anyhow::Result<Option<T>>>,
+) -> axum::response::Result<Option<T>> {
+    if let Err(wait) = state.auth.attempts.start(peer) {
+        let mut res = ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "間違えた回数が多すぎる。しばらく待ってから試す".into(),
+        )
+        .into_response();
+        let wait = HeaderValue::from(wait.as_secs().max(1));
+        res.headers_mut().insert(header::RETRY_AFTER, wait);
+        return Err(res.into());
+    }
+    let done = check.await;
+    if !matches!(done, Ok(None)) {
+        state.auth.attempts.forgive(peer);
+    }
+    Ok(done.map_err(ApiError::from)?)
 }
 
 /// 画面のログアウト
@@ -1303,6 +1482,55 @@ async fn asset(method: Method, uri: Uri) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// つないだまま要求を送らない相手が、ほかの人の分の接続まで使い切れない
+    #[tokio::test]
+    async fn idle_connections_are_counted_and_closed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let short = Duration::from_millis(400);
+        // 答えの途中のものは、待つ長さを過ぎても切らない
+        let slow = move || async move {
+            tokio::time::sleep(short * 3).await;
+            "done"
+        };
+        let router = Router::new().route("/", get(|| async { "ok" }));
+        tokio::spawn(answer(
+            listener,
+            None,
+            router.route("/slow", get(slow)),
+            Slots::new(8, 2),
+            (short, short),
+            axum_server::Handle::new(),
+        ));
+        let ask = |text: &'static str| async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(text.as_bytes()).await.ok();
+            let mut out = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out))
+                .await
+                .expect("切られない")
+                .ok();
+            String::from_utf8(out).unwrap()
+        };
+        let idle = [
+            tokio::spawn(ask("")),
+            tokio::spawn(ask("GET / HTTP/1.1\r\nhost: x\r\n")),
+        ];
+        tokio::time::sleep(short / 2).await;
+        let get = "GET / HTTP/1.1\r\nhost: x\r\n\r\n";
+        assert_eq!(ask(get).await, "", "1 つのアドレスから 2 つまで");
+        for idle in idle {
+            assert!(!idle.await.unwrap().contains("200 OK"));
+        }
+        // 切られた分の枠は戻り、答えた後に次を送らない接続も切られる
+        assert!(ask(get).await.ends_with("ok"));
+        let slow = ask("GET /slow HTTP/1.1\r\nhost: x\r\n\r\n").await;
+        assert!(slow.ends_with("done"), "{slow}");
+    }
 
     #[test]
     fn reads_host_names() {

@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
@@ -140,6 +140,9 @@ impl Default for Settings {
     }
 }
 
+/// 応答の大きさ (バイト) の上限。ふつうは数十 KB
+const MAX_REPORT: usize = 4 * 1024 * 1024;
+
 struct Cached {
     level: Option<Level>,
     checked_at: i64,
@@ -187,6 +190,8 @@ impl Reputation {
     fn with_api_base(pool: SqlitePool, settings: Settings, api_base: &str) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            // 転送に付いていくと、API キーのヘッダーを別の相手に渡すことがある
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("hell-mon/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("HTTP クライアントを作れる");
@@ -330,7 +335,7 @@ impl Reputation {
         if self.blocked() || !self.reserve(day_limit).await? {
             return Ok(None);
         }
-        let response = self
+        let mut response = self
             .client
             .get(format!("{}/ip_addresses/{ip}", self.api_base))
             .header("x-apikey", key.expose())
@@ -342,7 +347,12 @@ impl Reputation {
         let status = response.status().as_u16();
         let level = match status {
             200 => {
-                let report: Report = response.json().await.context("応答を読めない")?;
+                let mut body = Vec::new();
+                while let Some(part) = response.chunk().await.context("応答を読めない")? {
+                    body.extend_from_slice(&part);
+                    ensure!(body.len() <= MAX_REPORT, "応答が大きすぎる");
+                }
+                let report: Report = serde_json::from_slice(&body).context("応答を読めない")?;
                 let stats = report.data.attributes.last_analysis_stats;
                 Some(Level::from_stats(stats.malicious, stats.suspicious))
             }

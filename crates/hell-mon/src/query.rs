@@ -21,6 +21,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use utoipa::ToSchema;
 
+use crate::blocks::BlockHours;
 use crate::filter::{Field, Filter};
 use crate::geo::{Geo, GeoMap, Place};
 
@@ -390,14 +391,23 @@ pub struct ParseErrorRow {
 /// 国や都市にまとめ直すときに、送信元アドレスごとに読む行の上限
 const GEO_ROWS: i64 = 200_000;
 
-const NO_GEOIP: &str = "GeoIP のデータベースが無いので、国と都市 (country、city) は使えない。\
+pub(crate) const NO_GEOIP: &str =
+    "GeoIP のデータベースが無いので、国と都市 (country、city) は使えない。\
                         設定ファイルの [geoip] database を確かめること";
+
+/// 「最後のログ」に数える時刻の上限 (UNIX 時刻のミリ秒)。時刻は送り元が決めるので、先の時刻の行を
+/// 数えると、1 行送っておくだけでログの途絶を隠せる。時計のずれの分だけ先まで許す
+fn newest_believable() -> i64 {
+    (OffsetDateTime::now_utc().unix_timestamp() + 600) * 1000
+}
 
 /// 問い合わせの入口
 #[derive(Debug, Clone)]
 pub struct Queries {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
     geo: Arc<Geo>,
+    /// 自動遮断の長さ。解除の予定の計算に使う ([`crate::blocks`])
+    pub(crate) block_hours: BlockHours,
 }
 
 impl Queries {
@@ -406,7 +416,14 @@ impl Queries {
         Queries {
             pool,
             geo: Arc::new(Geo::disabled()),
+            block_hours: BlockHours::default(),
         }
+    }
+
+    /// 自動遮断の長さを、サーバーの設定に合わせる
+    pub fn with_block_hours(mut self, hours: BlockHours) -> Self {
+        self.block_hours = hours;
+        self
     }
 
     /// 国と都市を引くための GeoIP を持たせる
@@ -760,7 +777,8 @@ impl Queries {
         .bind(range.to * 1000)
         .fetch_one(&self.pool)
         .await?;
-        let last: Option<i64> = sqlx::query_scalar("SELECT MAX(ts) FROM events")
+        let last: Option<i64> = sqlx::query_scalar("SELECT MAX(ts) FROM events WHERE ts <= ?")
+            .bind(newest_believable())
             .fetch_one(&self.pool)
             .await?;
 
@@ -909,8 +927,9 @@ impl Queries {
                     .fetch_one(&self.pool)
                     .await?;
             let last: Option<i64> =
-                sqlx::query_scalar("SELECT MAX(ts) FROM events WHERE host IS ?")
+                sqlx::query_scalar("SELECT MAX(ts) FROM events WHERE host IS ? AND ts <= ?")
                     .bind(&host)
+                    .bind(newest_believable())
                     .fetch_one(&self.pool)
                     .await?;
             out.push(HostInfo {

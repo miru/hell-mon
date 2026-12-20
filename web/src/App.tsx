@@ -8,6 +8,7 @@ import { Login } from "./components/Login";
 import { RepDefs } from "./components/Rep";
 import { reconnect, touchNow, useBatches, useLive } from "./live";
 import { useLoc } from "./nav";
+import { BlocksPage } from "./pages/BlocksPage";
 import { EventsPage } from "./pages/EventsPage";
 import { IpPage } from "./pages/IpPage";
 import { MapPage } from "./pages/MapPage";
@@ -69,6 +70,7 @@ function Dashboard() {
   let page = <Overview />;
   if (path.startsWith("/ip/")) page = <IpPage ip={decodeURIComponent(path.slice(4))} />;
   else if (path === "/events") page = <EventsPage />;
+  else if (path === "/blocks") page = <BlocksPage />;
   else if (path === "/map") page = <MapPage />;
   else if (path === "/account") page = <AccountPage />;
 

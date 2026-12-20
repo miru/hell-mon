@@ -25,6 +25,15 @@ RULES = ["UFW BLOCK", "nft scanblock in", "nft geoblock in"]
 USERS = ["root", "admin", "ubuntu", "test", "oracle", "postgres", "git", "pi", "user", "deploy"]
 PATHS_OK = ["/", "/novels/", "/novels/?page=2", "/feed.xml", "/css/site.css", "/favicon.ico", "/about/"]
 PATHS_SCAN = ["/wp-login.php", "/.env", "/.git/config", "/phpmyadmin/", "/admin/", "/cgi-bin/luci", "/xmlrpc.php"]
+# 自動遮断 (webscan) の印ごとの、登録までの回数と、要求されるパス
+WEBSCAN = {
+    "probe": (3, 404, PATHS_SCAN),
+    "trap": (1, 404, ["/HNAP1", "/boaform/admin/formLogin", "/GponForm/diag_Form", "/cgi-bin/luci/;stok=/locale"]),
+    "attack": (1, 444, ["/login", "/search", "/api/items"]),
+}
+CRS = [("942100", "SQL Injection Attack Detected via libinjection"), ("930120", "OS File Access Attempt"),
+       ("932160", "Remote Command Execution: Unix Shell Code Found")]
+BAN = timedelta(hours=24)
 AGENTS = ["Mozilla/5.0 (Macintosh)", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36", "curl/8.5.0", "zgrab/0.x"]
 COMMANDS = ["/usr/bin/systemctl status rsyslog", "/usr/bin/journalctl -u nginx -n 50", "/usr/sbin/nft list ruleset", "/usr/bin/apt update"]
 
@@ -50,6 +59,7 @@ def main():
     scanners += [f"2001:db8::{rnd.randint(1, 0xffff):x}" for _ in range(8)]
     weights = [1 / (i + 1) ** 0.9 for i in range(len(scanners))]
     brute = scanners[:6]
+    scanned = {}  # ポートの走査で遮断した送信元 -> 遮断した時刻
 
     minute = start
     while minute < now:
@@ -65,6 +75,16 @@ def main():
             port = rnd.choices(PORTS, PORT_WEIGHTS)[0]
             proto = "UDP" if port in (5060, 123, 53) else "TCP"
             rule = rnd.choices(RULES + ["nft portscan ban"], [10, 5, 4, 1])[0]
+            if rule == "nft portscan ban":
+                # 遮断中の送信元は捨てられるので、期限まではもう一度登録されない
+                net = src.rsplit("::" if ":" in src else ".", 1)[0]
+                if any(ts - scanned.get(key, start - BAN) < BAN for key in (src, net)):
+                    rule = "UFW BLOCK"
+                elif ":" in src or rnd.random() < 0.1:
+                    scanned[net] = ts
+                    rule = "nft portscan net"
+                else:
+                    scanned[src] = ts
             sev = "kern.warning" if rule == "UFW BLOCK" else "kern.info"
             src_key, dst = ("SRC", DST) if ":" not in src else ("SRC", "2001:db8:1::20")
             tail = "WINDOW=1024 RES=0x00 SYN URGP=0" if proto == "TCP" else "LEN=37"
@@ -102,6 +122,8 @@ def main():
                  f'{rnd.randint(0, 9000)} "-" "{rnd.choice(AGENTS)}"')
         minute += timedelta(minutes=1)
 
+    webscan(random.Random(args.seed + 1), emit, start, now)
+
     total = 0
     for (day, program), rows in sorted(lines.items()):
         path = args.out / day / f"{program}.log"
@@ -112,6 +134,42 @@ def main():
             f.writelines(text + "\n" for _, text in rows)
         total += len(rows)
     print(f"{total} 行を {args.out} に書いた")
+
+
+def webscan(rnd, emit, start, now):
+    """Web の探査と攻撃、その自動遮断、ときどき手での解除"""
+    banned = {}  # 送信元か /24 -> 遮断した時刻
+    ts = start
+    while (ts := ts + timedelta(minutes=rnd.randint(20, 150))) < now:
+        net = rnd.choice(["203.0.113", "198.51.100", "192.0.2"])
+        src = f"{net}.{rnd.randint(61, 254)}" if rnd.random() < 0.9 else f"2001:db8:{rnd.randint(1, 99):x}:1::5"
+        v6 = ":" in src
+        target = src[:-1] + "/64" if v6 else src
+        if any(ts - banned.get(key, start - BAN) < BAN for key in (target, net)):
+            continue
+        cls = rnd.choices(list(WEBSCAN), [6, 3, 2])[0]
+        hits, status, paths = WEBSCAN[cls]
+        for path in rnd.sample(paths, hits):
+            ts += timedelta(seconds=1)
+            emit(ts, "webscan", f'local7.info webscan {src} {cls} {status} 443 "GET {path}"')
+            if cls == "attack":
+                rule, msg = rnd.choice(CRS)
+                emit(ts, "nginx-error", f'local5.err nginx-error: {ts:%Y/%m/%d %H:%M:%S} [error] 1234#1234: *56 [client {src}] '
+                     f'ModSecurity: Access denied with code 444 (phase 2). Matched "Operator `Rx\' with parameter `x\' against '
+                     f'variable `ARGS:q\' (Value: `1\' ) [file "/etc/nginx/modsec/rules.conf"] [line "1"] [id "{rule}"] [rev ""] '
+                     f'[msg "{msg}"] [data ""] [severity "2"] [ver "OWASP_CRS/4.0.0"] [maturity "0"] [accuracy "0"] '
+                     f'[hostname "{DST}"] [uri "{path}"] [unique_id "{int(ts.timestamp())}.1"] [ref ""], client: {src}, '
+                     f'server: example.com, request: "GET {path}?q=1 HTTP/1.1", host: "example.com"')
+        ts += timedelta(seconds=1)
+        banned[target] = ts
+        emit(ts, "webscan-ban", f"daemon.info webscan-ban[1025] [webscan ban] SRC={target} CLASS={cls} HITS={hits}")
+        near = [key for key, at in banned.items() if key.startswith(net + ".") and ts - at < BAN]
+        if not v6 and len(near) >= 2 and rnd.random() < 0.5:
+            banned[net] = ts
+            emit(ts, "webscan-ban", f"daemon.info webscan-ban[1025] [webscan net] SRC={net}.0/24 SOURCES={len(near)}")
+        elif not v6 and rnd.random() < 0.12:
+            emit(ts + timedelta(minutes=12), "sudo", "authpriv.notice sudo:     miru : TTY=pts/0 ; PWD=/home/miru ; USER=root ; "
+                 f"COMMAND=/usr/sbin/nft delete element inet webscan ban4 {{ {src} }}")
 
 
 def poisson(rnd, mean):
