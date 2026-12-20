@@ -31,7 +31,8 @@ if last=$(date -v-1m +%Y-%m 2>/dev/null); then :; else last=$(date -d "$(date +%
 for month in "$this" "$last"; do
     url="https://download.db-ip.com/free/dbip-city-lite-$month.mmdb.gz"
     echo "取得: $url" >&2
-    if curl -fL --retry 2 -o "$tmp.gz" "$url"; then
+    # 転送された先でも、暗号化していない経路では取らない
+    if curl --proto '=https' -fL --retry 2 -o "$tmp.gz" "$url"; then
         gunzip -c "$tmp.gz" > "$tmp"
         # 途中で切れたファイルを置かないように、大きさを確かめてから入れ替える
         size=$(wc -c < "$tmp")

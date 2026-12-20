@@ -678,6 +678,70 @@ async fn streams_end_with_the_login() {
     assert!(ends(by_token).await.is_ok(), "トークンを消した");
 }
 
+/// ほかのページから、利用者のブラウザを使って API を呼べない。認証なしで動いているときと、
+/// 同じマシンの別のポートのページ (same-site なので、クッキーが付く) のため
+#[tokio::test]
+async fn other_pages_cannot_call_the_api() {
+    let (_dir, app) = app().await;
+    let send = |method: &'static str, path: &'static str, site: &str, mode: &str, dest: &str| {
+        let req = request(method, path)
+            .header("sec-fetch-site", site)
+            .header("sec-fetch-mode", mode)
+            .header("sec-fetch-dest", dest)
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move { send(&app, req).await.status() }
+    };
+    let path = "/api/v1/summary";
+    for site in ["cross-site", "same-site"] {
+        for (method, path) in [
+            ("GET", path),
+            ("DELETE", "/api/v1/session"),
+            ("POST", "/mcp"),
+        ] {
+            let status = send(method, path, site, "no-cors", "empty").await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} {site}");
+        }
+        let frame = send("GET", path, site, "navigate", "iframe").await;
+        assert_eq!(frame, StatusCode::FORBIDDEN);
+        let form = send("POST", "/api/v1/session", site, "navigate", "document").await;
+        assert_eq!(form, StatusCode::FORBIDDEN);
+        // リンクで開くのと、画面のファイルは止めない
+        let link = send("GET", path, site, "navigate", "document").await;
+        assert_eq!(link, StatusCode::OK);
+        let page = send("GET", "/", site, "navigate", "document").await;
+        assert_ne!(page, StatusCode::FORBIDDEN);
+    }
+    for site in ["same-origin", "none"] {
+        let status = send("GET", path, site, "cors", "empty").await;
+        assert_eq!(status, StatusCode::OK, "{site}");
+    }
+}
+
+/// どの応答も枠に入れられず、ログの中身はブラウザにも途中のキャッシュにも残らない
+#[tokio::test]
+async fn every_answer_carries_the_safety_headers() {
+    let (_dir, app) = app().await;
+    for (host, path) in [
+        ("127.0.0.1:8317", "/api/v1/summary"),
+        ("127.0.0.1:8317", "/api/v1/nothing"),
+        ("127.0.0.1:8317", "/"),
+        ("evil.example", "/api/v1/summary"),
+    ] {
+        let req = Request::get(path).header("host", host).body(Body::empty());
+        let res = send(&app, req.unwrap()).await;
+        let header = |name: &str| res.headers().get(name).map(|v| v.to_str().unwrap());
+        assert_eq!(header("x-frame-options"), Some("DENY"), "{host}{path}");
+        assert_eq!(header("x-content-type-options"), Some("nosniff"));
+        let csp = header("content-security-policy").unwrap_or_default();
+        assert!(csp.contains("frame-ancestors 'none'"), "{host}{path}");
+        if path.starts_with("/api") {
+            assert_eq!(header("cache-control"), Some("no-store"), "{host}{path}");
+        }
+    }
+}
+
 /// クッキーを付けて呼び、ステータスと本文を返す
 async fn call(
     app: &axum::Router,

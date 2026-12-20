@@ -30,7 +30,7 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
 use utoipa_swagger_ui::SwaggerUi;
 
-use axum_server::tls_rustls::RustlsConfig;
+use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 
 use crate::audit::{AuditStatus, AuditWatch};
 use crate::auth::{AccountError, Auth, Principal, Role, SESSION_COOKIE, SESSION_SECONDS};
@@ -43,9 +43,18 @@ use crate::query::{
     attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, HostInfo,
     Invalid, IpProfile, Metric, ParseErrorRow, PipelineStatus, Queries, Summary, TimeRange,
 };
+use crate::receive::{Limited, Slots};
 use crate::reputation::{IpReputation, Reputation};
 
 mod account;
+
+/// 同時につなげる数。ブラウザは 1 つの画面で 6 本まで使う
+const MAX_CONNECTIONS: usize = 128;
+const MAX_PER_ADDRESS: usize = 32;
+/// つないでから、最初の要求の頭が届くまで
+const FIRST_REQUEST: Duration = Duration::from_secs(10);
+/// 次の要求の頭が届くまで。過ぎたら切る (使うときにブラウザがつなぎ直す)
+const NEXT_REQUEST: Duration = Duration::from_secs(60);
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../web/dist"]
@@ -235,36 +244,55 @@ pub async fn serve(
             handle.graceful_shutdown(Some(Duration::from_secs(3)));
         }
     });
+    let slots = Slots::new(MAX_CONNECTIONS, MAX_PER_ADDRESS);
     let mut servers = tokio::task::JoinSet::new();
     for (listener, is_tls) in listeners {
-        let handle = handle.clone();
-        match (&tls, is_tls) {
-            (Some(tls), true) => {
-                let server = axum_server::from_tcp_rustls(listener, tls.clone())?.handle(handle);
-                servers.spawn(
-                    server.serve(
-                        secure
-                            .clone()
-                            .into_make_service_with_connect_info::<SocketAddr>(),
-                    ),
-                );
-            }
-            _ => {
-                let server = axum_server::from_tcp(listener)?.handle(handle);
-                servers.spawn(
-                    server.serve(
-                        plain
-                            .clone()
-                            .into_make_service_with_connect_info::<SocketAddr>(),
-                    ),
-                );
-            }
-        }
+        let router = if is_tls { &secure } else { &plain };
+        servers.spawn(answer(
+            listener,
+            tls.clone().filter(|_| is_tls),
+            router.clone(),
+            slots.clone(),
+            (FIRST_REQUEST, NEXT_REQUEST),
+            handle.clone(),
+        ));
     }
     while let Some(done) = servers.join_next().await {
         done??;
     }
     Ok(())
+}
+
+/// 1 つのアドレスで配る。つなぐだけで何も送らない相手に、接続を使い切らせない。
+/// `first` と `next` は、最初の要求と次の要求の頭を待つ長さ
+async fn answer(
+    listener: std::net::TcpListener,
+    tls: Option<RustlsConfig>,
+    router: Router,
+    slots: Arc<Slots>,
+    (first, next): (Duration, Duration),
+    handle: axum_server::Handle<SocketAddr>,
+) -> std::io::Result<()> {
+    let mut server = axum_server::from_tcp(listener)?
+        .first_request_timeout(first)
+        .handle(handle);
+    server.http_builder().http1().header_read_timeout(next);
+    // HTTP/2 では、応えなくなった相手だけを切る
+    server.http_builder().http2().keep_alive_interval(next);
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    // 新着の流れ (SSE) は開いたままにするので、接続の長さは決めない
+    let time = None;
+    match tls {
+        Some(tls) => {
+            let inner = RustlsAcceptor::new(tls);
+            let server = server.acceptor(Limited { inner, slots, time });
+            server.serve(service).await
+        }
+        None => {
+            let server = server.map(|inner| Limited { inner, slots, time });
+            server.serve(service).await
+        }
+    }
 }
 
 /// 知らない名前あての要求を断り、応答に安全のためのヘッダーを付ける。
@@ -287,15 +315,24 @@ async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Respo
                 .iter()
                 .any(|a| a.eq_ignore_ascii_case(h))
     });
-    if !allowed {
-        return ApiError(
-            StatusCode::FORBIDDEN,
-            "この名前では開けない。アドレスで開くか、設定の allowed_hosts に名前を足す".into(),
+    let path = req.uri().path();
+    let data = path.starts_with("/api/v1") || path.starts_with("/mcp");
+    let mut res = if !allowed {
+        ApiError::forbidden(
+            "この名前では開けない。アドレスで開くか、設定の allowed_hosts に名前を足す",
         )
-        .into_response();
-    }
-    let mut res = next.run(req).await;
+        .into_response()
+    } else if data && from_another_page(&req) {
+        ApiError::forbidden("ほかのページからは使えない").into_response()
+    } else {
+        next.run(req).await
+    };
     let headers = res.headers_mut();
+    if data {
+        // ログの中身を、ブラウザや途中のキャッシュに残さない
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
@@ -312,6 +349,16 @@ async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Respo
         HeaderValue::from_static("no-referrer"),
     );
     res
+}
+
+/// ほかのサイトか、同じマシンの別のポートのページが、利用者のブラウザに送らせた要求か。
+/// リンクで開いただけのものは数えない。ブラウザでない相手は `Sec-Fetch-Site` を送らない
+fn from_another_page(req: &Request) -> bool {
+    let is = |name: &str, value: &str| req.headers().get(name).is_some_and(|v| v == value);
+    let link = req.method() == Method::GET
+        && is("sec-fetch-mode", "navigate")
+        && is("sec-fetch-dest", "document");
+    (is("sec-fetch-site", "cross-site") || is("sec-fetch-site", "same-site")) && !link
 }
 
 /// `Host` ヘッダーからポートと IPv6 の角かっこを外す
@@ -1435,6 +1482,55 @@ async fn asset(method: Method, uri: Uri) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// つないだまま要求を送らない相手が、ほかの人の分の接続まで使い切れない
+    #[tokio::test]
+    async fn idle_connections_are_counted_and_closed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let short = Duration::from_millis(400);
+        // 答えの途中のものは、待つ長さを過ぎても切らない
+        let slow = move || async move {
+            tokio::time::sleep(short * 3).await;
+            "done"
+        };
+        let router = Router::new().route("/", get(|| async { "ok" }));
+        tokio::spawn(answer(
+            listener,
+            None,
+            router.route("/slow", get(slow)),
+            Slots::new(8, 2),
+            (short, short),
+            axum_server::Handle::new(),
+        ));
+        let ask = |text: &'static str| async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(text.as_bytes()).await.ok();
+            let mut out = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out))
+                .await
+                .expect("切られない")
+                .ok();
+            String::from_utf8(out).unwrap()
+        };
+        let idle = [
+            tokio::spawn(ask("")),
+            tokio::spawn(ask("GET / HTTP/1.1\r\nhost: x\r\n")),
+        ];
+        tokio::time::sleep(short / 2).await;
+        let get = "GET / HTTP/1.1\r\nhost: x\r\n\r\n";
+        assert_eq!(ask(get).await, "", "1 つのアドレスから 2 つまで");
+        for idle in idle {
+            assert!(!idle.await.unwrap().contains("200 OK"));
+        }
+        // 切られた分の枠は戻り、答えた後に次を送らない接続も切られる
+        assert!(ask(get).await.ends_with("ok"));
+        let slow = ask("GET /slow HTTP/1.1\r\nhost: x\r\n\r\n").await;
+        assert!(slow.ends_with("done"), "{slow}");
+    }
 
     #[test]
     fn reads_host_names() {

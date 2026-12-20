@@ -207,7 +207,22 @@ pub struct SqliteStore {
 
 impl SqliteStore {
     /// ファイルを開く (無ければ作る)。スキーマが古ければ新しくする。
+    /// 新しく作るファイルは、持ち主だけが読める (ログの中身と、パスワードのハッシュが入る)
     pub async fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("{} を作れない", dir.display()))?;
+        }
+        crate::receive::private_file(path, None)?;
+        #[cfg(unix)]
+        if std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(path)?.permissions()) & 0o007
+            != 0
+        {
+            tracing::warn!(
+                "データベース {} は、このマシンのほかのユーザーからも読める。chmod o-rwx で閉じる",
+                path.display()
+            );
+        }
         Ok(SqliteStore {
             pool: open_pool(path, MIGRATIONS, false).await?,
         })
@@ -221,9 +236,6 @@ impl SqliteStore {
 /// ファイルを開き (無ければ作り)、`migrations` の版まで新しくする。版は `user_version` に入る。
 /// `erase` なら、消した行の中身をファイルに残さず、[`shrink`] で場所も返せるように作る
 pub(crate) async fn open_pool(path: &Path, migrations: &[&str], erase: bool) -> Result<SqlitePool> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).with_context(|| format!("{} を作れない", dir.display()))?;
-    }
     let mut options = SqliteConnectOptions::from_str("sqlite:")?
         .filename(path)
         .create_if_missing(true)
@@ -386,4 +398,27 @@ impl EventStore for SqliteStore {
 
 fn unix_millis(ts: OffsetDateTime) -> i64 {
     (ts.unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// ログの中身と、パスワードのハッシュが入っている
+    #[tokio::test]
+    async fn a_new_database_is_readable_only_by_its_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let _store = SqliteStore::open(&dir.path().join("data/hell-mon.db"))
+            .await
+            .unwrap();
+        let mut files = 0;
+        for entry in std::fs::read_dir(dir.path().join("data")).unwrap() {
+            let entry = entry.unwrap();
+            let mode = entry.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{:?} {mode:o}", entry.file_name());
+            files += 1;
+        }
+        assert!(files >= 1);
+    }
 }
