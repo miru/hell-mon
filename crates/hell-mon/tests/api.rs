@@ -563,6 +563,121 @@ async fn log_in(app: &axum::Router, username: &str, password: &str) -> String {
     set_cookie.split(';').next().unwrap().to_owned()
 }
 
+/// `from` からのログイン
+async fn try_log_in(app: &axum::Router, from: &str, password: &str) -> axum::response::Response {
+    let mut req = request("POST", "/api/v1/session")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "username": "miru", "password": password }).to_string(),
+        ))
+        .unwrap();
+    let from: std::net::SocketAddr = from.parse().unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(from));
+    send(app, req).await
+}
+
+/// パスワードの総当たり。間違え続けた送信元だけを止め、ユーザーは締め出さない
+#[tokio::test]
+async fn guessing_passwords_is_stopped_by_address() {
+    let (_dir, state) = common::state().await;
+    state
+        .auth
+        .add_user("miru", Role::Admin, Some("correct horse"))
+        .await
+        .unwrap();
+    let app = router(state);
+    // 正しいパスワードは数えない
+    let ok = try_log_in(&app, "[2001:db8::1]:1000", "correct horse").await;
+    assert_eq!(ok.status(), StatusCode::NO_CONTENT);
+    // 並べて送っても、試せる数は変わらない
+    let tries = (0..14).map(|n| {
+        let app = app.clone();
+        async move {
+            let from = format!("[2001:db8::{n}]:1000");
+            try_log_in(&app, &from, "wrong password").await.status()
+        }
+    });
+    let answers = futures_util::future::join_all(tries).await;
+    let count = |status| answers.iter().filter(|s| **s == status).count();
+    assert_eq!(count(StatusCode::UNAUTHORIZED), 10, "{answers:?}");
+    assert_eq!(count(StatusCode::TOO_MANY_REQUESTS), 4, "{answers:?}");
+
+    let refused = try_log_in(&app, "[2001:db8::99]:1000", "correct horse").await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let wait: u64 = refused.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=300).contains(&wait), "{wait}");
+    let other = try_log_in(&app, "192.0.2.1:1000", "correct horse").await;
+    assert_eq!(other.status(), StatusCode::NO_CONTENT);
+}
+
+/// 盗んだセッションで、いまのパスワードを当てることもできない
+#[tokio::test]
+async fn guessing_the_current_password_is_stopped_too() {
+    let (_dir, state) = common::state().await;
+    state
+        .auth
+        .add_user("miru", Role::Viewer, Some("correct horse"))
+        .await
+        .unwrap();
+    let app = router(state);
+    let cookie = log_in(&app, "miru", "correct horse").await;
+    let change = json!({ "current": "wrong password", "new": "another horse" });
+    let path = "/api/v1/account/password";
+    for _ in 0..10 {
+        let (status, _) = call(&app, &cookie, "PUT", path, Some(change.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) = call(&app, &cookie, "PUT", path, Some(change)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// 開いたままの新着の流れは、ログアウト、トークンの削除、最初のユーザーの追加で終わる
+#[tokio::test]
+async fn streams_end_with_the_login() {
+    let (_dir, state) = common::state().await;
+    let auth = state.auth.clone();
+    let app = router(state);
+    let open = |name: &'static str, value: String| {
+        let app = app.clone();
+        async move {
+            let req = request("GET", "/api/v1/stream")
+                .header(name, value)
+                .body(Body::empty())
+                .unwrap();
+            let res = send(&app, req).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            res.into_body()
+        }
+    };
+    let ends = |body: Body| tokio::time::timeout(std::time::Duration::from_secs(5), body.collect());
+
+    let nobody = open("x-none", String::new()).await;
+    auth.add_user("miru", Role::Admin, Some("correct horse"))
+        .await
+        .unwrap();
+    assert!(ends(nobody).await.is_ok(), "ユーザーを作る前から開いていた");
+
+    let cookie = log_in(&app, "miru", "correct horse").await;
+    let token = auth.add_token("miru", "script").await.unwrap();
+    let by_cookie = open("cookie", cookie.clone()).await;
+    let by_token = open("authorization", format!("Bearer {}", token.token)).await;
+    let mut kept = open("authorization", format!("Bearer {}", token.token)).await;
+    // 認証が続くあいだは終わらない
+    let wait = std::time::Duration::from_millis(2500);
+    assert!(tokio::time::timeout(wait, kept.frame()).await.is_err());
+
+    let (status, _) = call(&app, &cookie, "DELETE", "/api/v1/session", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(ends(by_cookie).await.is_ok(), "ログアウトした");
+    auth.remove_token("miru", token.id).await.unwrap();
+    assert!(ends(by_token).await.is_ok(), "トークンを消した");
+}
+
 /// クッキーを付けて呼び、ステータスと本文を返す
 async fn call(
     app: &axum::Router,

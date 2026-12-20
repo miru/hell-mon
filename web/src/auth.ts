@@ -76,6 +76,7 @@ export async function login(username: string, password: string): Promise<string 
       return null;
     }
     if (res.status === 401) return "ユーザー名かパスワードが違います。";
+    if (res.status === 429) return "間違えた回数が多すぎます。5 分ほど待ってから試してください。";
     return `ログインできませんでした (HTTP ${res.status})。`;
   } catch {
     return "サーバーに届きませんでした。";

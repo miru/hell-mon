@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -710,11 +710,7 @@ impl Slots {
     }
 
     fn take(self: &Arc<Self>, peer: IpAddr) -> io::Result<Slot> {
-        // IPv6 では 1 台がアドレスをいくつでも使えるので、/64 を 1 つと数える
-        let address = match peer.to_canonical() {
-            IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64)),
-            ip => ip,
-        };
+        let address = crate::attempts::sender(peer);
         let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         let mine = used.by_address.get(&address).copied().unwrap_or(0);
         if mine >= self.per_address || used.by_address.values().sum::<usize>() >= self.total {
