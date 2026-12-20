@@ -337,7 +337,9 @@ async fn main() -> Result<()> {
                 .collect();
             let geo =
                 Arc::new(hell_mon::geo::Geo::open(config.geoip.database, home).with_homes(homes));
-            let queries = hell_mon::query::Queries::new(store.pool().clone()).with_geo(geo.clone());
+            let queries = hell_mon::query::Queries::new(store.pool().clone())
+                .with_geo(geo.clone())
+                .with_block_hours(config.blocks.hours());
             let reputation = Arc::new(hell_mon::reputation::Reputation::new(
                 store.pool().clone(),
                 config.virustotal.settings(),
@@ -368,7 +370,9 @@ async fn main() -> Result<()> {
             // 国と都市を答えるために、画面と同じ GeoIP のデータベースを読む
             let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, None));
             let server = hell_mon::mcp::HellMonMcp::new(
-                hell_mon::query::Queries::new(store.pool().clone()).with_geo(geo),
+                hell_mon::query::Queries::new(store.pool().clone())
+                    .with_geo(geo)
+                    .with_block_hours(config.blocks.hours()),
                 Arc::new(parsers),
             )
             .with_reputation(Arc::new(hell_mon::reputation::Reputation::new(

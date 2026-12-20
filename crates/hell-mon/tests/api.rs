@@ -394,6 +394,7 @@ async fn data_needs_a_login_or_token_once_a_user_exists() {
     for path in [
         "/api/v1/summary",
         "/api/v1/aggregate",
+        "/api/v1/blocks",
         "/api/v1/geo/map",
         "/api/v1/geo/lookup",
         "/api/v1/reputation",
@@ -782,6 +783,7 @@ async fn openapi_describes_every_route() {
     for path in [
         "/api/v1/summary",
         "/api/v1/aggregate",
+        "/api/v1/blocks",
         "/api/v1/geo/map",
         "/api/v1/geo/lookup",
         "/api/v1/events",
@@ -798,7 +800,7 @@ async fn openapi_describes_every_route() {
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 24);
+    assert_eq!(paths.len(), 25);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"

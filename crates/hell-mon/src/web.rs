@@ -32,6 +32,7 @@ use axum_server::tls_rustls::RustlsConfig;
 
 use crate::audit::{AuditStatus, AuditWatch};
 use crate::auth::{AccountError, Auth, Principal, Role, SESSION_COOKIE, SESSION_SECONDS};
+use crate::blocks::{BlockArgs, BlockPage, BlockSearch};
 use crate::config::Listen;
 use crate::filter::{self, Column, Field, Filter};
 use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Place};
@@ -73,7 +74,7 @@ pub struct AppState {
 #[openapi(
     info(title = "hell-mon API", description = "placeholder"),
     paths(
-        summary, aggregate, geo_map, geo_lookup, reputations, events, event, ip_profile,
+        summary, aggregate, blocks, geo_map, geo_lookup, reputations, events, event, ip_profile,
         ip_reputation, sources, hosts, audit, stream,
         session, login, logout,
         account::me, account::change_password, account::end_my_sessions,
@@ -85,6 +86,7 @@ pub struct AppState {
     modifiers(&ApiDocExtras),
     tags(
         (name = "集計", description = "件数の要約と、切り口ごとの集計"),
+        (name = "遮断", description = "遮断されたアドレス。個別か範囲か、解除の予定、理由"),
         (name = "地図", description = "送信元アドレスの国と都市 (GeoIP)"),
         (name = "評判", description = "送信元アドレスの評判 (VirusTotal)。赤・黄・緑の 3 段"),
         (name = "イベント", description = "1 件ずつのイベント"),
@@ -135,6 +137,7 @@ pub fn router(state: AppState) -> Router {
     let data = Router::new()
         .route("/summary", get(summary))
         .route("/aggregate", get(aggregate))
+        .route("/blocks", get(blocks))
         .route("/geo/map", get(geo_map))
         .route("/geo/lookup", get(geo_lookup))
         .route("/reputation", get(reputations))
@@ -664,6 +667,71 @@ async fn aggregate(
         limit,
     };
     Ok(Json(state.queries.aggregate(range, &query).await?))
+}
+
+#[derive(IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)]
+struct BlocksParams {
+    /// 遮断した相手。アドレス (`203.0.113.5`。それを含む /24 や /64 の遮断も当たる)、
+    /// 範囲 (`203.0.113.0/24`)、先頭の部分 (`203.0.113.`) のどれか
+    ip: Option<String>,
+    /// `webscan` `portscan` `scanblock` `geoblock` (カンマ区切り)。`auto` (既定) は期限のある
+    /// 自動遮断 (webscan と portscan)、`all` はすべて
+    mechanism: Option<String>,
+    /// `address` (個別)、`net` (/24 か /64)、`list` (一覧による遮断)
+    scope: Option<String>,
+    /// `active` (遮断中)、`expired` (期限切れ)、`lifted` (手で解除)、`replaced` (登録し直し)、
+    /// `listed` (期限の無い一覧)
+    status: Option<String>,
+    /// 遮断したサーバー (`/hosts` の `host`)
+    host: Option<String>,
+    /// 相手の国。ISO 3166-1 の 2 文字。GeoIP のデータベースが要る
+    country: Option<String>,
+    /// 返す件数。既定は 100、最大 1000
+    limit: Option<i64>,
+    /// 先頭から飛ばす件数。続きは前の結果の `next_offset` を渡して読む
+    offset: Option<i64>,
+}
+
+/// 遮断されたアドレスの検索
+///
+/// 期間の中で遮断された相手を新しい順に返す。1 つのアドレスか範囲 (/24、/64) か、遮断した時刻、
+/// 解除の予定、今の状態、遮断した理由が分かる。
+///
+/// nftables の今の中身は見ておらず、ログからの推定である。解除の予定は、遮断した時刻に遮断の長さ
+/// (`hours`。設定の `[blocks]`) を足したもので、webscan は起動し直したときの残り時間の記録が
+/// あればそれに合わせる。sudo の `nft delete element` での解除は `lifted` になる。nftables の
+/// 読み直しや再起動で消えた portscan の登録と、sudo を通さない解除は分からない。
+#[utoipa::path(
+    get, path = "/api/v1/blocks", tag = "遮断",
+    params(RangeParams, BlocksParams),
+    responses(
+        (status = 200, body = BlockPage),
+        (status = 400, body = ErrorBody, description = "指定の誤り"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
+async fn blocks(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<BlockPage> {
+    let mut params = Params(params);
+    let range = params.range()?;
+    let search = BlockSearch::new(BlockArgs {
+        ip: params.take("ip"),
+        mechanism: params.take("mechanism"),
+        scope: params.take("scope"),
+        status: params.take("status"),
+        host: params.take("host"),
+        country: params.take("country"),
+        limit: params.take_int("limit")?,
+        offset: params.take_int("offset")?,
+    })?;
+    params.finish()?;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    Ok(Json(state.queries.blocks(range, &search, now).await?))
 }
 
 #[derive(IntoParams)]

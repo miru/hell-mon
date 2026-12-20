@@ -21,6 +21,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use utoipa::ToSchema;
 
+use crate::blocks::BlockHours;
 use crate::filter::{Field, Filter};
 use crate::geo::{Geo, GeoMap, Place};
 
@@ -390,14 +391,17 @@ pub struct ParseErrorRow {
 /// 国や都市にまとめ直すときに、送信元アドレスごとに読む行の上限
 const GEO_ROWS: i64 = 200_000;
 
-const NO_GEOIP: &str = "GeoIP のデータベースが無いので、国と都市 (country、city) は使えない。\
+pub(crate) const NO_GEOIP: &str =
+    "GeoIP のデータベースが無いので、国と都市 (country、city) は使えない。\
                         設定ファイルの [geoip] database を確かめること";
 
 /// 問い合わせの入口
 #[derive(Debug, Clone)]
 pub struct Queries {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
     geo: Arc<Geo>,
+    /// 自動遮断の長さ。解除の予定の計算に使う ([`crate::blocks`])
+    pub(crate) block_hours: BlockHours,
 }
 
 impl Queries {
@@ -406,7 +410,14 @@ impl Queries {
         Queries {
             pool,
             geo: Arc::new(Geo::disabled()),
+            block_hours: BlockHours::default(),
         }
+    }
+
+    /// 自動遮断の長さを、サーバーの設定に合わせる
+    pub fn with_block_hours(mut self, hours: BlockHours) -> Self {
+        self.block_hours = hours;
+        self
     }
 
     /// 国と都市を引くための GeoIP を持たせる

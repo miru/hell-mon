@@ -118,6 +118,8 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | [`[geoip]`](#geoip) `database` | パス | 無し（地図と国は出ない） | serve、mcp |
 | `[geoip]` `home` | `{ lat, lon, label }` | 無し（宛先アドレスから引く） | serve |
 | `[geoip.homes]` `<ホスト名>` | `{ lat, lon, label }` | 無し（`home`、それも無ければ宛先アドレスから引く） | serve |
+| [`[blocks]`](#blocks) `webscan_hours` | 整数 | `24` | serve、mcp |
+| `[blocks]` `portscan_hours` | 整数 | `24` | serve、mcp |
 | [`[mcp]`](#mcp) `max_output_chars` | 整数 | `50000` | serve（`/mcp`）、mcp |
 | [`[virustotal]`](#virustotal) `api_key` | 文字列 | 無し（引かない） | serve、mcp |
 | `[virustotal]` `cache_days` | 整数 | `7` | serve、mcp |
@@ -335,6 +337,24 @@ web1 = { lat = 50.11, lon = 8.68, label = "Frankfurt" }
 - `install.yml` が `database` の行を足し、月に 1 回（3 日の 4:20）ファイルを新しくする。ファイルが新しくなると、`serve` と `mcp` は 60 秒以内に読み直す
 - 国はイベントに保存しているのではなく、集計のときに引いている。データベースを新しくすると、過去のイベントの国も新しいデータで出る
 - サーバーの場所が宛先アドレスからうまく引けない（プライベートなアドレス、NAT の内側など）ときは `home` を書く
+
+## `[blocks]`
+
+自動遮断の長さ。「遮断」の画面、REST API の `/blocks`、MCP の `search_blocks` が、解除の予定を計算するのに使う。
+
+```toml
+[blocks]
+webscan_hours = 24
+portscan_hours = 24
+```
+
+| 項目 | 意味 |
+|---|---|
+| `webscan_hours` | Web の探査の自動遮断（webscan）の長さ（時間）。1〜720 |
+| `portscan_hours` | ポートの走査の自動遮断（portscan）の長さ（時間）。1〜720 |
+
+- 遮断の長さはログに書かれないので、サーバーの側で変えたときは、ここにも同じ値を書く。hell-audit なら `helldef_webscan_ban_seconds`（こちらは秒）と `helldef_portscan_ban_hours`
+- ここを変えても、サーバーの遮断の長さは変わらない。過去の遮断の解除予定も、新しい長さで計算し直して出す
 
 ## `[mcp]`
 

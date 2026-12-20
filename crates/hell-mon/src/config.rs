@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
 use crate::audit::AuditWatch;
+use crate::blocks::{BlockHours, HOURS_RANGE};
 use crate::reputation::{Secret, Settings, API_KEY_ENV};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -24,6 +25,8 @@ pub struct Config {
     pub geoip: GeoIp,
     #[serde(default)]
     pub mcp: Mcp,
+    #[serde(default)]
+    pub blocks: Blocks,
     #[serde(default)]
     pub virustotal: VirusTotal,
     #[serde(default)]
@@ -156,6 +159,36 @@ impl Default for Mcp {
     fn default() -> Self {
         Mcp {
             max_output_chars: crate::mcp::DEFAULT_MAX_OUTPUT_CHARS,
+        }
+    }
+}
+
+/// 自動遮断の長さ (時間)。ログに書かれないので、サーバーの設定と同じ値をここにも書く。
+/// 「遮断」の画面の解除予定の計算に使う。1 から 720
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Blocks {
+    /// Web の探査の自動遮断 (webscan)
+    pub webscan_hours: u32,
+    /// ポートの走査の自動遮断 (portscan)
+    pub portscan_hours: u32,
+}
+
+impl Default for Blocks {
+    fn default() -> Self {
+        let d = BlockHours::default();
+        Blocks {
+            webscan_hours: d.webscan,
+            portscan_hours: d.portscan,
+        }
+    }
+}
+
+impl Blocks {
+    pub fn hours(&self) -> BlockHours {
+        BlockHours {
+            webscan: self.webscan_hours,
+            portscan: self.portscan_hours,
         }
     }
 }
@@ -413,6 +446,13 @@ impl Config {
         if !crate::mcp::MAX_OUTPUT_CHARS_RANGE.contains(&config.mcp.max_output_chars) {
             bail!("[mcp] max_output_chars は 10000 から 1000000");
         }
+        let blocks = &config.blocks;
+        if [blocks.webscan_hours, blocks.portscan_hours]
+            .iter()
+            .any(|hours| !HOURS_RANGE.contains(hours))
+        {
+            bail!("[blocks] webscan_hours と portscan_hours は 1 から 720");
+        }
         let vt = &config.virustotal;
         if !(1..=90).contains(&vt.cache_days)
             || vt.requests_per_minute < 1
@@ -635,6 +675,14 @@ mod tests {
         let mcp = |n: u32| Config::parse(&format!("{base}[mcp]\nmax_output_chars = {n}\n"));
         assert_eq!(mcp(200_000).unwrap().mcp.max_output_chars, 200_000);
         assert!(mcp(500).is_err());
+        assert_eq!(
+            Config::parse(base).unwrap().blocks.hours(),
+            BlockHours::default()
+        );
+        let blocks = |n: u32| Config::parse(&format!("{base}[blocks]\nwebscan_hours = {n}\n"));
+        let hours = blocks(72).unwrap().blocks.hours();
+        assert_eq!((hours.webscan, hours.portscan), (72, 24));
+        assert!(blocks(0).is_err() && blocks(721).is_err());
         let vt = Config::parse(&format!(
             "{base}[virustotal]\napi_key = 'vt-secret-key-123'\ncache_days = 3\n"
         ))
