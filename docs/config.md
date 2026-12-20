@@ -353,7 +353,7 @@ portscan_hours = 24
 | `webscan_hours` | Web の探査の自動遮断（webscan）の長さ（時間）。1〜720 |
 | `portscan_hours` | ポートの走査の自動遮断（portscan）の長さ（時間）。1〜720 |
 
-- 遮断の長さはログに書かれないので、サーバーの側で変えたときは、ここにも同じ値を書く。hell-audit なら `helldef_webscan_ban_seconds`（こちらは秒）と `helldef_portscan_ban_hours`
+- 遮断の長さはログに書かれないので、サーバーの側で変えたときは、ここにも同じ値を書く（サーバーの設定が秒なら、時間に直す）
 - ここを変えても、サーバーの遮断の長さは変わらない。過去の遮断の解除予定も、新しい長さで計算し直して出す
 
 ## `[mcp]`

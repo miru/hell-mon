@@ -211,7 +211,7 @@ pub struct BlockHours {
 }
 
 impl Default for BlockHours {
-    /// helium-audit と hell-audit の既定
+    /// サーバーの側の既定
     fn default() -> Self {
         BlockHours {
             webscan: 24,
@@ -478,8 +478,8 @@ fn parse_lift(command: &str) -> Vec<Lifted> {
             continue;
         };
         let mechanism = match *table {
-            "webscan" | "hell_webscan" => Mechanism::Webscan,
-            "portscan" | "hell_portscan" => Mechanism::Portscan,
+            name if name.ends_with("webscan") => Mechanism::Webscan,
+            name if name.ends_with("portscan") => Mechanism::Portscan,
             _ => continue,
         };
         let (v4, prefix) = match *set {
@@ -1139,7 +1139,7 @@ mod tests {
         );
         for command in [
             "nft delete element inet webscan ban4n { 203.0.113.0 }",
-            "nft 'delete element inet hell_webscan ban4n {203.0.113.0/24}'",
+            "nft 'delete element inet my_webscan ban4n {203.0.113.0/24}'",
         ] {
             assert_eq!(
                 lift(command),
@@ -1152,7 +1152,7 @@ mod tests {
             [Lifted::Targets(Portscan, vec![net("2001:db8:1:2::/64")])]
         );
         assert_eq!(
-            lift("nft flush set inet hell_portscan ban4"),
+            lift("nft flush set inet my_portscan ban4"),
             [Lifted::Set(Portscan, true, 32)]
         );
         for command in [
