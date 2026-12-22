@@ -7,7 +7,7 @@ export function AuditNotice() {
   const q = useApi<AuditStatus | null>("/audit", {}, true, 5 * 60_000);
   if (!q.data?.message) return null;
   return (
-    <p className="audit-notice" role="alert">
+    <p className="notice" role="alert">
       {q.data.message}
     </p>
   );

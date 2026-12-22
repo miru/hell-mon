@@ -35,6 +35,7 @@ use serde_json::{json, Value};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
+use crate::arrival::ArrivalWatch;
 use crate::audit::AuditWatch;
 use crate::blocks::{BlockArgs, BlockSearch};
 use crate::filter::{self, Field, Filter};
@@ -262,6 +263,8 @@ pub struct HellMonMcp {
     parsers: Arc<ParserSet>,
     /// 送信元アドレスの評判 (VirusTotal)。無ければ評判は付かない
     reputation: Option<Arc<Reputation>>,
+    /// ログが届いているかの見張り。無ければ `list_sources` にその状態は出ない
+    arrival: Option<ArrivalWatch>,
     /// 毎日の監査の見張り。無ければ `list_sources` に監査の状態は出ない
     audit: Option<AuditWatch>,
     /// 1 つのツールの結果の長さの上限 (文字数)
@@ -276,11 +279,18 @@ impl HellMonMcp {
             queries,
             parsers,
             reputation: None,
+            arrival: None,
             audit: None,
             max_output_chars: DEFAULT_MAX_OUTPUT_CHARS,
             tool_router: Self::tool_router(),
             prompt_router: Self::prompt_router(),
         }
+    }
+
+    /// ログが届かなくなっていないかを答える
+    pub fn with_arrival(mut self, arrival: Option<ArrivalWatch>) -> Self {
+        self.arrival = arrival;
+        self
     }
 
     /// 毎日の監査が止まっていないかを答える
@@ -760,7 +770,14 @@ impl HellMonMcp {
     /// `list_sources` と `hellmon://sources` の中身
     async fn sources(&self) -> anyhow::Result<Value> {
         let sources = crate::web::describe_sources(&self.queries, &self.parsers).await?;
+        let arrival = self
+            .arrival
+            .as_ref()
+            .map(|a| a.status(&sources.hosts, time::OffsetDateTime::now_utc()));
         let mut out = serde_json::to_value(sources)?;
+        if let Some(arrival) = arrival {
+            out["arrival"] = json!(arrival);
+        }
         // 読めなかった行は数が分かればよい。中身は少しだけにする
         if let Some(recent) = out["parse_errors"]["recent"].as_array_mut() {
             recent.truncate(5);
@@ -777,7 +794,8 @@ impl HellMonMcp {
         out["hint"] = json!(
             "parsers の id がイベントの kind。fields は attr.<name> として絞り込みと切り口に使える。\
              hosts はログを送ってきたホストで、host:<名前> で絞り、group_by の host で分けられる。\
-             last_seen が古いホストは、ログが届かなくなっているかもしれない。\
+             arrival があれば、その state が ok でないとき、ログが届いていないホストがある。\
+             届いていない間の数が少ないのは、攻撃が無かったからとは限らない。\
              geoip が null でなければ、country と city を絞り込みと切り口に使える"
         );
         Ok(out)
@@ -911,7 +929,7 @@ impl HellMonMcp {
                 "hell-mon のツールを使って、直近 {range} のサーバーのログの日報を日本語で書いてください。\n\n\
                  手順:\n\
                  1. list_sources で、ログの種類と項目、ホストの一覧、取り込みが止まっていないか\
-                 (hosts の last_seen)、毎日の監査が止まっていないか (audit があれば、その state) を確かめる。ホストが複数あれば、ホストごとの違いにも触れる\n\
+                 (arrival があれば、その state と silent。無ければ hosts の last_seen)、毎日の監査が止まっていないか (audit があれば、その state) を確かめる。ホストが複数あれば、ホストごとの違いにも触れる\n\
                  2. get_summary (range=\"{range}\") で全体の件数と、直前の期間からの増減を見る\n\
                  3. aggregate で、遮断の多い送信元 (group_by=[\"src_ip\"], filter=\"action:drop\")、\
                  狙われた宛先ポート、送信元の国 (geo_summary。目立つ国は country を付けて中身を見る)、\

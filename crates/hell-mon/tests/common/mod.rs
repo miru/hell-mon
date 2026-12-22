@@ -82,6 +82,7 @@ pub async fn state_with_geo(geo: Geo) -> (tempfile::TempDir, AppState) {
     run_once(&pipeline, &parsers, &store).await.unwrap();
     let geo = Arc::new(geo);
     let state = AppState {
+        arrival: None,
         audit: None,
         queries: Queries::new(store.pool().clone()).with_geo(geo.clone()),
         parsers: Arc::new(parsers),

@@ -29,6 +29,14 @@ export interface HostInfo {
   last_seen: string | null;
 }
 
+/** ログが届いているか。設定で見張りを切っていれば null */
+export interface ArrivalStatus {
+  state: "ok" | "silent" | "missing";
+  max_silent_minutes: number;
+  silent: { host: string | null; last_seen: string | null }[];
+  message: string | null;
+}
+
 /** 毎日の監査 (hell-audit) が止まっていないか。設定に [audit] が無ければ null */
 export interface AuditStatus {
   state: "ok" | "stale" | "missing" | "unreadable";

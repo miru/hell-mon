@@ -442,6 +442,20 @@ async fn mistakes_come_back_as_readable_tool_errors() {
 }
 
 #[tokio::test]
+async fn sources_tell_when_logs_stopped_arriving() {
+    let (_dir, mut state) = common::state().await;
+    let before = call(&router(state.clone()), "list_sources", json!({})).await;
+    assert!(before.get("arrival").is_none());
+    state.arrival = Some(hell_mon::arrival::ArrivalWatch {
+        max_silent_minutes: 1,
+        ignore_hosts: vec![],
+    });
+    let after = call(&router(state), "list_sources", json!({})).await;
+    assert_eq!(after["arrival"]["state"], "silent");
+    assert_eq!(after["arrival"]["silent"][0]["host"], "helium");
+}
+
+#[tokio::test]
 async fn sources_tell_when_the_daily_audit_stopped() {
     let (dir, mut state) = common::state().await;
     let before = call(&router(state.clone()), "list_sources", json!({})).await;
