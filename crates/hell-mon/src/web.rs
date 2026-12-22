@@ -32,6 +32,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 
+use crate::arrival::{ArrivalStatus, ArrivalWatch};
 use crate::audit::{AuditStatus, AuditWatch};
 use crate::auth::{AccountError, Auth, Principal, Role, SESSION_COOKIE, SESSION_SECONDS};
 use crate::blocks::{BlockArgs, BlockPage, BlockSearch};
@@ -72,6 +73,8 @@ pub struct AppState {
     pub geo: Arc<Geo>,
     /// 送信元アドレスの評判 (VirusTotal)。API キーが無ければリンクだけを返す
     pub reputation: Arc<Reputation>,
+    /// ログが届いているかの見張り。設定で切っていれば無い
+    pub arrival: Option<ArrivalWatch>,
     /// 毎日の監査の見張り。設定に `[audit]` が無ければ見ない
     pub audit: Option<AuditWatch>,
     /// MCP の 1 つのツールの結果の長さの上限 (文字数)
@@ -86,7 +89,7 @@ pub struct AppState {
     info(title = "hell-mon API", description = "placeholder"),
     paths(
         summary, aggregate, blocks, geo_map, geo_lookup, reputations, events, event, ip_profile,
-        ip_reputation, sources, hosts, audit, stream,
+        ip_reputation, sources, hosts, arrival, audit, stream,
         session, login, logout,
         account::me, account::change_password, account::end_my_sessions,
         account::my_tokens, account::add_my_token, account::remove_my_token,
@@ -158,6 +161,7 @@ pub fn router(state: AppState) -> Router {
         .route("/entities/ip/{ip}", get(ip_profile))
         .route("/sources", get(sources))
         .route("/hosts", get(hosts))
+        .route("/arrival", get(arrival))
         .route("/audit", get(audit))
         .route("/stream", get(stream))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
@@ -173,6 +177,7 @@ pub fn router(state: AppState) -> Router {
             mcp::http_service(
                 HellMonMcp::new(state.queries.clone(), state.parsers.clone())
                     .with_reputation(state.reputation.clone())
+                    .with_arrival(state.arrival.clone())
                     .with_audit(state.audit.clone())
                     .with_max_output_chars(state.mcp_max_output_chars),
             ),
@@ -1156,7 +1161,7 @@ pub(crate) struct Sources {
     parsers: Vec<ParserInfo>,
     pipelines: Vec<PipelineStatus>,
     /// ログを送ってきたホスト。絞り込みの `host` と切り口の `host` に使う
-    hosts: Vec<HostInfo>,
+    pub(crate) hosts: Vec<HostInfo>,
     parse_errors: ParseErrors,
 }
 
@@ -1175,6 +1180,28 @@ pub(crate) struct Sources {
 )]
 async fn hosts(State(state): State<AppState>) -> ApiResult<Vec<HostInfo>> {
     Ok(Json(state.queries.hosts().await?))
+}
+
+/// ログが届かなくなっていないか
+///
+/// ホストごとに、いちばん新しいイベントの時刻を見る。`state` が `ok` でなければ、`message` に
+/// 知らせる文が入る。設定の `[arrival]` で `max_silent_minutes = 0` にしていれば null。
+#[utoipa::path(
+    get, path = "/api/v1/arrival", tag = "状態",
+    responses(
+        (status = 200, body = Option<ArrivalStatus>),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
+async fn arrival(State(state): State<AppState>) -> ApiResult<Option<ArrivalStatus>> {
+    let Some(watch) = &state.arrival else {
+        return Ok(Json(None));
+    };
+    let hosts = state.queries.hosts().await?;
+    Ok(Json(Some(
+        watch.status(&hosts, time::OffsetDateTime::now_utc()),
+    )))
 }
 
 /// 毎日の監査が止まっていないか

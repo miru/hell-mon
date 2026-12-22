@@ -947,14 +947,14 @@ button {
   font-size: 0.8125rem;
 }
 
-/* ---- 毎日の監査が止まっている知らせ ---- */
-.audit-notice {
+/* ---- ログが届いていない、毎日の監査が止まっている、の知らせ ---- */
+.notice {
   margin: 12px 24px 0;
   padding: 8px 12px;
   border: 1px solid var(--series-8);
   border-radius: 6px;
 }
-.audit-notice::before {
+.notice::before {
   content: "⚠ ";
   color: var(--series-8);
 }

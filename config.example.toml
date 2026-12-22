@@ -67,6 +67,11 @@ root = "/var/log/hell-mon-sources/web1"
 #                             # (証明書は上の [server.tls])
 # retention_days = 90         # 報告を残す日数 (受け取った時刻から)
 
+# ログが届かなくなっていないかを見る。書かなくても、この値で見る。届いていなければ画面の上で知らせる
+# [arrival]
+# max_silent_minutes = 30     # あるホストのログがこの分数を過ぎても届かなければ知らせる。0 なら見張らない
+# ignore_hosts = []           # 見なくてよいホスト (やめたサーバーや、めったにログを出さない機器)
+
 # 監査ツール (hell-audit) の毎日の流れが止まっていないかを見る。止まったら画面の上で知らせる。書かなければ見ない
 # [audit]
 # last_run = "~/hell-audit/last-run.json"   # 毎日の流れが最後まで動くたびに書くファイル (HELL_AUDIT_HOME の下)

@@ -427,6 +427,7 @@ async fn data_needs_a_login_or_token_once_a_user_exists() {
         "/api/v1/entities/ip/203.0.113.5",
         "/api/v1/sources",
         "/api/v1/hosts",
+        "/api/v1/arrival",
         "/api/v1/audit",
         "/api/v1/stream",
         "/api/v1/account",
@@ -952,6 +953,35 @@ async fn account_needs_a_user_even_without_auth() {
 }
 
 #[tokio::test]
+async fn logs_that_stopped_arriving_are_told() {
+    let (_dir, mut state) = common::state().await;
+    // 見張りを切っていれば何も言わない
+    assert!(get(&router(state.clone()), "/api/v1/arrival")
+        .await
+        .is_null());
+    // 試験のログの日付は決まっているので、実行した時刻との差が上限の内か外かで確かめる
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let age = u32::try_from((now - common::FROM).unsigned_abs() / 60).unwrap();
+    let mut told = async |max_silent_minutes| {
+        state.arrival = Some(hell_mon::arrival::ArrivalWatch {
+            max_silent_minutes,
+            ignore_hosts: vec![],
+        });
+        get(&router(state.clone()), "/api/v1/arrival").await
+    };
+    let silent = told(1).await;
+    assert_eq!(silent["state"], "silent");
+    assert_eq!(
+        silent["silent"],
+        json!([{ "host": "helium", "last_seen": "2026-12-02T01:00:02Z" }])
+    );
+    assert!(silent["message"].as_str().unwrap().contains("helium"));
+    let ok = told(age + 60).await;
+    assert_eq!(ok["state"], "ok");
+    assert!(ok["message"].is_null());
+}
+
+#[tokio::test]
 async fn audit_that_stopped_is_told() {
     let (dir, mut state) = common::state().await;
     // 設定に [audit] が無ければ見ない
@@ -992,6 +1022,7 @@ async fn openapi_describes_every_route() {
         "/api/v1/events/{id}",
         "/api/v1/entities/ip/{ip}",
         "/api/v1/sources",
+        "/api/v1/arrival",
         "/api/v1/audit",
         "/api/v1/stream",
         "/api/v1/session",
@@ -1002,7 +1033,7 @@ async fn openapi_describes_every_route() {
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 25);
+    assert_eq!(paths.len(), 26);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"

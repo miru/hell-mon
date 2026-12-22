@@ -5,7 +5,7 @@
 - [設定ファイルの場所](#設定ファイルの場所)
 - [変えたあとの手順](#変えたあとの手順)（確かめる、起動し直す）
 - [項目の一覧](#項目の一覧)
-- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[sshd]`](#sshd) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[receive]`](#receive) / [`[audit]`](#audit) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
+- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[sshd]`](#sshd) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[receive]`](#receive) / [`[arrival]`](#arrival) / [`[audit]`](#audit) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
 - [設定ファイルの外にあるもの](#設定ファイルの外にあるもの)（トークン、環境変数）
 - [よくある変更](#よくある変更)
 
@@ -113,6 +113,8 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | `[server.tls]` `key` | パス | （節を書くなら必須） | serve、receive |
 | [`[receive]`](#receive) `listen` | 文字列か配列 | `"127.0.0.1:8318"` | receive |
 | `[receive]` `retention_days` | 整数 | `90` | receive |
+| [`[arrival]`](#arrival) `max_silent_minutes` | 整数 | `30` | serve、mcp |
+| `[arrival]` `ignore_hosts` | 文字列の配列 | `[]` | serve、mcp |
 | [`[audit]`](#audit) `last_run` | パス | （節を書くなら必須） | serve、mcp |
 | `[audit]` `max_age_hours` | 整数 | `36` | serve、mcp |
 | [`[geoip]`](#geoip) `database` | パス | 無し（地図と国は出ない） | serve、mcp |
@@ -294,6 +296,28 @@ retention_days = 90
 - 報告は、`database` と同じフォルダの `receive/receive.db` に入る。ログのデータベースとは別のファイル
 - 変えたら `receive` を起動し直す（macOS は `com.github.miru.hell-mon.receive`、Linux は `hell-mon-receive`）。サーバーの登録とトークンの変更はすぐ効く
 - 使い方と上限は README の「監査の報告を受け取る」
+
+## `[arrival]`
+
+ログが届かなくなっていないかを見る。書かなくても、下の既定の値で見る。
+
+```toml
+[arrival]
+max_silent_minutes = 30
+ignore_hosts = ["old1"]
+```
+
+| 項目 | 意味 |
+|---|---|
+| `max_silent_minutes` | あるホストのいちばん新しいイベントがこの分数より古ければ、届いていないとみなす。0〜43200（30 日）。0 なら見張らない |
+| `ignore_hosts` | 見なくてよいホスト。やめたサーバーや、めったにログを出さない機器の名前（`/api/v1/hosts` の `host`）を書く |
+
+- 届いていないホストがあるときと、まだ 1 件も届いていないときに、画面の上（どのページでも）、`/api/v1/arrival`、MCP の `list_sources` で知らせる。届き始めれば消える
+- 見るのは、hell-mon が読めたイベントの時刻。送る側、受け口、`hell-mon ingest` のどれが止まっても分かるが、どれが止まったかは分からない
+- インターネットに直接つながるサーバーなら、ふつうは数分おきにイベントがある。外から届かないサーバーのようにログの少ないホストでは、止まっていなくても知らせることがある。そのときは `max_silent_minutes` を延ばすか、`ignore_hosts` に足す
+- サーバーの時計が上限より遅れていても、届いていないと見える
+- 変えたら `serve` を起動し直す
+- 0.3.0 までの版はこの節を知らず、書いてあると起動しない。古い版に戻すときは、この節も消す
 
 ## `[audit]`
 

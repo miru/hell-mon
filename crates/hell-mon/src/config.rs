@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
+use crate::arrival::{ArrivalWatch, MINUTES_RANGE};
 use crate::audit::AuditWatch;
 use crate::blocks::{BlockHours, HOURS_RANGE};
 use crate::reputation::{Secret, Settings, API_KEY_ENV};
@@ -37,6 +38,28 @@ pub struct Config {
     pub receive: Option<Receive>,
     /// 書いたときだけ、毎日の監査が止まっていないかを見る
     pub audit: Option<Audit>,
+    #[serde(default)]
+    pub arrival: Arrival,
+}
+
+/// ログが届かなくなっていないかを見る。書かなくても、既定の値で見る
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Arrival {
+    /// あるホストのログがこの分数を過ぎても届かなければ、画面と MCP で知らせる。
+    /// 0 なら見張らない。43200 (30 日) まで
+    pub max_silent_minutes: u32,
+    /// 見なくてよいホスト (やめたサーバーや、めったにログを出さない機器)
+    pub ignore_hosts: Vec<String>,
+}
+
+impl Default for Arrival {
+    fn default() -> Self {
+        Arrival {
+            max_silent_minutes: 30,
+            ignore_hosts: Vec::new(),
+        }
+    }
 }
 
 /// 毎日の監査 (hell-audit の `tools/daily-audit.sh`) が止まっていないかを見る
@@ -366,6 +389,14 @@ pub struct Pipeline {
 }
 
 impl Config {
+    /// ログが届いているかの見張り。`max_silent_minutes = 0` なら見ない
+    pub fn arrival_watch(&self) -> Option<ArrivalWatch> {
+        (self.arrival.max_silent_minutes > 0).then(|| ArrivalWatch {
+            max_silent_minutes: self.arrival.max_silent_minutes,
+            ignore_hosts: self.arrival.ignore_hosts.clone(),
+        })
+    }
+
     /// 毎日の監査の見張り。`[audit]` が無ければ見ない
     pub fn audit_watch(&self) -> Option<AuditWatch> {
         self.audit.as_ref().map(|a| AuditWatch {
@@ -482,6 +513,9 @@ impl Config {
                 bail!("[audit] max_age_hours は 1 から 8760");
             }
         }
+        if !MINUTES_RANGE.contains(&config.arrival.max_silent_minutes) {
+            bail!("[arrival] max_silent_minutes は 0 から 43200 (0 なら見張らない)");
+        }
         for p in &mut config.pipelines {
             p.root = expand_home(&p.root);
         }
@@ -595,6 +629,26 @@ mod tests {
             config.token_file(),
             config.database.parent().unwrap().join("tokens")
         );
+    }
+
+    #[test]
+    fn arrival_is_watched_unless_turned_off() {
+        let base = "database = 'a.db'\n[[pipeline]]\nname = 'x'\nroot = '/tmp'\n";
+        let watch = Config::parse(base).unwrap().arrival_watch().unwrap();
+        assert_eq!(watch.max_silent_minutes, 30);
+        assert!(watch.ignore_hosts.is_empty());
+        let with = |text: &str| Config::parse(&format!("{base}[arrival]\n{text}\n"));
+        let set = with("max_silent_minutes = 120\nignore_hosts = ['old1']")
+            .unwrap()
+            .arrival_watch()
+            .unwrap();
+        assert_eq!(set.max_silent_minutes, 120);
+        assert_eq!(set.ignore_hosts, ["old1"]);
+        let off = with("max_silent_minutes = 0").unwrap();
+        assert!(off.arrival_watch().is_none());
+        assert!(with("max_silent_minutes = 43200").is_ok());
+        assert!(with("max_silent_minutes = 43201").is_err());
+        assert!(with("max_minutes = 5").is_err());
     }
 
     #[test]
