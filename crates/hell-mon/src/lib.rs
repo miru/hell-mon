@@ -87,6 +87,7 @@ fn with_definitions(
         .with(hell_mon_reader_nginx::ApacheAccessParser)
         .with(hell_mon_reader_modsecurity::ModSecurityParser)
         .with(hell_mon_reader_selinux::SelinuxParser)
+        .with(hell_mon_reader_apparmor::AppArmorParser)
         .with(hell_mon_reader_webscan::WebscanParser)
         .with(hell_mon_reader_webscan::WebscanBanParser);
     // 自分で書いた定義を先に。同じ id の組み込みの定義は入れない

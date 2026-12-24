@@ -24,7 +24,7 @@
 | 送信元の評判を見る | アドレスの横に VirusTotal の評判を赤・黄・緑で出し、押すと VirusTotal のページが開く（[送信元の評判](#送信元の評判virustotal)） |
 | スクリプトから使う | 読み取り専用の REST API。絞り込みの式（`kind:sshd AND country:!JP` など）と、OpenAPI の文書つき（[REST API](#rest-api)） |
 | AI に聞く | MCP サーバー。「今日は何が起きた?」「この IP は何をした?」「どこの国から来ている?」と聞くと、AI が自分で集計して答える（[MCP サーバー](#mcp-サーバー)） |
-| いろいろなログを読む | 今読めるのは、ファイアウォール（ufw、firewalld、nftables・iptables の LOG）、SSH のログインと sudo、nginx と Apache のアクセスログ、ModSecurity（nginx・Apache のエラーログに出る WAF の検知と遮断）、SELinux の拒否（AVC）、[helium-audit](#helium-audit-との関係) の Web 探査の自動遮断（webscan）。Ubuntu 系と RHEL 系（Rocky、Alma など）のどちらのログも読む。読み込みはリーダーに分けてあり、新しい形式はリーダーを足して対応する（[リーダーを足す](#リーダーを足す)） |
+| いろいろなログを読む | 今読めるのは、ファイアウォール（ufw、firewalld、nftables・iptables の LOG）、SSH のログインと sudo、nginx と Apache のアクセスログ、ModSecurity（nginx・Apache のエラーログに出る WAF の検知と遮断）、SELinux の拒否（AVC）、AppArmor の拒否、[helium-audit](#helium-audit-との関係) の Web 探査の自動遮断（webscan）。Ubuntu 系と RHEL 系（Rocky、Alma など）のどちらのログも読む。読み込みはリーダーに分けてあり、新しい形式はリーダーを足して対応する（[リーダーを足す](#リーダーを足す)） |
 | 秘密を残さない | ログに混じったパスワード、トークン、API キーらしい文字列は、取り込むときに `***` に置き換える（[秘密のマスク](#秘密のマスク)） |
 | 簡単に入れる | Ansible の playbook で、本体のビルドから常駐まで、ログを送るサーバーの側の設定までを入れる（[インストール](#インストール)、[ログを送るサーバー](#ログを送るサーバー)） |
 | 閉じた経路で外から開く | 待ち受けるアドレスを選べ（いくつでも）、トークンで認証する。既定はそのマシンの中からだけ（[外から開くとき](#外から開くとき)、[認証](#認証)） |
@@ -58,7 +58,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 2. `source.rs` が新しいファイルと、前に読んだ続きを見つける。どこまで読んだかはファイルごとに SQLite に覚えている
 3. `crates/core` の `envelope` が、行を「時刻、facility.severity、タグ、本文」に分ける。この外枠はどのログも同じ
 4. 同じく `redact` が、パスワードやトークンらしい部分を `***` に置き換える。これより後ろは、置き換えたあとの行しか見ない
-5. プログラム名に合うリーダー（`readers/firewall`、`auth`、`nginx`、`modsecurity`、`selinux`、`webscan`）が、本文を正規化イベント `LogEvent` にする。どのログにもある項目（種類、動き、送信元、宛先、ポートなど）は列に、そのログだけの項目（SSH のユーザー名、nginx のパスなど）は `attrs`（JSON）に入れる
+5. プログラム名に合うリーダー（`readers/firewall`、`auth`、`nginx`、`modsecurity`、`selinux`、`apparmor`、`webscan`）が、本文を正規化イベント `LogEvent` にする。どのログにもある項目（種類、動き、送信元、宛先、ポートなど）は列に、そのログだけの項目（SSH のユーザー名、nginx のパスなど）は `attrs`（JSON）に入れる
 6. `store.rs` が、イベント、事前集計（1 分・1 時間・1 日ごとの件数）、読んだ位置を、1 つのトランザクションで SQLite に書く。途中で止めても、二重に入ったり抜けたりしない
 
 **問い合わせの側**
@@ -92,7 +92,8 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 | `readers/auth` | SSH のログイン（`sshd-session`、`sshd`）と sudo。信頼するネットワーク（[`[sshd]`](docs/config.md#sshd)、既定はプライベートアドレスと Tailscale の範囲）の外からのログイン成功は `alert` にする |
 | `readers/nginx` | nginx のアクセスログと Apache httpd のアクセスログ（どちらも combined 形式。Apache の `\"` のエスケープも読む） |
 | `readers/modsecurity` | nginx・Apache のエラーログのうち `ModSecurity:` の行。遮断（`Access denied`）は `block`、検知だけ（`Warning.`）は `detect`。ルールの番号、メッセージ、URI、タグを `attrs` に |
-| `readers/selinux` | SELinux の拒否（`avc: denied`）。auditd の syslog プラグイン（`audisp-syslog`）かカーネルのログから。許可、プロセス、対象のパス、型を `attrs` に。permissive のときは記録だけ |
+| `readers/selinux` | SELinux の拒否（`avc: denied`）。auditd の syslog プラグインかカーネルのログから。許可、プロセス、対象のパス、型を `attrs` に。permissive のときは記録だけ |
+| `readers/apparmor` | AppArmor の拒否（`apparmor="DENIED"` と、complain のプロファイルの `"ALLOWED"`）。同じく auditd の syslog プラグインかカーネルのログから。プロファイル、操作、権限、プロセス、対象を `attrs` に。D-Bus の拒否も読む |
 | `readers/webscan` | helium-audit の Web 探査の自動遮断（`server/webscan`）。nginx が印を付けた要求（`webscan.log`）と、`webscan-ban` の遮断の登録（`webscan-ban.log`）。この遮断はカーネルのログに出ないので、ここからだけ数えられる |
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、遮断の検索（`blocks.rs`、`prior_use.rs`）、毎日の監査の結果（`findings.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、監査の報告の受け口（`receive.rs`）、コマンド |
@@ -106,17 +107,17 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 
 読むログは `<フォルダ>/YYYY/MM/DD/<プログラム名>.log` の形で置かれたもの。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。この形のフォルダは、下の「ログを送るサーバー」の rsyslog の転送と受け口で作れる。hell-mon はこのフォルダを読むだけで、書き換えない。
 
-どのリーダーがどのファイルを読むかは、プログラム名（ファイル名）で決まる。Web サーバーのログはファイルに書かれるだけなので、転送するときにこの名前のタグを付ける（Ansible の `sources` は、決まった場所の nginx と Apache のログにはこのタグを自分で付ける。ほかのファイルは `logsource_files` の `tag` に書く）。SELinux の拒否は、auditd が動いているサーバーではカーネルのログに出ず `audit.log` に入るので、`logsource_auditd: true` で auditd の syslog プラグインから送る。
+どのリーダーがどのファイルを読むかは、プログラム名（ファイル名）で決まる。Web サーバーのログはファイルに書かれるだけなので、転送するときにこの名前のタグを付ける（Ansible の `sources` は、決まった場所の nginx と Apache のログにはこのタグを自分で付ける。ほかのファイルは `logsource_files` の `tag` に書く）。SELinux と AppArmor の拒否は、auditd が動いているサーバーではカーネルのログに出ず `audit.log` に入るので、`logsource_auditd: true` で auditd の syslog プラグインから送る。
 
 | プログラム名 | 読むリーダー |
 |---|---|
-| `kernel` | ファイアウォール、SELinux（カーネルに出た AVC） |
+| `kernel` | ファイアウォール、SELinux と AppArmor（カーネルに出た拒否） |
 | `sshd-session`、`sshd` | SSH のログイン（Ubuntu は `sshd-session`、RHEL 系は `sshd`） |
 | `sudo` | sudo |
 | `nginx-access` | nginx のアクセスログ |
 | `apache-access`、`httpd-access` | Apache のアクセスログ（Ubuntu の `/var/log/apache2/access.log`、RHEL 系の `/var/log/httpd/access_log`） |
 | `nginx-error`、`apache-error`、`httpd-error` | ModSecurity（エラーログの `ModSecurity:` の行だけ。ほかの行は数えない） |
-| `audisp-syslog` | SELinux（auditd の syslog プラグイン経由の AVC） |
+| `audispd`、`audisp-syslog` | SELinux と AppArmor（auditd の syslog プラグイン経由の拒否）。プラグインの facility を変えていれば `audispd`（`logsource_auditd: true` はこちら）、既定のままなら `audisp-syslog` になる。拒否でない記録は数えない |
 | `webscan`、`webscan-ban` | helium-audit の Web 探査の自動遮断 |
 
 nginx は、エラーログに書くパスの改行（URL の `%0A`）を逃がさない。このため、`nginx-error` から読む ModSecurity のイベントは、URL に改行を入れて行ごと偽れる。hell-mon は行の形を確かめるが、行ごと偽ったものは見分けられない。ルールの番号や説明も、`[unique_id "…"]` まで似せた文を要求に入れられると、偽のほうを読むことがある。遮断の根拠にするときは、同じ時刻のアクセスログ（`nginx-access`。改行は逃がされる）か、ModSecurity の監査ログと突き合わせる。
@@ -284,7 +285,7 @@ hell-mon の受け口が使う名前は、ほかと重ならないものにし�
 1. rsyslog が無ければ入れる
 2. SELinux が有効なサーバー（RHEL 系）では、送り先のポートに `syslogd_port_t` の型を付ける（受け口と同じ）
 3. Web サーバーのログを探す（`logsource_web_logs: auto`）。nginx の `/var/log/nginx/access.log`・`error.log`、Apache の `/var/log/apache2/access.log`・`error.log`（Ubuntu 系）と `/var/log/httpd/access_log`・`error_log`（RHEL 系）のうち、あるものを送るファイルに足す。タグは [プログラム名の表](#フォルダの構成) のもの（`nginx-access`、`apache-error`、`httpd-access` など）。`logsource_files` に同じパスがあればそちらを使う。バーチャルホストごとのファイルなど、ほかの場所は `logsource_files` に同じタグで書く
-4. 転送の設定を `/etc/rsyslog.d/` に置く。journal とカーネルのログ（ufw・firewalld・nft の遮断、SELinux の拒否）のすべてと、送るファイルを、受け口へ TCP で送る。受け口が止まっているあいだはサーバーのディスクにためて、戻ったら順に送る
+4. 転送の設定を `/etc/rsyslog.d/` に置く。journal とカーネルのログ（ufw・firewalld・nft の遮断、SELinux と AppArmor の拒否）のすべてと、送るファイルを、受け口へ TCP で送る。受け口が止まっているあいだはサーバーのディスクにためて、戻ったら順に送る
 5. 置いた設定を `rsyslogd -N1` で確かめてから、rsyslog を起動し直す。誤りがあれば元に戻して止まり、起動し直さない
 6. `logsource_auditd: true` のサーバーでは、auditd の syslog プラグインを有効にする（元の設定は控えておく。RHEL 系では `audispd-plugins` が要る）
 7. ファイアウォールが拒否を記録しているかを見る。firewalld は既定で記録しない（`LogDenied=off`）ので、`logsource_firewalld_log_denied: unicast` を書くと `firewall-cmd --set-log-denied=unicast` で記録させる。書かなければ知らせるだけで変えない
@@ -394,7 +395,7 @@ cargo build --release        # web/dist をバイナリに埋め込む
 `ingest --follow` と `serve` は別々のプロセスで動かす。`serve` はイベントと集計を読むだけで、データベースに書くのは VirusTotal で引いた評判の控えだけ（下の「送信元の評判」。API キーが無ければ何も書かない）。
 
 - どこまで読んだかはファイルごとに SQLite に覚えていて、次は続きから読む。イベント、集計、読んだ位置は 1 つのトランザクションで書くので、途中で止めても二重に入らない
-- リーダーが無いファイル（`audispd.log` など）は開かない。リーダーを足したあとで読ませれば、過去の分も先頭から取り込まれる
+- リーダーが無いファイル（`cron.log` など）は開かない。リーダーを足したあとで読ませれば、過去の分も先頭から取り込まれる
 - 読めなかった行は `parse_errors` に残し、取り込みは止めない
 - 元のログファイルは読み取り専用で開く。書き込みも、名前の変更も、削除もしない
 - rsyslog は同じ行が続くと `message repeated N times: [ … ]` の 1 行にまとめる。この行は中身を読み、同じイベントを N 件として保存する（時刻はまとめの行の時刻になる）
@@ -907,6 +908,7 @@ curl -s http://127.0.0.1:8317/mcp \
 | `apache_access` | `request` |
 | `modsecurity` | `block`（遮断）、`detect`（検知だけ） |
 | `selinux` | `denied` |
+| `apparmor` | `denied`（止めた）、`allowed`（complain のプロファイルなので、記録だけして通した） |
 | `webscan` | 印そのまま: `probe`（無いものを探すパス）、`trap`（そのサーバーに無い機器やアプリのパス）、`bad`（壊れた要求）、`waf`（ModSecurity が止めた）、`attack`（ModSecurity が重大な攻撃として止めた） |
 | `webscan_ban` | `ban`（送信元の登録。IPv6 は /64）、`ban_net`（/24 ごと）、`restore`（起動し直して戻した登録）、`skip`（Tailscale・許可リストなどで登録しない）、`start`、`error` |
 | `fortigate` | traffic は `drop`（deny）か `allow`。ほかの種類は FortiGate の action の値そのまま |
