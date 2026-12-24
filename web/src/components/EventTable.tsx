@@ -26,6 +26,8 @@ function gist(e: LogEvent): string {
       return [a.rule_id, a.msg, a.uri].filter(Boolean).join(" ");
     case "selinux":
       return `${a.comm ?? ""} ${a.permission ?? ""} ${a.tclass ?? ""} ${a.path ?? a.name ?? ""}`.trim();
+    case "apparmor":
+      return [a.profile, a.operation, a.permission !== a.operation && a.permission, a.name ?? a.capability ?? a.peer ?? a.family].filter(Boolean).join(" ");
     case "webscan":
       return `${a.class ?? ""} ${a.method ?? ""} ${a.path ?? ""} ${a.status ?? ""}`.trim();
     case "webscan_ban":

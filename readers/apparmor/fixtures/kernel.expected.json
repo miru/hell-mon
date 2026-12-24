@@ -1,0 +1,42 @@
+[
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "nginx",
+          "name": "/etc/shadow",
+          "operation": "open",
+          "permission": "r",
+          "profile": "/usr/sbin/nginx"
+        },
+        "kind": "apparmor",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "allowed",
+        "attrs": {
+          "comm": "myapp",
+          "name": "/etc/hosts",
+          "operation": "open",
+          "permission": "r",
+          "profile": "myapp"
+        },
+        "kind": "apparmor",
+        "severity": "notice",
+        "ts": "2026-12-05T01:00:01Z"
+      }
+    ]
+  },
+  {
+    "unmatched": true
+  },
+  {
+    "unmatched": true
+  }
+]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/formats", "crates/hell-mon", "readers/firewall", "readers/auth", "readers/nginx", "readers/webscan", "readers/modsecurity", "readers/selinux"]
+members = ["crates/core", "crates/formats", "crates/hell-mon", "readers/firewall", "readers/auth", "readers/nginx", "readers/webscan", "readers/modsecurity", "readers/selinux", "readers/apparmor"]
 
 [workspace.package]
 version = "0.3.0"
@@ -19,6 +19,7 @@ hell-mon-reader-nginx = { path = "readers/nginx" }
 hell-mon-reader-webscan = { path = "readers/webscan" }
 hell-mon-reader-modsecurity = { path = "readers/modsecurity" }
 hell-mon-reader-selinux = { path = "readers/selinux" }
+hell-mon-reader-apparmor = { path = "readers/apparmor" }
 anyhow = "1"
 ipnet = { version = "2", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }

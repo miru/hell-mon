@@ -197,6 +197,7 @@ async fn ip_profile_and_sources() {
             "apache_access",
             "modsecurity",
             "selinux",
+            "apparmor",
             "webscan",
             "webscan_ban",
             "fortigate",

@@ -1,0 +1,4 @@
+2026-12-05T10:00:00+09:00 kern.notice kernel: audit: type=1400 audit(1796523600.123:456): apparmor="DENIED" operation="open" class="file" profile="/usr/sbin/nginx" name="/etc/shadow" pid=1234 comm="nginx" requested_mask="r" denied_mask="r" fsuid=33 ouid=0
+2026-12-05T10:00:01+09:00 kern.notice kernel: [12345.678901] audit: type=1400 audit(1796523601.000:457): apparmor="ALLOWED" operation="open" profile="myapp" name="/etc/hosts" pid=1235 comm="myapp" requested_mask="r" denied_mask="r" fsuid=33 ouid=0
+2026-12-05T10:00:02+09:00 kern.notice kernel: audit: type=1400 audit(1796523602.000:458): apparmor="STATUS" operation="profile_load" profile="unconfined" name="myapp" pid=1 comm="apparmor_parser"
+2026-12-05T10:00:03+09:00 kern.warning kernel: [UFW BLOCK] IN=ens3 OUT= SRC=203.0.113.5 DST=198.51.100.20 LEN=44 PROTO=TCP SPT=51234 DPT=3389 SYN URGP=0

@@ -2,9 +2,9 @@
 
 import type { Key } from "./api";
 
-export const KINDS = ["firewall", "sshd", "sudo", "nginx_access", "webscan", "webscan_ban", "modsecurity", "selinux", "apache_access"];
+export const KINDS = ["firewall", "sshd", "sudo", "nginx_access", "webscan", "webscan_ban", "modsecurity", "selinux", "apparmor", "apache_access"];
 
-/** 種類ごとの色の枠。nginx と Apache のアクセスログは同じ色にする (枠が 8 つしかないため) */
+/** 種類ごとの色の枠。枠が 8 つしかないので、nginx と Apache のアクセスログ、SELinux と AppArmor は同じ色にする */
 const KIND_SLOT: Record<string, number> = {
   firewall: 1,
   sshd: 2,
@@ -15,6 +15,7 @@ const KIND_SLOT: Record<string, number> = {
   webscan_ban: 6,
   modsecurity: 7,
   selinux: 8,
+  apparmor: 8,
 };
 
 const KIND_LABEL: Record<string, string> = {
@@ -25,6 +26,7 @@ const KIND_LABEL: Record<string, string> = {
   apache_access: "Apache",
   modsecurity: "WAF (ModSecurity)",
   selinux: "SELinux",
+  apparmor: "AppArmor",
   webscan: "Web 探査の印",
   webscan_ban: "Web 探査の遮断",
 };
@@ -37,6 +39,7 @@ const ACTION_LABEL: Record<string, string> = {
   block: "遮断",
   detect: "検知",
   denied: "拒否",
+  allowed: "記録だけ (complain)",
   ban: "遮断の登録",
   login_ok: "ログイン成功",
   login_fail: "ログイン失敗",
@@ -118,6 +121,13 @@ const FIELD_LABEL: Record<string, string> = {
   "attr.tclass": "対象の種類",
   "attr.name": "対象の名前",
   "attr.permissive": "permissive で通した",
+  "attr.profile": "プロファイル",
+  "attr.operation": "処理の種類",
+  "attr.capability": "特権",
+  "attr.family": "通信の種類",
+  "attr.sock_type": "ソケットの種類",
+  "attr.peer": "相手",
+  "attr.info": "補足",
 };
 
 // 地図の凡例に出す、攻撃としての呼び名

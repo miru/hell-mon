@@ -1,0 +1,188 @@
+[
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "nginx",
+          "name": "/srv/www/data.json",
+          "operation": "open",
+          "permission": "w",
+          "profile": "/usr/sbin/nginx"
+        },
+        "kind": "apparmor",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "allowed",
+        "attrs": {
+          "comm": "myapp",
+          "name": "/usr/bin/dash",
+          "operation": "exec",
+          "permission": "x",
+          "profile": "myapp"
+        },
+        "kind": "apparmor",
+        "severity": "notice",
+        "ts": "2026-12-05T01:00:01Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "capability": "net_admin",
+          "comm": "rsyslogd",
+          "operation": "capable",
+          "profile": "/usr/sbin/rsyslogd"
+        },
+        "kind": "apparmor",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:02Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "ping",
+          "family": "inet",
+          "operation": "create",
+          "permission": "create",
+          "profile": "ping",
+          "sock_type": "raw"
+        },
+        "kind": "apparmor",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:03Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "myapp",
+          "family": "inet",
+          "operation": "connect",
+          "peer": "203.0.113.5",
+          "permission": "connect",
+          "profile": "myapp",
+          "sock_type": "stream"
+        },
+        "dst_port": 3306,
+        "kind": "apparmor",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:04Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "my app",
+          "name": "/tmp/a b \"c\"",
+          "operation": "open",
+          "permission": "r",
+          "profile": "myapp"
+        },
+        "kind": "apparmor",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:05Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "myapp",
+          "name": "/tmp/\\ntype=AVC",
+          "operation": "open",
+          "permission": "r",
+          "profile": "myapp"
+        },
+        "kind": "apparmor",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:06Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "name": "org.freedesktop.DBus",
+          "operation": "dbus_method_call",
+          "peer": "unconfined",
+          "permission": "send",
+          "profile": "myapp"
+        },
+        "kind": "apparmor",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:07Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "myapp",
+          "operation": "signal",
+          "peer": "unconfined",
+          "permission": "send",
+          "profile": "myapp"
+        },
+        "kind": "apparmor",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:08Z"
+      }
+    ]
+  },
+  {
+    "unmatched": true
+  },
+  {
+    "unmatched": true
+  },
+  {
+    "unmatched": true
+  },
+  {
+    "events": [
+      {
+        "action": "denied",
+        "attrs": {
+          "comm": "myapp",
+          "info": "no new privs",
+          "name": "/usr/lib/libx.so",
+          "operation": "file_mmap",
+          "permission": "m",
+          "profile": "myapp"
+        },
+        "kind": "apparmor",
+        "severity": "warn",
+        "ts": "2026-12-05T01:00:12Z"
+      }
+    ]
+  },
+  {
+    "unmatched": true
+  }
+]

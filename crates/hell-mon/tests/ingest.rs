@@ -71,8 +71,8 @@ async fn ingests_resumes_and_rolls_up() {
     // パーサーの無いファイルは読まない
     append(
         &root,
-        "2026/12/02/audispd.log",
-        "2026-12-02T10:00:00+09:00 local6.info audispd: type=SYSCALL\n",
+        "2026/12/02/cron.log",
+        "2026-12-02T10:00:00+09:00 cron.info CRON[1]: (root) CMD (true)\n",
     );
 
     let stats = run_once(&pipeline, &parsers, &store).await.unwrap();

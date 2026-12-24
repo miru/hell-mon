@@ -71,7 +71,7 @@ const DATA_NOTE: &str =
 
 const INSTRUCTIONS: &str = "\
 hell-mon は、サーバーに届いた nftables・ufw・firewalld (ファイアウォール)、sshd、sudo、nginx と Apache の\
-アクセスログ、ModSecurity (WAF)、SELinux の拒否などのログを集計したもの。\
+アクセスログ、ModSecurity (WAF)、SELinux と AppArmor の拒否などのログを集計したもの。\
 ツールはどれも読むだけで、何も変えない。
 
 - ログは複数のサーバーや機器 (ホスト) から届くことがある。どのホストがあるかは list_sources の hosts。\
