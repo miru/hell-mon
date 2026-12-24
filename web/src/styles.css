@@ -420,6 +420,15 @@ button {
 .cols-2 {
   grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
 }
+/* 4 枚の枠。4 列か 2 列に並べ、1 枚だけ次の段に残らないようにする */
+.cols-even {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 1160px) {
+  .cols-even {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .state {
   display: grid;
   place-items: center;
@@ -934,7 +943,8 @@ button {
     padding-right: 16px;
   }
   .cols,
-  .cols-2 {
+  .cols-2,
+  .cols-even {
     grid-template-columns: 1fr;
   }
   .lane {
