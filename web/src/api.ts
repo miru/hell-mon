@@ -45,6 +45,39 @@ export interface AuditStatus {
   message: string | null;
 }
 
+export type AuditSeverity = "info" | "warning" | "critical";
+
+/** 監査で見つかった問題。文は監査されるサーバーから来たものを含む */
+export interface Finding {
+  id: string;
+  module: string;
+  code: string;
+  severity: AuditSeverity;
+  subject: string;
+  message: string;
+  change: "new" | "continuing" | null;
+  acknowledged: { severity: AuditSeverity; reason: string; until: string } | null;
+}
+
+export interface AuditHost {
+  name: string;
+  state: "ok" | "warning" | "critical";
+  os: string | null;
+  last_report: string | null;
+  cve_checked_at: string | null;
+  findings: Finding[];
+  resolved: Finding[];
+}
+
+/** 1 日分の監査の結果。設定に [audit] out が無ければ null */
+export interface AuditFindings {
+  dates: string[];
+  date: string | null;
+  generated_at: string | null;
+  hosts: AuditHost[];
+  message: string | null;
+}
+
 export interface Summary {
   range: TimeRange;
   total: number;

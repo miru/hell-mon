@@ -9,6 +9,7 @@
 //! - [`blocks`] — 遮断されたアドレスの検索 (個別か範囲か、解除の予定、理由)
 //! - [`arrival`] — ログが届かなくなっていないかを見る
 //! - [`audit`] — 毎日の監査 (hell-audit) が止まっていないかを見る
+//! - [`findings`] — 毎日の監査の結果を読む (管理者だけに見せる)
 //! - [`auth`] — API のトークンと、画面のログイン
 //! - [`query`] — 集計と検索の問い合わせ (画面、API、MCP が共通で使う)
 //! - [`receive`] — 監査されるサーバーの報告の受け口 (別のプロセス、別のデータベース)
@@ -24,6 +25,7 @@ pub mod auth;
 pub mod blocks;
 pub mod config;
 pub mod filter;
+pub mod findings;
 pub mod geo;
 pub mod ingest;
 pub mod mcp;

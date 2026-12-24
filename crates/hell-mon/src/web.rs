@@ -12,7 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{ConnectInfo, Extension, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
@@ -38,6 +38,7 @@ use crate::auth::{AccountError, Auth, Principal, Role, SESSION_COOKIE, SESSION_S
 use crate::blocks::{BlockArgs, BlockPage, BlockSearch};
 use crate::config::Listen;
 use crate::filter::{self, Column, Field, Filter};
+use crate::findings::{self, AuditFindings, AuditReports, DateError};
 use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Place};
 use crate::mcp::{self, HellMonMcp};
 use crate::query::{
@@ -77,6 +78,8 @@ pub struct AppState {
     pub arrival: Option<ArrivalWatch>,
     /// 毎日の監査の見張り。設定に `[audit]` が無ければ見ない
     pub audit: Option<AuditWatch>,
+    /// 毎日の監査の結果。設定に `[audit] out` が無ければ見せない
+    pub findings: Option<AuditReports>,
     /// MCP の 1 つのツールの結果の長さの上限 (文字数)
     pub mcp_max_output_chars: usize,
     /// HTTPS で届いた要求に答えている。セッションのクッキーに `Secure` を付ける
@@ -89,7 +92,7 @@ pub struct AppState {
     info(title = "hell-mon API", description = "placeholder"),
     paths(
         summary, aggregate, blocks, geo_map, geo_lookup, reputations, events, event, ip_profile,
-        ip_reputation, sources, hosts, arrival, audit, stream,
+        ip_reputation, sources, hosts, arrival, audit, audit_findings, stream,
         session, login, logout,
         account::me, account::change_password, account::end_my_sessions,
         account::my_tokens, account::add_my_token, account::remove_my_token,
@@ -163,6 +166,7 @@ pub fn router(state: AppState) -> Router {
         .route("/hosts", get(hosts))
         .route("/arrival", get(arrival))
         .route("/audit", get(audit))
+        .route("/audit/findings", get(audit_findings))
         .route("/stream", get(stream))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
     let api = Router::new()
@@ -179,6 +183,8 @@ pub fn router(state: AppState) -> Router {
                     .with_reputation(state.reputation.clone())
                     .with_arrival(state.arrival.clone())
                     .with_audit(state.audit.clone())
+                    .with_findings(state.findings.clone())
+                    .over_http()
                     .with_max_output_chars(state.mcp_max_output_chars),
             ),
         )
@@ -1240,6 +1246,53 @@ async fn audit(State(state): State<AppState>) -> Json<Option<AuditStatus>> {
     Json(state.audit.as_ref().map(|a| a.status(now)))
 }
 
+#[derive(Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+struct FindingsParams {
+    /// 見る日 (UTC、`2026-12-02`)。省くと、いちばん新しい結果
+    date: Option<String>,
+}
+
+/// 毎日の監査の結果
+///
+/// hell-audit が見つけた問題を、サーバーごとに重い順で返す。サーバーの弱い所の一覧でもあるので、
+/// 管理者だけが読める (管理者のトークンでもよい)。結果のファイルを読めなければ、`message` に理由が
+/// 入る。設定に `[audit] out` が無ければ null。`message`、`subject` などの文には、監査される
+/// サーバーから来た文字列が入る。
+#[utoipa::path(
+    get, path = "/api/v1/audit/findings", tag = "状態",
+    params(FindingsParams),
+    responses(
+        (status = 200, body = Option<AuditFindings>),
+        (status = 400, body = ErrorBody, description = "日付の形が違う"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+        (status = 403, body = ErrorBody, description = "管理者でない"),
+        (status = 404, body = ErrorBody, description = "その日の結果が無い"),
+    ),
+    security(("bearer" = []))
+)]
+async fn audit_findings(
+    State(state): State<AppState>,
+    who: Option<Extension<Principal>>,
+    params: Result<Query<FindingsParams>, QueryRejection>,
+) -> ApiResult<Option<AuditFindings>> {
+    if !findings::may_read(who.as_deref()) {
+        return Err(ApiError::forbidden("監査の結果は、管理者だけが読める"));
+    }
+    let Query(params) = params.map_err(|_| ApiError::bad_request("引数は date だけ"))?;
+    let Some(reports) = state.findings else {
+        return Ok(Json(None));
+    };
+    let found = tokio::task::spawn_blocking(move || reports.read(params.date.as_deref()))
+        .await
+        .map_err(anyhow::Error::from)?;
+    found.map(|f| Json(Some(f))).map_err(|e| match e {
+        DateError::Malformed => ApiError::bad_request(e.to_string()),
+        DateError::NotFound => ApiError::not_found(e.to_string()),
+    })
+}
+
 /// リーダーと取り込みの状態
 ///
 /// 絞り込みに使える列、リーダーとその `attrs` の項目、取り込みの進み具合、読めなかった行。
@@ -1344,6 +1397,8 @@ struct SessionStatus {
     authenticated: bool,
     /// ログインしているユーザー (トークンで呼んだときはその持ち主)
     user: Option<SessionUser>,
+    /// 毎日の監査の結果 (`/api/v1/audit/findings`) を読めるか
+    audit_findings: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1372,9 +1427,13 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
     } else {
         None
     };
+    let authenticated = !auth_required || who.is_some();
     Ok(Json(SessionStatus {
         auth_required,
-        authenticated: !auth_required || who.is_some(),
+        authenticated,
+        audit_findings: authenticated
+            && state.findings.is_some()
+            && findings::may_read(who.as_ref()),
         user: who.map(|w| SessionUser {
             name: w.name,
             role: w.role,

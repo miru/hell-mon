@@ -117,6 +117,7 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | `[arrival]` `ignore_hosts` | 文字列の配列 | `[]` | serve、mcp |
 | [`[audit]`](#audit) `last_run` | パス | （節を書くなら必須） | serve、mcp |
 | `[audit]` `max_age_hours` | 整数 | `36` | serve、mcp |
+| `[audit]` `out` | パス | 無し（監査の結果は出ない） | serve、mcp |
 | [`[geoip]`](#geoip) `database` | パス | 無し（地図と国は出ない） | serve、mcp |
 | `[geoip]` `home` | `{ lat, lon, label }` | 無し（宛先アドレスから引く） | serve |
 | `[geoip.homes]` `<ホスト名>` | `{ lat, lon, label }` | 無し（`home`、それも無ければ宛先アドレスから引く） | serve |
@@ -321,22 +322,26 @@ ignore_hosts = ["old1"]
 
 ## `[audit]`
 
-監査ツール（hell-audit）の毎日の流れが止まっていないかを見る。書かなければ見ない。
+監査ツール（hell-audit）の毎日の流れが止まっていないかを見る。`out` も書けば、監査の結果を管理者に見せる。節を書かなければ、どちらもしない。
 
 ```toml
 [audit]
 last_run = "~/hell-audit/last-run.json"
 max_age_hours = 36
+out = "~/hell-audit/out"
 ```
 
 | 項目 | 意味 |
 |---|---|
 | `last_run` | 毎日の流れが最後まで動くたびに書くファイル（`HELL_AUDIT_HOME` の `last-run.json`）。読むのは中の時刻だけ |
 | `max_age_hours` | 最後に終わってからこの時間を過ぎたら、止まったとみなす。1〜8760。流れが 1 日 1 回なら 36 のままでよい |
+| `out` | 毎日の流れが、日ごとの結果を書くフォルダ（`HELL_AUDIT_HOME` の `out`）。書くと、管理者が監査の結果を画面の「監査」、`/api/v1/audit/findings`、MCP の `get_audit_findings` で読める。省くと見せない |
 
 - 止まったとき、ファイルが無いとき、読めないときに、画面の上（どのページでも）、`/api/v1/audit`、MCP の `list_sources` で知らせる。確かめられないことを「動いている」とは見せない
-- `serve` を動かすユーザーがファイルを読めること。Linux でサービスとして入れたときは `hell-mon` のユーザーで動くので、毎日の流れも同じユーザーで動かすか、フォルダとファイルを読めるようにする
+- `out` の中の、名前が日付（`2026-12-02`）のフォルダにある `summary.json` だけを読む。シンボリックリンクはたどらず、16 MiB より大きいファイルは読まない。使い方は README の「毎日の監査の結果」
+- `serve` を動かすユーザーがファイルを読めること。hell-audit は結果を、書いたユーザーだけが読める権限で作る。Linux でサービスとして入れたときは `hell-mon` のユーザーで動くので、毎日の流れも同じユーザーで動かすか、フォルダとファイルを読めるようにする
 - 変えたら `serve` を起動し直す
+- 0.3.0 までの版は `out` を知らず、書いてあると起動しない。古い版に戻すときは、この行も消す
 
 ## `[geoip]`
 

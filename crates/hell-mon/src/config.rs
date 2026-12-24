@@ -11,6 +11,7 @@ use serde::Deserialize;
 use crate::arrival::{ArrivalWatch, MINUTES_RANGE};
 use crate::audit::AuditWatch;
 use crate::blocks::{BlockHours, HOURS_RANGE};
+use crate::findings::AuditReports;
 use crate::reputation::{Secret, Settings, API_KEY_ENV};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -71,6 +72,9 @@ pub struct Audit {
     /// 最後に終わってからこの時間を過ぎたら、止まったとみなす。1 から 8760
     #[serde(default = "default_audit_hours")]
     pub max_age_hours: u32,
+    /// 監査の結果が日ごとに入る `<HELL_AUDIT_HOME>/out`。書けば、管理者が画面、REST API、MCP で
+    /// 結果を読める。先頭の `~/` はホームに置き換える
+    pub out: Option<PathBuf>,
 }
 
 /// 1 日 1 回に、半日の余裕
@@ -405,6 +409,12 @@ impl Config {
         })
     }
 
+    /// 監査の結果。`[audit] out` が無ければ見せない
+    pub fn audit_reports(&self) -> Option<AuditReports> {
+        let out = self.audit.as_ref()?.out.clone()?;
+        Some(AuditReports { out })
+    }
+
     /// 設定ファイルの場所を決める。`--config` があればそれ。無ければ、いまのフォルダの
     /// `config.toml`、それも無ければ既定の置き場所 ([`Config::default_path`])。そこにも無く、
     /// `/etc/hell-mon/config.toml` があれば (Linux でサービスとして入れたとき) それ
@@ -509,6 +519,7 @@ impl Config {
         }
         if let Some(audit) = &mut config.audit {
             audit.last_run = expand_home(&audit.last_run);
+            audit.out = audit.out.as_deref().map(expand_home);
             if !(1..=8760).contains(&audit.max_age_hours) {
                 bail!("[audit] max_age_hours は 1 から 8760");
             }
@@ -662,6 +673,11 @@ mod tests {
             .unwrap();
         assert!(watch.last_run.is_absolute() && watch.last_run.ends_with("a/last-run.json"));
         assert_eq!(watch.max_age_hours, 36);
+        // 結果は、場所を書いたときだけ見せる
+        let reports = |text: &str| with(text).unwrap().audit_reports();
+        assert!(reports("last_run = '/a'").is_none());
+        let out = reports("last_run = '/a'\nout = '~/a/out'").unwrap().out;
+        assert!(out.is_absolute() && out.ends_with("a/out"));
         for bad in [
             "",
             "last_run = '/a'\nmax_age_hours = 0",
