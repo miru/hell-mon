@@ -85,6 +85,9 @@ export function Overview() {
     .filter((f) => !SKIP.has(f.name) && scope.filters[`attr.${f.name}`] === undefined)
     .slice(0, 4);
 
+  // 組織のデータベースがあり、1 つに絞っていなければ、組織ごとの件数も出す
+  const byOrg = Boolean(sources.data?.asn) && !scope.filters.org;
+
   const geo = useGeoMap(scope);
   // ホストが 2 つ以上あり、1 つに絞っていなければ、ホストごとの件数を出す
   const byHost = useHosts().multi && !scope.filters.host;
@@ -136,9 +139,9 @@ export function Overview() {
         </div>
       )}
 
-      <div className="cols cols-3">
+      <div className={`cols ${byOrg ? "cols-even" : "cols-3"}`}>
         <Top scope={scope} field="src_ip" title="多い送信元" />
-        {sources.data?.asn && !scope.filters.org && <Top scope={scope} field="org" title="多い送信元の組織" />}
+        {byOrg && <Top scope={scope} field="org" title="多い送信元の組織" />}
         <Top scope={scope} field="dst_port" title="狙われた宛先ポート" />
         <Panel title="曜日と時刻の傾向" note={week ? "直近 7 日で集計" : undefined}>
           <State loading={heat.isPending} error={heat.error} empty={(heat.data?.rows.length ?? 0) === 0} height={250}>
