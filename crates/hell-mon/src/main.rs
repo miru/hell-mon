@@ -337,8 +337,11 @@ async fn main() -> Result<()> {
                 .into_iter()
                 .map(|(host, h)| (host, to_home(h)))
                 .collect();
-            let geo =
-                Arc::new(hell_mon::geo::Geo::open(config.geoip.database, home).with_homes(homes));
+            let geo = Arc::new(
+                hell_mon::geo::Geo::open(config.geoip.database, home)
+                    .with_asn(config.geoip.asn_database)
+                    .with_homes(homes),
+            );
             let queries = hell_mon::query::Queries::new(store.pool().clone())
                 .with_geo(geo.clone())
                 .with_block_hours(config.blocks.hours());
@@ -373,8 +376,11 @@ async fn main() -> Result<()> {
             let audit = config.audit_watch();
             let findings = config.audit_reports();
             let arrival = config.arrival_watch();
-            // 国と都市を答えるために、画面と同じ GeoIP のデータベースを読む
-            let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, None));
+            // 国と都市、組織を答えるために、画面と同じデータベースを読む
+            let geo = Arc::new(
+                hell_mon::geo::Geo::open(config.geoip.database, None)
+                    .with_asn(config.geoip.asn_database),
+            );
             let server = hell_mon::mcp::HellMonMcp::new(
                 hell_mon::query::Queries::new(store.pool().clone())
                     .with_geo(geo)

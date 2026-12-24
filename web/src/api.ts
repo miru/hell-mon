@@ -152,6 +152,9 @@ export interface Block {
   country_code: string | null;
   country: string | null;
   city: string | null;
+  /** アドレスを配っている組織。範囲では、先頭のアドレスのもの */
+  asn: number | null;
+  org: string | null;
   drops: { direction: string; count: number; first_seen: string; last_seen: string } | null;
   event_id: number | null;
   /** 遮断の前に正常に使えていた記録。あれば誤検知かもしれない */
@@ -203,6 +206,8 @@ export interface FieldSpec {
 export interface Sources {
   columns: Column[];
   geoip: { kind: string; built: string | null } | null;
+  /** 送信元の組織を引くデータベース。無ければ null */
+  asn: { kind: string; built: string | null } | null;
   parsers: { id: string; version: string; programs: string[]; fields: FieldSpec[] }[];
   pipelines: { pipeline: string; files: number; bytes_read: number; updated_at: string | null }[];
   parse_errors: { total: number; recent: unknown[] };

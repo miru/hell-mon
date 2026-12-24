@@ -39,7 +39,7 @@ use crate::blocks::{BlockArgs, BlockPage, BlockSearch};
 use crate::config::Listen;
 use crate::filter::{self, Column, Field, Filter};
 use crate::findings::{self, AuditFindings, AuditReports, DateError};
-use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Place};
+use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Network, Place};
 use crate::mcp::{self, HellMonMcp};
 use crate::query::{
     attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, HostInfo,
@@ -566,7 +566,7 @@ impl Params {
         let mut filter = Filter::default();
         for name in [
             "host", "kind", "action", "src_ip", "dst_port", "proto", "severity", "dst_ip",
-            "country", "city",
+            "country", "city", "asn", "org",
         ] {
             if let Some(value) = self.take(name) {
                 filter = filter.and(Filter::eq(Field::parse(name)?, &value)?);
@@ -639,6 +639,10 @@ struct FilterParams {
     country: Option<String>,
     /// 送信元の都市の名前。GeoIP のデータベースが要る
     city: Option<String>,
+    /// 送信元の AS 番号 (`AS64500` か `64500`)。ASN のデータベースが要る
+    asn: Option<String>,
+    /// 送信元のアドレスを配っている組織の名前。ASN のデータベースが要る
+    org: Option<String>,
     /// 生の行に含まれる文字列。ほかに `attr.<名前>=値` (例: `attr.status=404`) も使える
     q: Option<String>,
 }
@@ -651,6 +655,7 @@ struct AggregateParams {
     metric: Option<String>,
     /// 切り口。カンマ区切りで 3 つまで: `host` `kind` `action` `src_ip` `dst_port` `proto` `severity`
     /// `dst_ip` `attr.<名前>` `country` `city` (国と都市は送信元を GeoIP で引く。国は 2 文字のコード)
+    /// `asn` `org` (送信元のアドレスを配っている組織の AS 番号と名前)
     group_by: Option<String>,
     /// 付けると時系列になる。`auto` か、区間の長さ (秒)
     bucket: Option<String>,
@@ -949,11 +954,16 @@ struct GeoLookup {
     /// アドレスごとの場所。分からないものは null
     #[schema(value_type = HashMap<String, Place>)]
     places: HashMap<String, Option<Place>>,
+    /// ASN のデータベースを読めているか
+    networks_available: bool,
+    /// アドレスごとの、それを配っている組織。分からないものは null
+    #[schema(value_type = HashMap<String, Network>)]
+    networks: HashMap<String, Option<Network>>,
 }
 
-/// アドレスの場所
+/// アドレスの場所と組織
 ///
-/// アドレスを GeoIP で引く。内側のアドレスなど、データベースに無いものは null になる。
+/// アドレスを GeoIP と ASN のデータベースで引く。内側のアドレスなど、データベースに無いものは null になる。
 #[utoipa::path(
     get, path = "/api/v1/geo/lookup", tag = "地図",
     params(GeoLookupParams),
@@ -981,10 +991,12 @@ async fn geo_lookup(
     if ips.len() > 200 {
         return Err(ApiError::bad_request("ips は 200 個まで"));
     }
-    let places = state.geo.lookup_many(&ips);
+    let names = || ips.iter().map(IpAddr::to_string);
     Ok(Json(GeoLookup {
         available: state.geo.info().is_some(),
-        places: ips.iter().map(IpAddr::to_string).zip(places).collect(),
+        places: names().zip(state.geo.lookup_many(&ips)).collect(),
+        networks_available: state.geo.asn_info().is_some(),
+        networks: names().zip(state.geo.networks(&ips)).collect(),
     }))
 }
 
@@ -1183,6 +1195,8 @@ pub(crate) struct Sources {
     columns: &'static [Column],
     /// 読んでいる GeoIP のデータベース。無ければ null で、`country` と `city` は使えない
     geoip: Option<DatabaseInfo>,
+    /// 読んでいる ASN のデータベース。無ければ null で、`asn` と `org` は使えない
+    asn: Option<DatabaseInfo>,
     parsers: Vec<ParserInfo>,
     pipelines: Vec<PipelineStatus>,
     /// ログを送ってきたホスト。絞り込みの `host` と切り口の `host` に使う
@@ -1336,6 +1350,7 @@ pub(crate) async fn describe_sources(
     Ok(Sources {
         columns: filter::COLUMNS,
         geoip: queries.geo().info(),
+        asn: queries.geo().asn_info(),
         parsers,
         pipelines: queries.pipelines().await?,
         hosts: queries.hosts().await?,

@@ -220,13 +220,16 @@ impl Blocks {
     }
 }
 
-/// 送信元アドレスから国と都市を引くためのデータベース (地図に使う)
+/// 送信元アドレスから国と都市 (地図に使う)、組織を引くためのデータベース
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct GeoIp {
     /// MaxMind DB 形式 (`.mmdb`) の City データベース。GeoLite2 City か DB-IP City Lite。
     /// 書かなければ地図は出ない。先頭の `~/` はホームに置き換える
     pub database: Option<PathBuf>,
+    /// 組織 (AS 番号と名前) を引く ASN のデータベース。GeoLite2 ASN か DB-IP ASN Lite。
+    /// 書かなければ `database` と同じフォルダの `dbip-asn-lite.mmdb`
+    pub asn_database: Option<PathBuf>,
     /// 地図で線が集まる先 (サーバーのある場所)。`homes` に書いていないホストはここに集まる。
     /// どちらにも書かなければ、そのホストでいちばん多い宛先アドレスから引く
     pub home: Option<HomeConfig>,
@@ -468,8 +471,17 @@ impl Config {
             tls.cert = expand_home(&tls.cert);
             tls.key = expand_home(&tls.key);
         }
-        if let Some(path) = &mut config.geoip.database {
+        let geoip = &mut config.geoip;
+        for path in [&mut geoip.database, &mut geoip.asn_database]
+            .into_iter()
+            .flatten()
+        {
             *path = expand_home(path);
+        }
+        if geoip.asn_database.is_none() {
+            // 取得のスクリプトが置く場所。前からある設定のままでも、ファイルを置けば使える
+            let beside = geoip.database.as_ref();
+            geoip.asn_database = beside.map(|p| p.with_file_name("dbip-asn-lite.mmdb"));
         }
         let homes = config.geoip.home.iter().map(|h| ("home".to_owned(), h));
         let homes = homes.chain(
@@ -729,6 +741,31 @@ mod tests {
         )
         .is_err());
         assert!(Config::parse("database = 'a.db'\n").is_err());
+    }
+
+    #[test]
+    fn asn_database_defaults_to_the_same_folder() {
+        let base = "database = 'a.db'\n[[pipeline]]\nname = 'x'\nroot = '/a'\n";
+        let asn = |geoip: &str| {
+            let config = Config::parse(&format!("{base}[geoip]\n{geoip}")).unwrap();
+            config.geoip.asn_database
+        };
+        // 取得のスクリプトが置く名前。設定を書き換えなくても、ファイルがあれば使える
+        assert_eq!(
+            asn("database = '/geo/dbip-city-lite.mmdb'"),
+            Some(PathBuf::from("/geo/dbip-asn-lite.mmdb"))
+        );
+        assert_eq!(
+            asn("database = '/geo/city.mmdb'\nasn_database = '/other/asn.mmdb'"),
+            Some(PathBuf::from("/other/asn.mmdb"))
+        );
+        assert_eq!(
+            asn("asn_database = '/other/asn.mmdb'"),
+            Some(PathBuf::from("/other/asn.mmdb"))
+        );
+        assert_eq!(asn(""), None);
+        let home = asn("asn_database = '~/asn.mmdb'").unwrap();
+        assert!(!home.starts_with("~"), "{home:?}");
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { apiUrl, type Block, type BlockCause, type BlockPage } from "../api";
 import { A, Panel, State } from "../components/ui";
 import { RepMark } from "../components/Rep";
 import { useApi, useScope } from "../hooks";
-import { countryName, flag, portName } from "../geo";
+import { countryName, flag, networkLabel, portName } from "../geo";
 import { hostLabel, useHosts } from "../hosts";
 import { fmt, fmtDateTime, fmtSpan } from "../labels";
 import { useLive } from "../live";
@@ -65,6 +65,9 @@ const CAUSE_LABEL: Record<string, string> = {
 /** 「個別」「/24」「一覧」 */
 const scopeLabel = (b: Block) => (b.scope === "address" ? "個別" : b.scope === "net" ? `/${b.prefix}` : "一覧");
 
+/** アドレスを配っている組織。範囲では、先頭のアドレスのもの */
+const networkOf = (b: Block) => networkLabel(b.asn === null ? null : { asn: b.asn, org: b.org });
+
 /** 理由のもとになった、いちばん具体的なもの 1 つ。ログの文字列なので、文字としてだけ出す */
 function evidence(b: Block): string {
   const { rules, paths, ports, addresses } = b.reason;
@@ -93,6 +96,7 @@ function Detail({ block, range }: { block: Block; range: Record<string, string> 
   const single = block.scope !== "net";
   const fields: [string, ReactNode][] = [
     ["対象", block.scope === "net" ? block.target : `${block.target}（${scopeLabel(block)}）`],
+    ["組織 (アドレスを配っているところ)", networkOf(block)],
     ["サーバー", hostLabel(block.host)],
     ["仕組み", `${MECHANISM_LABEL[block.mechanism]}（${block.mechanism}）`],
     ["状態", STATUS_LABEL[block.status]],
@@ -382,6 +386,11 @@ export function BlocksPage() {
                           {b.country_code || b.country
                             ? `${flag(b.country_code)} ${countryName(b.country_code, b.country)}`.trim()
                             : ""}
+                          {b.org && (
+                            <span className="block-sub block-org" title={networkOf(b)}>
+                              {b.org}
+                            </span>
+                          )}
                         </td>
                         <td className="nowrap">
                           {b.blocked_at ? (

@@ -11,6 +11,12 @@ export interface Place {
   lon: number;
 }
 
+/** アドレスを配っているネットワーク (AS) と、それを持つ組織 */
+export interface Network {
+  asn: number;
+  org: string | null;
+}
+
 export interface MapGroup {
   kind: string;
   action: string | null;
@@ -146,19 +152,31 @@ const PORTS: Record<number, string> = {
 /** よく狙われるポートの、ふつうの使い道 */
 export const portName = (port: number): string | null => PORTS[port] ?? null;
 
-// アドレスの場所を引く。同じアドレスは 1 回だけ聞く
+// アドレスの場所と組織を引く。同じアドレスは 1 回だけ聞く
 const known = new Map<string, Place | null>();
+const networks = new Map<string, Network | null>();
 /** 1 回の問い合わせで聞けるアドレスの数 (API の上限) */
 const LOOKUP_MAX = 200;
 
+export interface GeoLookup {
+  places: Record<string, Place | null>;
+  networks: Record<string, Network | null>;
+}
+
 export async function lookupPlaces(ips: string[]): Promise<Map<string, Place | null>> {
   const missing = [...new Set(ips)].filter((ip) => !known.has(ip));
-  if (known.size + missing.length > 20_000) known.clear();
+  if (known.size + missing.length > 20_000) {
+    known.clear();
+    networks.clear();
+  }
   for (let i = 0; i < missing.length; i += LOOKUP_MAX) {
     const part = missing.slice(i, i + LOOKUP_MAX);
     try {
-      const res = await get<{ places: Record<string, Place | null> }>("/geo/lookup", { ips: part.join(",") });
-      for (const ip of part) known.set(ip, res.places[ip] ?? null);
+      const res = await get<GeoLookup>("/geo/lookup", { ips: part.join(",") });
+      for (const ip of part) {
+        known.set(ip, res.places[ip] ?? null);
+        networks.set(ip, res.networks[ip] ?? null);
+      }
     } catch {
       // 引けなかったぶんは、次に来たときにまた聞く
       break;
@@ -188,6 +206,18 @@ export function usePlaces(ips: (string | null | undefined)[]): Map<string, Place
     };
   }, [key]);
   return known;
+}
+
+/** 画面に出すアドレスの組織。引き方は `usePlaces` と同じで、1 回の問い合わせで両方が届く */
+export function useNetworks(ips: (string | null | undefined)[]): Map<string, Network | null> {
+  usePlaces(ips);
+  return networks;
+}
+
+/** 「Example Hosting (AS64500)」のような組織の表示。分からなければ空 */
+export function networkLabel(network: Network | null | undefined): string {
+  if (!network) return "";
+  return network.org ? `${network.org} (AS${network.asn})` : `AS${network.asn}`;
 }
 
 /** 「🇳🇱 オランダ」のような国の表示。場所が分からなければ空 */

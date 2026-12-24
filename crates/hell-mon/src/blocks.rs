@@ -196,6 +196,9 @@ pub struct Block {
     pub country_code: Option<String>,
     pub country: Option<String>,
     pub city: Option<String>,
+    /// アドレスを配っている組織の AS 番号と名前。範囲では、先頭のアドレスのもの
+    pub asn: Option<u32>,
+    pub org: Option<String>,
     /// 一覧による遮断だけにある
     pub drops: Option<Drops>,
     /// 登録を書いたログのイベント。`/events/{id}` で読める
@@ -702,9 +705,9 @@ impl Queries {
         let end = search.offset.saturating_add(search.limit).min(total);
         let page = items.get(search.offset..end).unwrap_or_default();
         let ips: Vec<IpAddr> = page.iter().map(|item| item.net.addr()).collect();
-        let places = self.geo().lookup_many(&ips);
+        let origins = self.geo().origins(&ips);
         let mut blocks = Vec::with_capacity(page.len());
-        for (item, place) in page.iter().zip(places) {
+        for (item, origin) in page.iter().zip(origins) {
             let scope = item.scope();
             let (reason, drops) = match &item.body {
                 Body::Timed(block) => (self.reason(item, block, &timed).await?, None),
@@ -726,7 +729,9 @@ impl Queries {
                 Body::Timed(block) => Some(block),
                 Body::Listed { .. } => None,
             };
-            let (country_code, country, city) = place
+            let (asn, org) = origin.network.map(|n| (n.asn, n.org)).unzip();
+            let (country_code, country, city) = origin
+                .place
                 .map(|p| (p.country_code, p.country, p.city))
                 .unwrap_or_default();
             blocks.push(Block {
@@ -747,6 +752,8 @@ impl Queries {
                 country,
                 // 範囲の都市は、先頭のアドレスのものでしかない
                 city: city.filter(|_| scope != BlockScope::Net),
+                asn,
+                org: org.flatten(),
                 drops,
                 event_id: timed.and_then(|t| t.cause.event_id),
                 prior_use: self.item_prior_use(item).await?,

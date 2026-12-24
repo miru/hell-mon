@@ -68,6 +68,8 @@ const FIELD_LABEL: Record<string, string> = {
   dst_port: "宛先ポート",
   proto: "プロトコル",
   severity: "重さ",
+  org: "送信元の組織",
+  asn: "送信元の AS 番号",
   q: "含む文字",
   "attr.rule": "ルール",
   "attr.direction": "向き",
