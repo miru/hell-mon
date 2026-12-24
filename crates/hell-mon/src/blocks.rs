@@ -22,6 +22,7 @@ use serde_json::Value;
 use sqlx::{QueryBuilder, Row, Sqlite};
 use utoipa::ToSchema;
 
+use crate::prior_use::PriorUse;
 use crate::query::{rfc3339_millis, Invalid, Queries, TimeRange, NO_GEOIP};
 
 macro_rules! invalid {
@@ -46,6 +47,11 @@ const AFTER: i64 = 5 * SECOND;
 const MAX_DETAILS: usize = 5;
 const MAX_PORTS: usize = 20;
 const MAX_TEXT: usize = 300;
+/// 誤検知かもしれない遮断の原因を数えるときに、理由を調べる遮断の数 (新しい順) と、返す原因の数
+const MAX_CAUSE_BLOCKS: usize = 200;
+const MAX_CAUSES: usize = 20;
+/// CRS の、点数の合計で止めるだけのルール。何に当たったかは、同じ要求のほかのルールで分かる
+const SCORE_RULES: [&str; 2] = ["949110", "959100"];
 
 /// 遮断した仕組み
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, ToSchema)]
@@ -194,6 +200,25 @@ pub struct Block {
     pub drops: Option<Drops>,
     /// 登録を書いたログのイベント。`/events/{id}` で読める
     pub event_id: Option<i64>,
+    /// 遮断の前に正常に使えていた記録。あれば誤検知かもしれない (目安で、攻撃者も正常な要求は送れる)。
+    /// 一覧による遮断では、いつも空
+    pub prior_use: Vec<PriorUse>,
+}
+
+/// 遮断の原因と、それによる遮断の数。`msg` と `path` はログの文字列 (外から来たもの)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct BlockCause {
+    /// `reason` の `code` と同じ。いくつもあれば、いちばん新しい遮断のもの (`net` はほかがあれば使わない)
+    pub code: String,
+    /// 当たった ModSecurity のルール。ルールによる遮断でなければ null
+    pub rule_id: Option<String>,
+    pub msg: Option<String>,
+    /// 要求されたパス (クエリ文字列は除く)。Web の要求でなければ null
+    pub path: Option<String>,
+    /// この原因が理由にある遮断の数。1 つの遮断に原因がいくつもあれば、それぞれに数える
+    pub blocks: i64,
+    /// 遮断した相手。新しい順に 5 つまで
+    pub targets: Vec<String>,
 }
 
 /// 仕組みごとの件数
@@ -232,6 +257,9 @@ pub struct BlockPage {
     /// 続きがあるときだけ入る。次の呼び出しの `offset` に渡す
     pub next_offset: Option<i64>,
     pub hours: BlockHours,
+    /// 当てはまる遮断の原因 (多い順に 20 まで)。`prior_use` で絞ったときだけ入り、
+    /// 新しい順に 200 件の遮断から数える
+    pub causes: Option<Vec<BlockCause>>,
 }
 
 /// アドレスの条件
@@ -284,6 +312,8 @@ pub struct BlockArgs {
     pub status: Option<String>,
     pub host: Option<String>,
     pub country: Option<String>,
+    /// 遮断の前に正常に使えていた相手だけにする
+    pub prior_use: bool,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -297,6 +327,7 @@ pub struct BlockSearch {
     status: Option<BlockStatus>,
     host: Option<String>,
     country: Option<String>,
+    prior_use: bool,
     limit: usize,
     offset: usize,
 }
@@ -354,6 +385,7 @@ impl BlockSearch {
             status,
             host: text(args.host),
             country,
+            prior_use: args.prior_use,
             limit: args.limit.unwrap_or(100).clamp(1, MAX_LIMIT) as usize,
             offset: offset as usize,
         })
@@ -572,6 +604,14 @@ impl Item {
         }
     }
 
+    fn target(&self) -> String {
+        if is_address(&self.net) {
+            self.net.addr().to_string()
+        } else {
+            self.net.to_string()
+        }
+    }
+
     fn status(&self, now: i64) -> BlockStatus {
         match &self.body {
             Body::Listed { .. } => BlockStatus::Listed,
@@ -632,6 +672,15 @@ impl Queries {
                 place.and_then(|p| p.country_code).as_ref() == Some(country)
             });
         }
+        if search.prior_use {
+            let mut used = Vec::new();
+            for item in items {
+                if !self.item_prior_use(&item).await?.is_empty() {
+                    used.push(item);
+                }
+            }
+            items = used;
+        }
         let counts = Mechanism::ALL
             .into_iter()
             .map(|mechanism| BlockCount {
@@ -644,6 +693,11 @@ impl Queries {
             (b.at, a.net, &a.host, a.mechanism).cmp(&(a.at, b.net, &b.host, b.mechanism))
         });
 
+        let causes = if search.prior_use {
+            Some(self.causes(&items, &timed).await?)
+        } else {
+            None
+        };
         let total = items.len();
         let end = search.offset.saturating_add(search.limit).min(total);
         let page = items.get(search.offset..end).unwrap_or_default();
@@ -678,11 +732,7 @@ impl Queries {
             blocks.push(Block {
                 mechanism: item.mechanism,
                 scope,
-                target: if is_address(&item.net) {
-                    item.net.addr().to_string()
-                } else {
-                    item.net.to_string()
-                },
+                target: item.target(),
                 prefix: (scope == BlockScope::Net).then(|| item.net.prefix_len()),
                 host: item.host.clone(),
                 status: item.status(now),
@@ -699,6 +749,7 @@ impl Queries {
                 city: city.filter(|_| scope != BlockScope::Net),
                 drops,
                 event_id: timed.and_then(|t| t.cause.event_id),
+                prior_use: self.item_prior_use(item).await?,
             });
         }
         Ok(BlockPage {
@@ -708,7 +759,70 @@ impl Queries {
             blocks,
             next_offset: (end < total).then_some(end as i64),
             hours: self.block_hours,
+            causes,
         })
+    }
+
+    async fn item_prior_use(&self, item: &Item) -> Result<Vec<PriorUse>> {
+        match &item.body {
+            Body::Timed(block) => {
+                let by_waf = matches!(block.cause.code, "waf" | "attack");
+                self.prior_use(item.host.as_deref(), item.net, block.blocked, by_waf)
+                    .await
+            }
+            Body::Listed { .. } => Ok(Vec::new()),
+        }
+    }
+
+    /// 遮断の理由を、ルールとパスごとに数える
+    async fn causes(
+        &self,
+        items: &[Item],
+        all: &BTreeMap<Key, Vec<Timed>>,
+    ) -> Result<Vec<BlockCause>> {
+        let mut found: BTreeMap<_, BlockCause> = BTreeMap::new();
+        for item in items.iter().take(MAX_CAUSE_BLOCKS) {
+            let Body::Timed(block) = &item.body else {
+                continue;
+            };
+            let reason = self.reason(item, block, all).await?;
+            // 同じ遮断の中で同じ原因を 2 度数えない
+            let mut seen = Vec::new();
+            for (rule_id, msg, path) in causes_of(&reason) {
+                // 1 つずつの遮断と、それが続いたための /24 の遮断は、同じ原因にまとめる
+                let known = rule_id.is_some() || path.is_some();
+                let code = (!known).then(|| reason.code.clone());
+                let key = (rule_id.clone(), path.clone(), code);
+                if seen.contains(&key) {
+                    continue;
+                }
+                let cause = found.entry(key.clone()).or_insert_with(|| BlockCause {
+                    code: reason.code.clone(),
+                    rule_id,
+                    msg,
+                    path,
+                    blocks: 0,
+                    targets: Vec::new(),
+                });
+                if cause.code == "net" {
+                    cause.code.clone_from(&reason.code);
+                }
+                cause.blocks += 1;
+                push_new(&mut cause.targets, Some(item.target()), MAX_DETAILS);
+                seen.push(key);
+            }
+        }
+        let mut causes: Vec<BlockCause> = found.into_values().collect();
+        // 同じ数なら、ルールやパスの分かるものを先に
+        causes.sort_by_key(|c| {
+            (
+                std::cmp::Reverse(c.blocks),
+                c.rule_id.is_none(),
+                c.path.is_none(),
+            )
+        });
+        causes.truncate(MAX_CAUSES);
+        Ok(causes)
     }
 
     fn ttl(&self, mechanism: Mechanism) -> i64 {
@@ -990,6 +1104,35 @@ impl Queries {
         reason.addresses.truncate(MAX_DETAILS);
         Ok(reason)
     }
+}
+
+/// 理由から、ルールの番号、その説明、パスの組を取り出す。何も分からなければ、空の組を 1 つ返す
+fn causes_of(reason: &BlockReason) -> Vec<(Option<String>, Option<String>, Option<String>)> {
+    let path = |text: &str| text.split('?').next().unwrap_or_default().to_owned();
+    let is_score = |rule: &RuleHit| {
+        let id = rule.rule_id.as_deref();
+        id.is_some_and(|id| SCORE_RULES.contains(&id))
+    };
+    let only_score = reason.rules.iter().all(is_score);
+    let mut out: Vec<_> = reason
+        .rules
+        .iter()
+        .filter(|rule| only_score || !is_score(rule))
+        .map(|rule| {
+            (
+                rule.rule_id.clone(),
+                rule.msg.clone(),
+                rule.uri.as_deref().map(path),
+            )
+        })
+        .collect();
+    if out.is_empty() {
+        out.extend(reason.paths.iter().map(|p| (None, None, Some(path(p)))));
+    }
+    if out.is_empty() {
+        out.push((None, None, None));
+    }
+    out
 }
 
 /// まだ無ければ、`max` 個まで足す

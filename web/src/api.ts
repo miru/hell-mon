@@ -121,6 +121,18 @@ export interface Block {
   city: string | null;
   drops: { direction: string; count: number; first_seen: string; last_seen: string } | null;
   event_id: number | null;
+  /** 遮断の前に正常に使えていた記録。あれば誤検知かもしれない */
+  prior_use: { code: "web" | "web_net" | "login"; text: string; count: number; first_seen: string; last_seen: string }[];
+}
+
+/** 遮断の原因と、それによる遮断の数 */
+export interface BlockCause {
+  code: string;
+  rule_id: string | null;
+  msg: string | null;
+  path: string | null;
+  blocks: number;
+  targets: string[];
 }
 
 export interface BlockPage {
@@ -130,6 +142,8 @@ export interface BlockPage {
   blocks: Block[];
   next_offset: number | null;
   hours: { webscan: number; portscan: number };
+  /** `prior_use` で絞ったときだけ */
+  causes: BlockCause[] | null;
 }
 
 export interface IpProfile {

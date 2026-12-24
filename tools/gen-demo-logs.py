@@ -123,6 +123,7 @@ def main():
         minute += timedelta(minutes=1)
 
     webscan(random.Random(args.seed + 1), emit, start, now)
+    false_positive(emit, start, now)
 
     total = 0
     for (day, program), rows in sorted(lines.items()):
@@ -170,6 +171,24 @@ def webscan(rnd, emit, start, now):
         elif not v6 and rnd.random() < 0.12:
             emit(ts + timedelta(minutes=12), "sudo", "authpriv.notice sudo:     miru : TTY=pts/0 ; PWD=/home/miru ; USER=root ; "
                  f"COMMAND=/usr/sbin/nft delete element inet webscan ban4 {{ {src} }}")
+
+
+def false_positive(emit, start, now):
+    """前から使えていた相手を、WAF の誤検知で遮断した例"""
+    src, path = "2001:db8:a:b::25", "/api/items"
+    ts, banned = start, now - timedelta(hours=5)
+    while ts < banned:
+        stamp = ts.strftime("%d/%b/%Y:%H:%M:%S +0900")
+        emit(ts, "nginx-access", f'local5.info nginx-access: {src} - - [{stamp}] "POST {path} HTTP/1.1" 200 512 "-" "example-client/1.0"')
+        ts += timedelta(minutes=47)
+    emit(banned, "webscan", f'local7.info webscan {src} attack 403 443 "POST {path}"')
+    emit(banned, "nginx-error", f'local5.err nginx-error: {banned:%Y/%m/%d %H:%M:%S} [error] 1234#1234: *57 [client {src}] '
+         'ModSecurity: Access denied with code 403 (phase 2). Matched "Operator `Rx\' with parameter `x\' against '
+         'variable `ARGS:json.text\' (Value: `1\' ) [file "/etc/nginx/modsec/rules.conf"] [line "1"] [id "932160"] [rev ""] '
+         '[msg "Remote Command Execution: Unix Shell Code Found"] [data ""] [severity "2"] [ver "OWASP_CRS/4.0.0"] '
+         f'[maturity "0"] [accuracy "0"] [hostname "{DST}"] [uri "{path}"] [unique_id "{int(banned.timestamp())}.2"] [ref ""], '
+         f'client: {src}, server: example.com, request: "POST {path} HTTP/1.1", host: "example.com"')
+    emit(banned + timedelta(seconds=1), "webscan-ban", "daemon.info webscan-ban[1025] [webscan ban] SRC=2001:db8:a:b::/64 CLASS=attack HITS=1")
 
 
 def poisson(rnd, mean):

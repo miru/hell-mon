@@ -531,6 +531,17 @@ impl Params {
             .transpose()
     }
 
+    /// 書いていなければ false
+    fn take_bool(&mut self, key: &str) -> Result<bool, ApiError> {
+        match self.take(key).as_deref() {
+            None | Some("false") => Ok(false),
+            Some("true") => Ok(true),
+            Some(_) => Err(ApiError::bad_request(format!(
+                "{key} は true か false にする"
+            ))),
+        }
+    }
+
     /// `from` と `to` (UNIX 時刻の秒)、または `range=24h` (今までの長さ。m / h / d)
     fn range(&mut self) -> Result<TimeRange, ApiError> {
         let (from, to) = (self.take_int("from")?, self.take_int("to")?);
@@ -759,6 +770,9 @@ struct BlocksParams {
     limit: Option<i64>,
     /// 先頭から飛ばす件数。続きは前の結果の `next_offset` を渡して読む
     offset: Option<i64>,
+    /// `true` なら、遮断の前に正常に使えていた相手 (誤検知かもしれない遮断) だけを返し、
+    /// `causes` に原因のルールとパスを数えて返す
+    prior_use: Option<bool>,
 }
 
 /// 遮断されたアドレスの検索
@@ -770,6 +784,10 @@ struct BlocksParams {
 /// (`hours`。設定の `[blocks]`) を足したもので、webscan は起動し直したときの残り時間の記録が
 /// あればそれに合わせる。sudo の `nft delete element` での解除は `lifted` になる。nftables の
 /// 読み直しや再起動で消えた portscan の登録と、sudo を通さない解除は分からない。
+///
+/// `prior_use` は、遮断した相手が、その前の 7 日に正常に使えていた記録。Web の要求が 10 件以上成功し、
+/// 失敗より多く、最初の成功が遮断の 1 時間以上前のときか、SSH のログインに成功していたときに付く。
+/// 誤検知を探すための目安で、攻撃でないという意味ではない。
 #[utoipa::path(
     get, path = "/api/v1/blocks", tag = "遮断",
     params(RangeParams, BlocksParams),
@@ -793,6 +811,7 @@ async fn blocks(
         status: params.take("status"),
         host: params.take("host"),
         country: params.take("country"),
+        prior_use: params.take_bool("prior_use")?,
         limit: params.take_int("limit")?,
         offset: params.take_int("offset")?,
     })?;

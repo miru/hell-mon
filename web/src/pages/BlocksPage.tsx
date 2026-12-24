@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
-import { apiUrl, type Block, type BlockPage } from "../api";
+import { apiUrl, type Block, type BlockCause, type BlockPage } from "../api";
 import { A, Panel, State } from "../components/ui";
 import { RepMark } from "../components/Rep";
 import { useApi, useScope } from "../hooks";
@@ -42,6 +42,25 @@ const SCOPES: [string, string][] = [
   ["net", "/24・/64"],
   ["list", "一覧"],
 ];
+
+/** 遮断の前に使えていた記録の、短い呼び名 */
+const PRIOR_LABEL: Record<Block["prior_use"][number]["code"], string> = {
+  login: "SSH でログインできていた",
+  web: "前から使えていた",
+  web_net: "同じ /24 が使えていた",
+};
+
+/** ルールによらない原因の呼び名。`reason.code` ごと */
+const CAUSE_LABEL: Record<string, string> = {
+  probe: "無いものを探す要求",
+  trap: "無い機器やアプリのパスへの要求",
+  bad: "壊れた要求",
+  waf: "ModSecurity が止めた要求",
+  attack: "ModSecurity が重大な攻撃として止めた要求",
+  net: "同じ範囲から続いた遮断",
+  portscan: "ポートの走査",
+  portscan_net: "同じ範囲からのポートの走査",
+};
 
 /** 「個別」「/24」「一覧」 */
 const scopeLabel = (b: Block) => (b.scope === "address" ? "個別" : b.scope === "net" ? `/${b.prefix}` : "一覧");
@@ -86,6 +105,10 @@ function Detail({ block, range }: { block: Block; range: Record<string, string> 
     ["解除の予定", block.expires_at ? fmtDateTime(block.expires_at) : "期限なし"],
     [block.status === "replaced" ? "登録し直した時刻" : "手動で解除した時刻", block.ended_at ? fmtDateTime(block.ended_at) : ""],
     ["理由", r.text],
+    ...block.prior_use.map((u): [string, ReactNode] => [
+      "遮断の前の様子",
+      `${u.text}（${fmtDateTime(u.first_seen)} から ${fmtDateTime(u.last_seen)}）`,
+    ]),
     ["狙われたポート", r.ports.map((p) => (portName(p) ? `${p} (${portName(p)})` : String(p))).join("、")],
     ["もとになった送信元", r.addresses.join("、")],
     ["捨てた通信", block.drops ? `${fmt(block.drops.count)} 件（${block.drops.direction === "out" ? "送信" : "受信"}、ログに残ったぶん）` : ""],
@@ -134,6 +157,44 @@ function Detail({ block, range }: { block: Block; range: Record<string, string> 
   );
 }
 
+/** 使えていた相手を遮断した原因。ルールの説明とパスはログの文字列なので、文字としてだけ出す */
+function Causes({ causes }: { causes: BlockCause[] }) {
+  return (
+    <Panel
+      title="原因"
+      note="使えていた相手の遮断を、WAF のルールとパスごとに数えたものです（新しい 200 件まで）。1 つの遮断に原因がいくつもあれば、それぞれに数えます。"
+    >
+      <div className="table-wrap">
+        <table className="events blocks">
+          <thead>
+            <tr>
+              <th>遮断</th>
+              <th>ルール</th>
+              <th>パス</th>
+              <th>遮断した相手</th>
+            </tr>
+          </thead>
+          <tbody>
+            {causes.map((c) => (
+              <tr key={[c.code, c.rule_id, c.path].join("|")} className="is-static">
+                <td className="nowrap">{fmt(c.blocks)} 件</td>
+                <td className="block-reason">
+                  {c.rule_id ? `${c.rule_id} ${c.msg ?? ""}` : (CAUSE_LABEL[c.code] ?? "分からない")}
+                </td>
+                <td className="block-path">{c.path ?? ""}</td>
+                <td>
+                  {c.targets.join("、")}
+                  {c.targets.length === 5 && c.blocks > 5 && " など"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
 /** 遮断された IP アドレスの検索 */
 export function BlocksPage() {
   const scope = useScope();
@@ -149,6 +210,7 @@ export function BlocksPage() {
     scope: params.scope,
     status: params.status,
     country: params.country,
+    prior_use: params.prior_use,
   };
   const q = useApi<BlockPage>("/blocks", { ...query, limit });
   const blocks = q.data?.blocks ?? [];
@@ -162,7 +224,7 @@ export function BlocksPage() {
     href("/blocks", { ...params, show: undefined, ...change });
   const count = (of: Block["mechanism"][]) =>
     (q.data?.counts ?? []).filter((c) => of.includes(c.mechanism)).reduce((sum, c) => sum + c.count, 0);
-  const narrowed = Boolean(params.ip || params.scope || params.status || params.country);
+  const narrowed = Boolean(params.ip || params.scope || params.status || params.country || params.prior_use);
   const hours = q.data?.hours;
 
   return (
@@ -233,12 +295,20 @@ export function BlocksPage() {
               ))}
             </select>
           </label>
+          <label className="block-check">
+            <input
+              type="checkbox"
+              checked={params.prior_use === "true"}
+              onChange={(e) => navigate(link({ prior_use: e.target.checked ? "true" : undefined }))}
+            />
+            誤検知かもしれないもの
+          </label>
           <button type="submit" className="btn btn-primary">
             検索
           </button>
           {narrowed && (
             <A
-              to={link({ ip: undefined, scope: undefined, status: undefined, country: undefined })}
+              to={link({ ip: undefined, scope: undefined, status: undefined, country: undefined, prior_use: undefined })}
               className="block-clear"
             >
               条件を外す
@@ -256,7 +326,15 @@ export function BlocksPage() {
             </A>
           ))}
         </nav>
+        {params.prior_use === "true" && (
+          <p className="panel-note block-note">
+            遮断の前の 7 日に正常に使えていた相手だけを出しています（要求が 10 件以上成功し、失敗より多く、1
+            時間以上前から来ていたか、SSH でログインできていたもの）。目安なので、攻撃でないとは限りません。相手と原因を確かめてください。
+          </p>
+        )}
       </Panel>
+
+      {q.data?.causes && q.data.causes.length > 0 && <Causes causes={q.data.causes} />}
 
       <Panel
         title={q.data ? `${fmt(q.data.total)} 件` : "遮断"}
@@ -327,6 +405,11 @@ export function BlocksPage() {
                           )}
                         </td>
                         <td className="block-reason">
+                          {b.prior_use.map((u) => (
+                            <span key={u.code} className="block-status block-prior">
+                              {PRIOR_LABEL[u.code]}
+                            </span>
+                          ))}
                           {b.reason.text}
                           {detail && <span className="block-sub">{detail}</span>}
                         </td>
