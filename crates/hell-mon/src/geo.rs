@@ -64,24 +64,30 @@ struct Mmdb {
     info: DatabaseInfo,
 }
 
-enum Source {
+enum Source<T> {
     None,
     Mmdb(Box<Mmdb>),
     /// 試験用の決まった表
-    Table(HashMap<IpAddr, Place>),
+    Table(HashMap<IpAddr, T>),
 }
 
-struct State {
-    source: Source,
+struct State<T> {
+    source: Source<T>,
     checked: Instant,
 }
 
-pub struct Geo {
+/// 1 つのデータベース。`T` は 1 つのアドレスから引けるもの。ファイルが入れ替わったら読み直す
+struct Database<T> {
     path: Option<PathBuf>,
+    decode: fn(&maxminddb::Reader<Vec<u8>>, IpAddr) -> Option<T>,
+    state: RwLock<State<T>>,
+}
+
+pub struct Geo {
+    places: Database<Place>,
     home: Option<Home>,
     /// ホストごとに設定ファイルに書いた場所
     homes: HashMap<String, Home>,
-    state: RwLock<State>,
     /// ホストごとに宛先アドレスから引いた場所 (設定に無いとき)。見つかったものだけ覚える。
     /// キーはホスト名 (ホストの無いログは空の文字列)
     detected: Mutex<HashMap<String, (Instant, Home)>>,
@@ -89,49 +95,35 @@ pub struct Geo {
 
 impl std::fmt::Debug for Geo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Geo").field("path", &self.path).finish()
+        f.debug_struct("Geo")
+            .field("places", &self.places.path)
+            .finish()
     }
 }
 
 impl Geo {
     /// データベース無し。何を引いても「分からない」になる
     pub fn disabled() -> Self {
-        Self::with(None, None, Source::None)
+        Self::with(Database::new(None, Source::None, lookup_place), None)
     }
 
     /// 設定のファイルを開く。ファイルが無い、壊れているときは警告を出して、無しで動く
     /// (あとからファイルを置けば、再起動しなくても読む)
     pub fn open(path: Option<PathBuf>, home: Option<Home>) -> Self {
-        let source = match &path {
-            Some(p) => match load(p) {
-                Ok(db) => {
-                    tracing::info!("GeoIP: {} ({})", p.display(), db.info.kind);
-                    Source::Mmdb(Box::new(db))
-                }
-                Err(e) => {
-                    tracing::warn!("GeoIP のデータベースを読めないので、地図は出ない: {e:#}");
-                    Source::None
-                }
-            },
-            None => Source::None,
-        };
-        Self::with(path, home, source)
+        Self::with(Database::open(path, lookup_place, "地図は出ない"), home)
     }
 
     /// 決まった表で引く (試験用)
     pub fn table(places: impl IntoIterator<Item = (IpAddr, Place)>, home: Option<Home>) -> Self {
-        Self::with(None, home, Source::Table(places.into_iter().collect()))
+        let table = Source::Table(places.into_iter().collect());
+        Self::with(Database::new(None, table, lookup_place), home)
     }
 
-    fn with(path: Option<PathBuf>, home: Option<Home>, source: Source) -> Self {
+    fn with(places: Database<Place>, home: Option<Home>) -> Self {
         Geo {
-            path,
+            places,
             home,
             homes: HashMap::new(),
-            state: RwLock::new(State {
-                source,
-                checked: Instant::now(),
-            }),
             detected: Mutex::new(HashMap::new()),
         }
     }
@@ -168,6 +160,58 @@ impl Geo {
         host.and_then(|h| self.homes.get(h)).or(self.home.as_ref())
     }
 
+    pub fn info(&self) -> Option<DatabaseInfo> {
+        self.places.info()
+    }
+
+    pub fn lookup(&self, ip: IpAddr) -> Option<Place> {
+        self.lookup_many(&[ip]).pop().flatten()
+    }
+
+    /// まとめて引く。結果は渡した順
+    pub fn lookup_many(&self, ips: &[IpAddr]) -> Vec<Option<Place>> {
+        self.places.lookup_many(ips)
+    }
+}
+
+impl<T: Clone> Database<T> {
+    fn new(
+        path: Option<PathBuf>,
+        source: Source<T>,
+        decode: fn(&maxminddb::Reader<Vec<u8>>, IpAddr) -> Option<T>,
+    ) -> Self {
+        Database {
+            path,
+            decode,
+            state: RwLock::new(State {
+                source,
+                checked: Instant::now(),
+            }),
+        }
+    }
+
+    /// ファイルを開く。読めなければ警告 (`without` は、無いと何ができないか) を出して、無しで動く
+    fn open(
+        path: Option<PathBuf>,
+        decode: fn(&maxminddb::Reader<Vec<u8>>, IpAddr) -> Option<T>,
+        without: &str,
+    ) -> Self {
+        let source = match &path {
+            Some(p) => match load(p) {
+                Ok(db) => {
+                    tracing::info!("GeoIP: {} ({})", p.display(), db.info.kind);
+                    Source::Mmdb(Box::new(db))
+                }
+                Err(e) => {
+                    tracing::warn!("GeoIP のデータベースを読めないので、{without}: {e:#}");
+                    Source::None
+                }
+            },
+            None => Source::None,
+        };
+        Self::new(path, source, decode)
+    }
+
     /// ファイルが入れ替わっていたら読み直す。確かめるのは 1 分に 1 回まで
     fn refresh(&self) {
         let Some(path) = &self.path else { return };
@@ -200,7 +244,7 @@ impl Geo {
         }
     }
 
-    pub fn info(&self) -> Option<DatabaseInfo> {
+    fn info(&self) -> Option<DatabaseInfo> {
         self.refresh();
         match &self.state.read().unwrap().source {
             Source::None => None,
@@ -212,19 +256,14 @@ impl Geo {
         }
     }
 
-    pub fn lookup(&self, ip: IpAddr) -> Option<Place> {
-        self.lookup_many(&[ip]).pop().flatten()
-    }
-
-    /// まとめて引く。結果は渡した順
-    pub fn lookup_many(&self, ips: &[IpAddr]) -> Vec<Option<Place>> {
+    fn lookup_many(&self, ips: &[IpAddr]) -> Vec<Option<T>> {
         self.refresh();
         let state = self.state.read().unwrap();
         ips.iter()
             .map(|&ip| match &state.source {
                 Source::None => None,
                 Source::Table(table) => table.get(&ip).cloned(),
-                Source::Mmdb(db) => lookup_mmdb(&db.reader, ip),
+                Source::Mmdb(db) => (self.decode)(&db.reader, ip),
             })
             .collect()
     }
@@ -249,7 +288,7 @@ fn load(path: &Path) -> Result<Mmdb> {
     })
 }
 
-fn lookup_mmdb(reader: &maxminddb::Reader<Vec<u8>>, ip: IpAddr) -> Option<Place> {
+fn lookup_place(reader: &maxminddb::Reader<Vec<u8>>, ip: IpAddr) -> Option<Place> {
     // 載っていないアドレス (内側のアドレスなど) と、読めない記録は「分からない」にする
     let city: geoip2::City = reader.lookup(ip).ok()?.decode().ok()??;
     let (lat, lon) = (city.location.latitude?, city.location.longitude?);
