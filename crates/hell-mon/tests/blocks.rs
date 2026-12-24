@@ -157,6 +157,7 @@ async fn each_block_has_its_scope_end_and_reason() {
         ("portscan", &vec![23])
     );
     assert_eq!(scan.country_code.as_deref(), Some("BR"));
+    assert_eq!((scan.asn, scan.org.as_deref()), (Some(64502), None));
     let scan = find(&page, "203.0.113.0/24");
     assert_eq!(scan.reason.code, "portscan_net");
     assert_eq!(scan.reason.ports[0], 8080);

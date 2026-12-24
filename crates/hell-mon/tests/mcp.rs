@@ -717,6 +717,64 @@ async fn other_tools_filter_and_group_by_country() {
         .contains("country:CN"));
 }
 
+/// 送信元の組織 (AS 番号と名前) は、国と同じようにどのツールからも引ける
+#[tokio::test]
+async fn tools_name_the_network_of_a_source() {
+    let (_dir, state) = common::state().await;
+    let app = router(state);
+    let ip = call(
+        &app,
+        "lookup_ip",
+        with(day(), json!({ "ip": "203.0.113.5" })),
+    )
+    .await;
+    assert_eq!(
+        ip["network"],
+        json!({ "asn": 64500, "org": "Example Hosting" })
+    );
+    let summary = call(&app, "get_summary", day()).await;
+    assert_eq!(
+        summary["top_orgs"][0],
+        json!({ "org": "Example Hosting", "count": 4 })
+    );
+    assert_eq!(summary["top_src_ips"][0]["asn"], 64500);
+    assert_eq!(summary["top_src_ips"][0]["org"], "Example Hosting");
+    let found = call(
+        &app,
+        "search_events",
+        with(
+            day(),
+            json!({ "filter": "org:\"example hosting\" kind:sshd" }),
+        ),
+    )
+    .await;
+    assert_eq!(found["events"].as_array().unwrap().len(), 2);
+    assert_eq!(found["events"][0]["src_org"], "Example Hosting");
+    let found = call(
+        &app,
+        "search_events",
+        with(day(), json!({ "filter": "asn:64502" })),
+    )
+    .await;
+    assert_eq!(found["events"][0]["src_asn"], 64502);
+    assert!(found["events"][0].get("src_org").is_none());
+    let sources = call(&app, "list_sources", json!({})).await;
+    assert_eq!(sources["asn"]["kind"], "table");
+    assert!(sources["filter_syntax"].as_str().unwrap().contains("org:"));
+
+    // データベースが無ければ、項目を付けず、使った問い合わせには何が足りないかを返す
+    let (_dir, state) = common::state_with_geo(hell_mon::geo::Geo::disabled()).await;
+    let app = router(state);
+    assert!(call(&app, "get_summary", day()).await["top_orgs"].is_null());
+    let (is_error, text) = call_raw(
+        &app,
+        "aggregate",
+        with(day(), json!({ "group_by": ["org"] })),
+    )
+    .await;
+    assert!(is_error && text.contains("asn_database"), "{text}");
+}
+
 #[tokio::test]
 async fn without_geoip_country_questions_explain_what_is_missing() {
     let (_dir, state) = common::state_with_geo(hell_mon::geo::Geo::disabled()).await;

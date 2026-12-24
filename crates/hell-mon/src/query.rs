@@ -23,7 +23,7 @@ use utoipa::ToSchema;
 
 use crate::blocks::BlockHours;
 use crate::filter::{Field, Filter};
-use crate::geo::{Geo, GeoMap, Place};
+use crate::geo::{Geo, GeoMap, Origin};
 
 /// 呼び出し側の指定の誤り。入口はこれを「400 Bad Request」のように返し、ほかの失敗と分ける。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +125,10 @@ pub enum Dim {
     Country,
     /// 送信元の都市の名前。GeoIP で引く
     City,
+    /// 送信元の AS 番号。ASN のデータベースで引く
+    Asn,
+    /// 送信元のアドレスを配っている組織の名前。ASN のデータベースで引く
+    Org,
 }
 
 impl Dim {
@@ -141,6 +145,8 @@ impl Dim {
             "dst_ip" => Dim::DstIp,
             "country" => Dim::Country,
             "city" => Dim::City,
+            "asn" => Dim::Asn,
+            "org" => Dim::Org,
             other => match other.strip_prefix("attr.") {
                 Some(attr) => Dim::Attr(attr_name(attr)?.to_owned()),
                 None => invalid!("知らない切り口: {other}"),
@@ -161,11 +167,24 @@ impl Dim {
             Dim::Attr(a) => format!("attr.{a}"),
             Dim::Country => "country".into(),
             Dim::City => "city".into(),
+            Dim::Asn => "asn".into(),
+            Dim::Org => "org".into(),
         }
     }
 
-    fn is_geo(&self) -> bool {
+    /// 国と都市のデータベースが要る切り口か
+    fn is_place(&self) -> bool {
         matches!(self, Dim::Country | Dim::City)
+    }
+
+    /// 組織のデータベースが要る切り口か
+    fn is_network(&self) -> bool {
+        matches!(self, Dim::Asn | Dim::Org)
+    }
+
+    /// 列ではなく、送信元アドレスから引いて決まる切り口か
+    fn is_origin(&self) -> bool {
+        self.is_place() || self.is_network()
     }
 
     fn needs_events(&self) -> bool {
@@ -394,6 +413,9 @@ const GEO_ROWS: i64 = 200_000;
 pub(crate) const NO_GEOIP: &str =
     "GeoIP のデータベースが無いので、国と都市 (country、city) は使えない。\
                         設定ファイルの [geoip] database を確かめること";
+pub(crate) const NO_ASN: &str =
+    "ASN のデータベースが無いので、送信元の組織 (asn、org) は使えない。\
+                        設定ファイルの [geoip] asn_database を確かめること";
 
 /// 「最後のログ」に数える時刻の上限 (UNIX 時刻のミリ秒)。時刻は送り元が決めるので、先の時刻の行を
 /// 数えると、1 行送っておくだけでログの途絶を隠せる。時計のずれの分だけ先まで許す
@@ -436,14 +458,23 @@ impl Queries {
         &self.geo
     }
 
-    /// 絞り込みの国と都市の条件を、期間に現れた送信元アドレスの集まりに直す
-    async fn resolve(&self, range: TimeRange, filter: &Filter) -> Result<Filter> {
-        if !filter.has_geo() {
-            return Ok(filter.clone());
-        }
-        if self.geo.info().is_none() {
+    /// 要るデータベースがあるか確かめる
+    fn require(&self, places: bool, networks: bool) -> Result<()> {
+        if places && self.geo.info().is_none() {
             invalid!("{NO_GEOIP}");
         }
+        if networks && self.geo.asn_info().is_none() {
+            invalid!("{NO_ASN}");
+        }
+        Ok(())
+    }
+
+    /// 絞り込みの国と都市、組織の条件を、期間に現れた送信元アドレスの集まりに直す
+    async fn resolve(&self, range: TimeRange, filter: &Filter) -> Result<Filter> {
+        if !filter.has_origin() {
+            return Ok(filter.clone());
+        }
+        self.require(filter.has(Field::is_place), filter.has(Field::is_network))?;
         let mut qb = QueryBuilder::<Sqlite>::new("SELECT DISTINCT src_ip");
         push_from_where(&mut qb, rollup_for(range.span()), range, &Filter::default());
         qb.push(" AND src_ip <> ''");
@@ -452,9 +483,9 @@ impl Queries {
             .iter()
             .map(|ip| ip.parse().unwrap_or(IpAddr::from([0, 0, 0, 0])))
             .collect();
-        let places = self.geo.lookup_many(&parsed);
-        let places: Vec<(String, Option<Place>)> = ips.into_iter().zip(places).collect();
-        Ok(filter.resolve_geo(&places))
+        let origins = self.geo.origins(&parsed);
+        let origins: Vec<(String, Origin)> = ips.into_iter().zip(origins).collect();
+        Ok(filter.resolve_origin(&origins))
     }
 
     pub async fn aggregate(&self, range: TimeRange, q: &Aggregate) -> Result<AggregateResult> {
@@ -466,21 +497,22 @@ impl Queries {
             filter,
             ..q.clone()
         };
-        if q.group_by.iter().any(Dim::is_geo) {
-            return self.aggregate_geo(range, q).await;
+        if q.group_by.iter().any(Dim::is_origin) {
+            return self.aggregate_origin(range, q).await;
         }
         self.aggregate_sql(range, q, 20_000).await
     }
 
-    /// 国や都市を切り口にした集計。送信元アドレスごとに数えてから、GeoIP で引いてまとめ直す
-    async fn aggregate_geo(&self, range: TimeRange, q: &Aggregate) -> Result<AggregateResult> {
-        if self.geo.info().is_none() {
-            invalid!("{NO_GEOIP}");
-        }
+    /// 国や都市、組織を切り口にした集計。送信元アドレスごとに数えてから、データベースで引いてまとめ直す
+    async fn aggregate_origin(&self, range: TimeRange, q: &Aggregate) -> Result<AggregateResult> {
+        self.require(
+            q.group_by.iter().any(Dim::is_place),
+            q.group_by.iter().any(Dim::is_network),
+        )?;
         let mut inner: Vec<Dim> = q
             .group_by
             .iter()
-            .filter(|dim| !dim.is_geo())
+            .filter(|dim| !dim.is_origin())
             .cloned()
             .collect();
         let ip_at = match inner.iter().position(|dim| *dim == Dim::SrcIp) {
@@ -501,7 +533,7 @@ impl Queries {
         if result.rows.len() as i64 > GEO_ROWS {
             // 途中で切ると合計が合わなくなるので、数字を返さない
             invalid!(
-                "送信元が多すぎて、国や都市にまとめられない。期間を短くするか、条件を絞るか、\
+                "送信元が多すぎて、国や都市、組織にまとめられない。期間を短くするか、条件を絞るか、\
                  bucket を長くすること"
             );
         }
@@ -512,16 +544,19 @@ impl Queries {
             count: i64,
             ips: HashSet<String>,
         }
-        let mut places: HashMap<String, Option<Place>> = HashMap::new();
+        let mut origins: HashMap<String, Origin> = HashMap::new();
         let mut groups: HashMap<String, Group> = HashMap::new();
         for row in result.rows {
             let ip = row.keys[ip_at].as_str().map(str::to_owned);
-            let place = ip.as_ref().and_then(|ip| {
-                places
-                    .entry(ip.clone())
-                    .or_insert_with(|| ip.parse().ok().and_then(|ip| self.geo.lookup(ip)))
-                    .as_ref()
+            let origin = ip.as_ref().map(|ip| {
+                &*origins.entry(ip.clone()).or_insert_with(|| {
+                    let ip = ip.parse().ok();
+                    ip.and_then(|ip| self.geo.origins(&[ip]).pop())
+                        .unwrap_or_default()
+                })
             });
+            let place = origin.and_then(|o| o.place.as_ref());
+            let network = origin.and_then(|o| o.network.as_ref());
             let text =
                 |value: Option<&String>| value.map_or(Value::Null, |v| Value::from(v.as_str()));
             let mut rest = row.keys.iter();
@@ -531,6 +566,8 @@ impl Queries {
                 .map(|dim| match dim {
                     Dim::Country => text(place.and_then(|p| p.country_code.as_ref())),
                     Dim::City => text(place.and_then(|p| p.city.as_ref())),
+                    Dim::Asn => network.map_or(Value::Null, |n| Value::from(n.asn)),
+                    Dim::Org => text(network.and_then(|n| n.org.as_ref())),
                     _ => rest.next().cloned().unwrap_or(Value::Null),
                 })
                 .collect();
@@ -1002,8 +1039,8 @@ fn push_dim(qb: &mut QueryBuilder<'_, Sqlite>, dim: &Dim) {
         Dim::Proto => qb.push("proto"),
         Dim::Severity => qb.push("severity"),
         Dim::DstIp => qb.push("dst_ip"),
-        // 国と都市は SQL では読まない (`aggregate_geo` がまとめ直す)
-        Dim::Country | Dim::City => qb.push("NULL"),
+        // 国と都市、組織は SQL では読まない (`aggregate_origin` がまとめ直す)
+        Dim::Country | Dim::City | Dim::Asn | Dim::Org => qb.push("NULL"),
         // 値を JSON の文字列として取り出す。文字列、数、真偽の区別が残る
         Dim::Attr(name) => qb
             .push("(attrs -> ")
@@ -1221,7 +1258,7 @@ mod tests {
     fn rejects_unknown_dims_and_bad_attr_names() {
         assert_eq!(Dim::parse("attr.user").unwrap(), Dim::Attr("user".into()));
         assert_eq!(Dim::parse("country").unwrap(), Dim::Country);
-        assert!(Dim::parse("city").unwrap().is_geo());
+        assert!(Dim::parse("city").unwrap().is_place());
         assert!(Dim::parse("raw").is_err());
         assert!(Dim::parse("attr.a'b").is_err());
         assert!(Dim::parse("attr.").is_err());

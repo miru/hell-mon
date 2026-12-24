@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { checkSession, useAuth } from "./auth";
 import { ArrivalNotice } from "./components/ArrivalNotice";
 import { AuditNotice } from "./components/AuditNotice";
+import { GeoCredit } from "./components/GeoCredit";
 import { FilterBar } from "./components/FilterBar";
 import { Login } from "./components/Login";
 import { RepDefs } from "./components/Rep";
@@ -84,6 +85,7 @@ function Dashboard() {
       <ArrivalNotice />
       <AuditNotice />
       {page}
+      <GeoCredit />
     </MotionConfig>
   );
 }

@@ -82,6 +82,8 @@ root = "/var/log/hell-mon-sources/web1"
 # [geoip]
 # database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"   # tools/fetch-geoip.sh で取ってくる。
 #                                                                                 # GeoLite2-City.mmdb も同じ形式なので使える
+# asn_database = "/path/to/asn.mmdb"                       # 送信元の組織を引く ASN のデータベース。書かなければ、
+#                                                          # database と同じフォルダの dbip-asn-lite.mmdb
 # home = { lat = 35.68, lon = 139.76, label = "web1" }     # 線が集まる先 (サーバーの場所)。書かなければ、
 #                                                          # ファイアウォールでいちばん多い宛先アドレスから引く
 # [geoip.homes]                                            # ホストごとの場所。ここに無いホストは home に集まる

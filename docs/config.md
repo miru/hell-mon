@@ -31,7 +31,7 @@
 
 `install.yml` は、設定ファイルが無いときだけ作る。もう一度実行しても（更新のときも）、手で書き換えた内容はそのまま残る。例外は次の 3 つで、どれも「その節が無いときに、末尾に足す」だけ。
 
-- `[geoip]` が無ければ、`database = ".../geoip/dbip-city-lite.mmdb"` を足す（`hellmon_geoip=true`、既定）
+- `[geoip]` が無ければ、`database = ".../geoip/dbip-city-lite.mmdb"` を足す（`hellmon_geoip=true`、既定）。組織を引く `dbip-asn-lite.mmdb` も同じフォルダに取ってくるが、設定は要らない
 - `[server.tls]` が無ければ、`cert` と `key` を足す（`hellmon_tls=true` のときだけ）
 - `[receive]` が無ければ、`listen` を足す（`hellmon_reports=true` のときだけ）
 
@@ -88,7 +88,7 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 ### 起動し直さなくてよいもの
 
 - 証明書と秘密鍵のファイルの中身（`[server.tls]` の `cert`、`key` が指すファイル）。`serve` は 30 秒おきに見て、新しくなっていれば読み直す
-- GeoIP のデータベースのファイルの中身（`[geoip] database` が指すファイル）。`serve` と `mcp` は 60 秒おきに見て、新しくなっていれば読み直す
+- GeoIP のデータベースのファイルの中身（`[geoip]` の `database` と `asn_database` が指すファイル）。`serve` と `mcp` は 60 秒おきに見て、新しくなっていれば読み直す
 
 どちらも「ファイルの中身が変わったとき」の話で、設定ファイルに書いたパスを変えたときは起動し直す。
 
@@ -119,6 +119,7 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | `[audit]` `max_age_hours` | 整数 | `36` | serve、mcp |
 | `[audit]` `out` | パス | 無し（監査の結果は出ない） | serve、mcp |
 | [`[geoip]`](#geoip) `database` | パス | 無し（地図と国は出ない） | serve、mcp |
+| `[geoip]` `asn_database` | パス | `database` と同じフォルダの `dbip-asn-lite.mmdb` | serve、mcp |
 | `[geoip]` `home` | `{ lat, lon, label }` | 無し（宛先アドレスから引く） | serve |
 | `[geoip.homes]` `<ホスト名>` | `{ lat, lon, label }` | 無し（`home`、それも無ければ宛先アドレスから引く） | serve |
 | [`[blocks]`](#blocks) `webscan_hours` | 整数 | `24` | serve、mcp |
@@ -345,7 +346,7 @@ out = "~/hell-audit/out"
 
 ## `[geoip]`
 
-送信元アドレスから国と都市を引くデータベース。地図、国別の集計、アドレスの横の国に使う。
+送信元アドレスから国と都市、アドレスを配っている組織を引くデータベース。地図、国別と組織別の集計、アドレスの横の国に使う。
 
 ```toml
 [geoip]
@@ -360,11 +361,12 @@ web1 = { lat = 50.11, lon = 8.68, label = "Frankfurt" }
 | 項目 | 意味 |
 |---|---|
 | `database` | MaxMind DB 形式（`.mmdb`）の City のデータベース。DB-IP City Lite（`tools/fetch-geoip.sh` が取ってくるもの）か GeoLite2 City。書かなければ地図と国は出ないが、ほかは動く |
+| `asn_database` | MaxMind DB 形式の ASN のデータベース（組織の名前と AS 番号）。DB-IP ASN Lite か GeoLite2 ASN。書かなければ、`database` と同じフォルダの `dbip-asn-lite.mmdb`（`tools/fetch-geoip.sh` が置く名前）を読む。ファイルが無ければ、起動のときに警告が 1 行出て、組織が出ないだけで動く。この項目を知らない版（0.3.0 まで）は、書いてあると起動しない |
 | `home` | 地図で線が集まる先（サーバーのある場所）。`lat` は緯度（北が正、-90〜90）、`lon` は経度（東が正、-180〜180）、`label` は地図に出す名前（省いてよい）。`homes` に書いていないホストはここに集まる。どちらにも書かなければ、そのホストのファイアウォールのログでいちばん多い宛先アドレスの場所を使う |
 | `homes` | ホストごとの場所。`[geoip.homes]` の下に `<ホスト名> = { lat, lon, label }` を並べる。ホストが複数あると、地図は送信元からそれぞれのホストの場所へ線を引き、サーバーの印にホスト名を出す |
 
-- `install.yml` が `database` の行を足し、月に 1 回（3 日の 4:20）ファイルを新しくする。ファイルが新しくなると、`serve` と `mcp` は 60 秒以内に読み直す
-- 国はイベントに保存しているのではなく、集計のときに引いている。データベースを新しくすると、過去のイベントの国も新しいデータで出る
+- `install.yml` が `database` の行を足し、月に 1 回（3 日の 4:20）2 つのファイルを新しくする。ファイルが新しくなると、`serve` と `mcp` は 60 秒以内に読み直す
+- 国と組織はイベントに保存しているのではなく、集計のときに引いている。データベースを新しくすると、過去のイベントの国と組織も新しいデータで出る
 - サーバーの場所が宛先アドレスからうまく引けない（プライベートなアドレス、NAT の内側など）ときは `home` を書く
 
 ## `[blocks]`

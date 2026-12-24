@@ -377,6 +377,13 @@ button {
   margin: 0 auto;
   padding: 16px 24px 48px;
 }
+.credit {
+  max-width: 1480px;
+  margin: -32px auto 0;
+  padding: 0 24px 24px;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
 .panel {
   min-width: 0;
   padding: 14px 16px 16px;
@@ -835,6 +842,11 @@ button {
   display: block;
   color: var(--muted);
   font-size: 0.87rem;
+}
+.block-org {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .block-cancelled {
   color: var(--muted);

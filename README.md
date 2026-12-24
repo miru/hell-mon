@@ -20,6 +20,7 @@
 | 複数のサーバーを見る | いくつものサーバーや機器のログをまとめて読み、ホストごとに分けて数える。上の帯でホストを切り替え、概観にホストごとの件数を出し、地図は送信元からそれぞれのサーバーの場所へ線を引く。REST API と MCP もホストで絞り、ホストごとに集計できる |
 | 掘り下げる | 種類、ポート、送信元を押して絞り込み、1 つの送信元の横顔、1 件のイベントの生の行まで進める |
 | どこから来たかを見る | 送信元の国と都市を GeoIP で引き、世界地図にサーバーへ飛ぶ光で出す。アドレスの横にも国が出る（[地図](#地図)） |
+| どの組織のネットワークかを見る | 送信元のアドレスを配っている組織（通信事業者やクラウド）の名前と AS 番号。多い順に並べ、組織で絞り込める（[送信元の組織](#送信元の組織)） |
 | 遮断された IP を探す | 自動で遮断されたアドレスを検索し、個別か /24 か、いつ遮断されていつ解除される予定か、今の状態、遮断した理由を出す。前から正常に使えていた相手の遮断には印を付け、誤検知を探せる（[遮断された IP](#遮断された-ip)） |
 | 送信元の評判を見る | アドレスの横に VirusTotal の評判を赤・黄・緑で出し、押すと VirusTotal のページが開く（[送信元の評判](#送信元の評判virustotal)） |
 | スクリプトから使う | 読み取り専用の REST API。絞り込みの式（`kind:sshd AND country:!JP` など）と、OpenAPI の文書つき（[REST API](#rest-api)） |
@@ -67,7 +68,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 - 件数は事前集計の表から読むので、期間が長くても速い。`events` を読むのは、1 件ずつの一覧と、事前集計に無い項目で絞るときだけ
 - 絞り込みの式（`kind:sshd AND country:!JP`）は `filter.rs` が SQL の条件にする。値はすべてバインドして渡す
 - 遮断の検索（`blocks.rs`）は、遮断の登録、復元、手での解除のログを時刻順にたどって、問い合わせのたびに組み立てる。その前に正常に使えていたか（`prior_use.rs`）も、そのとき調べる。遮断のための表は持たない
-- 国と都市（`geo.rs`）はイベントに保存せず、問い合わせのたびに GeoIP のデータベースから引く。データベースを入れ替えれば、過去のイベントも引き直される
+- 国と都市、組織（`geo.rs`）はイベントに保存せず、問い合わせのたびに GeoIP と ASN のデータベースから引く。データベースを入れ替えれば、過去のイベントも引き直される
 - 送信元の評判（`reputation.rs`）は VirusTotal に聞いた結果を SQLite に覚え、回数の上限を守りながら少しずつ引く
 - 画面（`web/`、React + Vite + ECharts、地図は d3-geo）はビルドした結果をバイナリに埋め込むので、動かすときに Node.js は要らない
 
@@ -99,7 +100,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、遮断の検索（`blocks.rs`、`prior_use.rs`）、毎日の監査の結果（`findings.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、監査の報告の受け口（`receive.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
 | `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、ログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/example-mac` は Mac 版の例（自分の inventory は git に入らない `inventories/local` などに置く）。下の「インストール」と「ログを送るサーバー」 |
-| `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
+| `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）と、送信元の組織を引く ASN のデータベース（ASN Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
 | `docs/config.md` | 設定ファイルの説明書。項目ごとの意味、既定の値、変えたあとに起動し直すもの |
@@ -145,7 +146,7 @@ ansible-playbook install.yml -e hellmon_log_root=/path/to/logs -K     # Linux（
 
 1. 画面とバイナリをビルドして置く（Linux では、足りないビルドのパッケージも入れる）
 2. 設定ファイルを用意する。すでにあれば書き換えない。無ければ、リポジトリの `config.toml`（手で動かしていたときのもの）を写し、それも無ければ新しく作る
-3. GeoIP のデータベースを取ってきて、設定に `[geoip]` が無ければ足す
+3. GeoIP（国と都市）と ASN（組織）のデータベースを取ってきて、設定に `[geoip]` が無ければ足す
 4. 常駐させる（macOS は launchd、Linux は systemd）。`ingest --follow` と `serve` は落ちても起動し直される。GeoIP は月に 1 回（3 日の 4:20）新しくする
 5. `serve` が待ち受けるのを確かめて、画面の URL、トークンの作り方、Claude Code に登録するコマンドを表示する
 
@@ -419,6 +420,8 @@ cargo build --release        # web/dist をバイナリに埋め込む
 ![1 つの送信元のページ](docs/screenshots/ip.png)
 
 - 送信元のアドレスの横には、国旗と国の名前が出る（多い送信元、イベントの一覧と詳細、遮断の流れ、いま届いているログ）。幅の狭い表では 2 文字の国コードになり、イベントの詳細には都市も出る。GeoIP のデータベースが無いとき（下の「地図」）は、国の欄が空になるだけでほかはそのまま動く
+- 送信元のページ、イベントの詳細、遮断の一覧には、アドレスを配っている組織の名前も出る。概観には「多い送信元の組織」が並び、押すとその組織から来たものだけに絞れる（下の「送信元の組織」）
+- 国や組織を引いたデータベースの出どころ（DB-IP なら `IP Geolocation by DB-IP` のリンク）を、どのページでもいちばん下に出す
 - イベントの一覧は 1 回に 500 件読み、下の「さらに古いイベントを読む」で続きを足す。送信元のページのイベントは 50 件ずつ
 - ログが 2 つ以上のホスト（サーバーや機器）から届いていると、上の帯に「すべてのホスト」の切り替えが出る。1 台を選ぶと、どの画面もそのホストだけになる（URL の `host=`）。すべてのときは、概観にホストごとの件数と移り変わりが、イベントの一覧にホストの列が出る
 
@@ -496,7 +499,7 @@ cargo build --release        # web/dist をバイナリに埋め込む
 地図と、国・都市を使う集計（下の「国と都市」）には GeoIP のデータベース（MaxMind DB 形式の `.mmdb`）が要る。無くてもほかの画面はそのまま動き、地図のページには入れ方の案内が出る。
 
 ```
-tools/fetch-geoip.sh        # DB-IP の City Lite を ~/Library/Application Support/hell-mon/geoip/（Linux は ~/.local/share/hell-mon/geoip/）に置く（リポジトリのフォルダで実行する。インストールの playbook を使ったなら要らない）
+tools/fetch-geoip.sh        # DB-IP の City Lite と ASN Lite を ~/Library/Application Support/hell-mon/geoip/（Linux は ~/.local/share/hell-mon/geoip/）に置く（リポジトリのフォルダで実行する。インストールの playbook を使ったなら要らない）
 ```
 
 ```toml
@@ -505,11 +508,20 @@ database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"
 # home = { lat = 35.68, lon = 139.76, label = "web1" }
 ```
 
-- [DB-IP の City Lite](https://db-ip.com/db/download/ip-to-city-lite) は登録もキーも要らず、月に 1 回新しくなる（CC BY 4.0。出どころを地図の下に出している）。MaxMind の GeoLite2 City も同じ形式なので、`GeoLite2-City.mmdb` を置いて `database` に書けば使える（こちらは都市の名前が日本語で出る。アカウントとライセンスキーが要る）
+- [DB-IP の City Lite](https://db-ip.com/db/download/ip-to-city-lite) は登録もキーも要らず、月に 1 回新しくなる（CC BY 4.0。出どころを画面の下に出している）。MaxMind の GeoLite2 City も同じ形式なので、`GeoLite2-City.mmdb` を置いて `database` に書けば使える（こちらは都市の名前が日本語で出る。アカウントとライセンスキーが要る）
 - ファイルを入れ替えると、動いている `serve` が 1 分ほどで読み直す。場所を引くのは集計のときなので、過去のイベントも新しいデータで引き直される
 - `home` は線が集まる先（サーバーの場所）。書かなければ、ファイアウォールのログでいちばん多い宛先アドレスから引く。ホストが複数あれば、ホストごとに宛先アドレスから引き、`[geoip.homes]` でホストごとに決められる。地図は送信元から、届いた先のホストの場所へそれぞれ線を引く
 - 場所はアドレスからの推定で、国はおおむね合うが、都市はずれることがある。VPN やクラウドを経由した攻撃は、その出口の場所になる
 - データベースは `serve` がメモリに読み込む（City Lite で 100 MB あまり）
+
+### 送信元の組織
+
+送信元のアドレスを配っているネットワーク（AS）の番号と、それを持つ組織の名前を出す。同じ事業者のアドレスを変えながら続く攻撃を 1 つにまとめて見たり、遮断した相手が自分の使っているサービスではないかを確かめたりするのに使う。
+
+- 名前はアドレスを配っている通信事業者やクラウドのもので、攻撃した人の名前ではない。借りたサーバーや乗っ取られた機器から来ていれば、その事業者の名前になる
+- [DB-IP の ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite)（CC BY 4.0、月に 1 回新しくなる）か MaxMind の GeoLite2 ASN で引く。`tools/fetch-geoip.sh` は `dbip-asn-lite.mmdb` を City と同じフォルダに置き、hell-mon は `[geoip] database` と同じフォルダのその名前のファイルを自分で見つけるので、設定は要らない。ほかの場所に置くときだけ `asn_database` に書く
+- ファイルが無ければ組織が出ないだけで、国も地図もそのまま動く。国のデータベースが無くても、組織だけで動く
+- 名前は登録した人が自由に書ける文字列なので、見えない文字を除き、200 文字までにして、文字としてだけ出す
 
 本物のログが無い場所で画面を試すには、作りもののログを使う:
 
@@ -703,7 +715,7 @@ hell-mon token remove claude --user miru
 
 `/api/v1` の下にある。データを返すものはどれも GET だけで、読み取り専用。画面も同じ API を使っている。
 
-地図のデータは `/api/v1/geo/map`（場所ごとの件数。期間と絞り込みはほかと同じ）と `/api/v1/geo/lookup?ips=…`（アドレスの場所）で読める。国別の数字は `/aggregate` でも取れる（`group_by=country` や `filter=country:CN`。下の「国と都市」）。
+地図のデータは `/api/v1/geo/map`（場所ごとの件数。期間と絞り込みはほかと同じ）と `/api/v1/geo/lookup?ips=…`（アドレスの場所 `places` と組織 `networks`）で読める。国別の数字は `/aggregate` でも取れる（`group_by=country` や `filter=country:CN`。下の「国と都市」）。
 
 文書は `serve` を動かして `http://127.0.0.1:8317/api/docs/` を開くと読め、その場で試せる（右上の「Authorize」にトークンを入れる）。OpenAPI の定義は `/api/v1/openapi.json`。どちらも認証なしで読める。
 
@@ -728,7 +740,7 @@ hell-mon token remove claude --user miru
 - 期間: `range=24h`（`m` / `h` / `d`。今までの長さ）か、`from` と `to`（UNIX 時刻の秒）。既定は `range=24h`
 - 絞り込み: `filter` に式を書く（下）。画面が使っている項目ごとの指定（`kind=sshd`、`attr.status=404`、`q=文字列` など）も使え、両方あればすべてを満たすものが残る
 - ホスト: `host=web1` で 1 台に絞る。`group_by=host` でホストごとに分ける。ホストは事前集計の表にあるので速い
-- 切り口（`group_by`）: `host`、`kind`、`action`、`src_ip`、`dst_port`、`proto`、`severity`、`dst_ip`、`attr.<項目>`、`country`、`city`
+- 切り口（`group_by`）: `host`、`kind`、`action`、`src_ip`、`dst_port`、`proto`、`severity`、`dst_ip`、`attr.<項目>`、`country`、`city`、`asn`、`org`
 - 件数は事前集計の表から読む。期間が 48 時間以内なら `rollup_1m`、90 日以内なら `rollup_1h`、それより長ければ `rollup_1d`。`attrs` の項目や `severity` などを使ったときだけ `events` を読む（応答の `table` に読んだ表が入る）
 - 1 時間や 1 日の表は、期間にまるごと入る区間だけを読み、端の半端は細かい表から足す。期間が時や日の境目にそろっていなくても、件数は `events` を数えたものと合う（1 分より細かい端だけは、1 分の境目に切り下げる）
 - 知らない項目や形の違う値は 400、トークンが無いか違えば 401 で断り、`{"error": {"status": 400, "message": "…"}}` を返す
@@ -753,10 +765,11 @@ curl -G -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8317/api/v1/aggregate
 | `raw:"Failed password"` | 生の行に含まれる文字列 |
 | `attr.status:404`、`attr.user:root` | リーダーごとの項目（`/sources` の `fields`） |
 | `country:CN`、`country:!JP` | 送信元の国（ISO 3166-1 の 2 文字。大文字でも小文字でもよい） |
+| `org:"Example Hosting"`、`org:example*`、`asn:AS64500` | 送信元のアドレスを配っている組織の名前（大文字と小文字は区別しない）と、AS 番号 |
 | `city:Amsterdam`、`city:Ams*` | 送信元の都市の名前（大文字と小文字は区別しない） |
 | `kind:sshd (action:login_fail OR action:invalid_user)` | 並べて書くと AND。強さは NOT、AND、OR の順 |
 
-- 項目: `source`、`kind`、`action`、`severity`、`host`、`src_ip`、`src_port`、`dst_ip`、`dst_port`、`proto`、`raw`、`attr.<名前>`、`country`、`city`
+- 項目: `source`、`kind`、`action`、`severity`、`host`、`src_ip`、`src_port`、`dst_ip`、`dst_port`、`proto`、`raw`、`attr.<名前>`、`country`、`city`、`asn`、`org`
 - 空白や `(` `)` を含む値は `"…"` で囲む。中の `"` と `\` は `\` を前に置く
 - `kind`、`action`、`src_ip`、`dst_port`、`proto` だけの式は事前集計の表から読むので速い。ほかの項目が入ると `events` を読む
 - 値はすべて SQL にバインドして渡すので、式から SQL は組み立てられない
@@ -781,6 +794,20 @@ curl -G http://127.0.0.1:8317/api/v1/aggregate --data-urlencode 'range=7d' \
 - 国や都市にまとめ直すときに読む行は 200,000 行まで（送信元と、ほかの切り口、時系列なら区間の組）。超えたら数字を返さずに 400 で断るので、期間を短くするか `bucket` を長くする
 - 場所はアドレスからの推定（上の「地図」の注意と同じ）
 
+送信元の組織の `org`（名前）と `asn`（AS 番号）も、同じように絞り込みの式と切り口に使える。
+
+```
+# 組織ごとの遮断の件数 (AS 番号つき)
+curl -G http://127.0.0.1:8317/api/v1/aggregate --data-urlencode 'range=7d' \
+  --data-urlencode 'group_by=org,asn' --data-urlencode 'filter=action:drop'
+# ある組織のネットワークから来た SSH
+curl -G http://127.0.0.1:8317/api/v1/events --data-urlencode 'range=7d' \
+  --data-urlencode 'filter=kind:sshd AND org:"Example Hosting"'
+```
+
+- `asn` は `AS64500` でも `64500` でも書け、切り口の値は数になる。`org` は大文字と小文字を区別せず、末尾の `*` で先の部分だけを比べられる。同じ名前で番号が違うネットワークは、`org` でまとめると 1 つになる
+- ASN のデータベースが無いと 400 になる（`/sources` の `asn` が null なら無い）。数え方と行の上限は国と都市と同じ
+
 ## MCP サーバー
 
 AI（Claude など）が、画面や REST API と同じ集計を自分で問い合わせるための入口。「今日は何が起きた?」「この IP は何をした?」のように聞くと、AI がツールを呼んで調べる。ツールはどれも読むだけで、ログにもイベントにも書かない（データベースに書くのは、`lookup_ip` などが VirusTotal で引いた評判の控えだけ）。
@@ -799,7 +826,7 @@ AI（Claude など）が、画面や REST API と同じ集計を自分で問い�
 | `search_events` | 条件に当てはまるイベントを新しい順に 1 件ずつ。既定 50 件、最大 1000 件（結果の長さの上限に収まる分まで）。続きは `next_cursor` で読む。`include_raw=false` で生の行を省ける |
 | `search_blocks` | 遮断された IP アドレスの検索。個別か範囲か、遮断した時刻、解除の予定、状態、理由。既定 50 件、最大 1000 件。引数は REST API の `/blocks` と同じで、続きは `next_offset` で読む |
 | `get_audit_findings` | 毎日の監査の結果。サーバーごとの状態と、見つかった問題を重い順に。`severity`（既定は `warning` 以上）、`host`、`date` で絞る。既定 50 件、最大 1000 件で、続きは `next_offset` で読む。管理者のトークンだけが使える（標準入出力の `hell-mon mcp` は、そのマシンで設定と結果のファイルを読める人が使える） |
-| `lookup_ip` | 1 つの送信元の横顔。初めて見た時刻と最後に見た時刻、種類と動きごとの件数、触った宛先ポート、時間ごとの件数、新しいイベント 10 件、国と都市 |
+| `lookup_ip` | 1 つの送信元の横顔。初めて見た時刻と最後に見た時刻、種類と動きごとの件数、触った宛先ポート、時間ごとの件数、新しいイベント 10 件、国と都市、組織 |
 | `geo_summary` | 国別の集計。国ごとの件数、送信元アドレスの数、種類と動きの内訳を多い順に。`country` に国コードを付けると、その国の都市ごとの件数、件数の多い送信元、狙われた宛先ポート |
 | `list_sources` | ログの種類と項目、絞り込みに使える列、式の書き方、取り込みの進み具合、ホストの一覧（`hosts`）、ログが届かなくなっていないか（`arrival`）、毎日の監査が止まっていないか（`audit`。設定したときだけ）。AI が最初に呼ぶ |
 
@@ -811,6 +838,7 @@ AI（Claude など）が、画面や REST API と同じ集計を自分で問い�
 - 毎日の監査の結果について聞ける（「直すべき問題は?」「昨日から増えた問題は?」）。`get_audit_findings` が、画面の「監査」と同じ結果を読む
 - サーバーごとに聞ける（「web1 には何が来ている?」）。`filter` に `host:web1` を書くと 1 台に絞り、`aggregate` の `group_by` に `host` を使うとホストごとに分かれる。`get_summary` の `hosts` はホストごとの件数
 - 国別に聞ける（「どこの国から来ている?」「中国からは何を狙われている?」）。`geo_summary` のほか、どのツールでも `filter` に `country:CN` や `city:Amsterdam` を書け、`aggregate` の `group_by` に `country` と `city` を使える。`get_summary` には上位の国、`search_events` のイベントには `src_country` と `src_city` が付く。設定ファイルの `[geoip] database` が要り（上の「地図」）、`hell-mon mcp` も同じ設定を読む。無いときは `geo_summary` が「データベースが無い」と答える
+- 組織でも聞ける（「どの事業者のネットワークから多く来ている?」）。`filter` に `org:"Example Hosting"` や `asn:AS64500`、`aggregate` の `group_by` に `org` と `asn` を使える。`get_summary` には上位の組織（`top_orgs`）、`lookup_ip` には `network`、`search_events` のイベントには `src_asn` と `src_org` が付く
 - リソース: `hellmon://sources`（`list_sources` と同じ中身）と `hellmon://filter-syntax`（式の書き方）
 - プロンプト: `daily_report`（期間の日報を書かせる。引数は `range`）と `investigate_ip`（1 つの送信元を調べさせる。引数は `ip`）
 - 1 回の結果は既定で 50,000 文字まで（ファイアウォールのイベントで約 75 件、`include_raw=false` なら約 140 件）。それを超える分は切り、切ったことと続きの読み方を結果に書く。生の行は 1 行 2,000 文字まで、`aggregate` の切り口の値は 1 つ 1,000 文字まで（`\u` の形で書く文字は、書いた長さで数える）
@@ -984,4 +1012,4 @@ MIT か Apache-2.0 の、使う人が選んだ方（[LICENSE-MIT](LICENSE-MIT)�
 ほかから取り込んでいるもの:
 
 - 画面に入れている国旗のフォント（[country-flag-emoji-polyfill](https://github.com/talkjs/country-flag-emoji-polyfill) の Twemoji Country Flags）（MIT）は、Mozilla の [Twemoji Mozilla](https://github.com/mozilla/twemoji-colr) の一部で、絵は Twemoji（Copyright Twitter, Inc. and other contributors、CC BY 4.0）
-- GeoIP のデータベースはリポジトリにもバイナリにも入れていない。`tools/fetch-geoip.sh` が取ってくる DB-IP の City Lite は CC BY 4.0 で、地図の下に出どころを出している
+- GeoIP のデータベースはリポジトリにもバイナリにも入れていない。`tools/fetch-geoip.sh` が取ってくる DB-IP の City Lite と ASN Lite は CC BY 4.0 で、画面の下に出どころを出している

@@ -148,12 +148,14 @@
     - hellmon_geoip | bool
     - hellmon_config_text is not search('(?m)^\s*\[geoip\]')
 
-- name: GeoIP のデータベースを取ってくる (100 MB あまり。すでにあれば何もしない)
+# スクリプトは国と都市、組織 (ASN) の順に取り、どちらかが取れなければそこで止まる。
+# 組織のファイルがあれば、両方がそろっている
+- name: GeoIP のデータベースを取ってくる (合わせて 100 MB あまり。すでにあれば何もしない)
   become: "{{ hellmon_root }}"
   become_user: "{{ hellmon_user if hellmon_root else omit }}"
   ansible.builtin.command:
     argv: [/bin/sh, "{{ hellmon_fetch_geoip }}", "{{ hellmon_geoip_db }}"]
-    creates: "{{ hellmon_geoip_db }}"
+    creates: "{{ hellmon_geoip_db | dirname }}/dbip-asn-lite.mmdb"
   register: geoip_fetch
   changed_when: geoip_fetch is changed and geoip_fetch.rc == 0
   failed_when: false
@@ -162,7 +164,7 @@
 - name: GeoIP を取れなかった
   ansible.builtin.debug:
     msg: >-
-      注意: GeoIP のデータベースを取れなかった。地図は出ないが、ほかは動く。
+      注意: GeoIP のデータベースを取れなかった。地図か送信元の組織は出ないが、ほかは動く。
       もう一度この playbook を実行すれば取り直す。
   when: hellmon_geoip | bool and geoip_fetch.rc | default(0) != 0
 

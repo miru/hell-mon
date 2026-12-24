@@ -138,6 +138,7 @@ export function Overview() {
 
       <div className="cols cols-3">
         <Top scope={scope} field="src_ip" title="多い送信元" />
+        {sources.data?.asn && !scope.filters.org && <Top scope={scope} field="org" title="多い送信元の組織" />}
         <Top scope={scope} field="dst_port" title="狙われた宛先ポート" />
         <Panel title="曜日と時刻の傾向" note={week ? "直近 7 日で集計" : undefined}>
           <State loading={heat.isPending} error={heat.error} empty={(heat.data?.rows.length ?? 0) === 0} height={250}>
