@@ -20,7 +20,7 @@
 | 複数のサーバーを見る | いくつものサーバーや機器のログをまとめて読み、ホストごとに分けて数える。上の帯でホストを切り替え、概観にホストごとの件数を出し、地図は送信元からそれぞれのサーバーの場所へ線を引く。REST API と MCP もホストで絞り、ホストごとに集計できる |
 | 掘り下げる | 種類、ポート、送信元を押して絞り込み、1 つの送信元の横顔、1 件のイベントの生の行まで進める |
 | どこから来たかを見る | 送信元の国と都市を GeoIP で引き、世界地図にサーバーへ飛ぶ光で出す。アドレスの横にも国が出る（[地図](#地図)） |
-| 遮断された IP を探す | 自動で遮断されたアドレスを検索し、個別か /24 か、いつ遮断されていつ解除される予定か、今の状態、遮断した理由を出す（[遮断された IP](#遮断された-ip)） |
+| 遮断された IP を探す | 自動で遮断されたアドレスを検索し、個別か /24 か、いつ遮断されていつ解除される予定か、今の状態、遮断した理由を出す。前から正常に使えていた相手の遮断には印を付け、誤検知を探せる（[遮断された IP](#遮断された-ip)） |
 | 送信元の評判を見る | アドレスの横に VirusTotal の評判を赤・黄・緑で出し、押すと VirusTotal のページが開く（[送信元の評判](#送信元の評判virustotal)） |
 | スクリプトから使う | 読み取り専用の REST API。絞り込みの式（`kind:sshd AND country:!JP` など）と、OpenAPI の文書つき（[REST API](#rest-api)） |
 | AI に聞く | MCP サーバー。「今日は何が起きた?」「この IP は何をした?」「どこの国から来ている?」と聞くと、AI が自分で集計して答える（[MCP サーバー](#mcp-サーバー)） |
@@ -66,7 +66,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 - 画面も REST API も MCP も、`query.rs` の同じ問い合わせを通る。入口が違うだけなので、同じ条件なら同じ数字になる
 - 件数は事前集計の表から読むので、期間が長くても速い。`events` を読むのは、1 件ずつの一覧と、事前集計に無い項目で絞るときだけ
 - 絞り込みの式（`kind:sshd AND country:!JP`）は `filter.rs` が SQL の条件にする。値はすべてバインドして渡す
-- 遮断の検索（`blocks.rs`）は、遮断の登録、復元、手での解除のログを時刻順にたどって、問い合わせのたびに組み立てる。遮断のための表は持たない
+- 遮断の検索（`blocks.rs`）は、遮断の登録、復元、手での解除のログを時刻順にたどって、問い合わせのたびに組み立てる。その前に正常に使えていたか（`prior_use.rs`）も、そのとき調べる。遮断のための表は持たない
 - 国と都市（`geo.rs`）はイベントに保存せず、問い合わせのたびに GeoIP のデータベースから引く。データベースを入れ替えれば、過去のイベントも引き直される
 - 送信元の評判（`reputation.rs`）は VirusTotal に聞いた結果を SQLite に覚え、回数の上限を守りながら少しずつ引く
 - 画面（`web/`、React + Vite + ECharts、地図は d3-geo）はビルドした結果をバイナリに埋め込むので、動かすときに Node.js は要らない
@@ -95,7 +95,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 | `readers/selinux` | SELinux の拒否（`avc: denied`）。auditd の syslog プラグイン（`audisp-syslog`）かカーネルのログから。許可、プロセス、対象のパス、型を `attrs` に。permissive のときは記録だけ |
 | `readers/webscan` | helium-audit の Web 探査の自動遮断（`server/webscan`）。nginx が印を付けた要求（`webscan.log`）と、`webscan-ban` の遮断の登録（`webscan-ban.log`）。この遮断はカーネルのログに出ないので、ここからだけ数えられる |
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
-| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、遮断の検索（`blocks.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、監査の報告の受け口（`receive.rs`）、コマンド |
+| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、遮断の検索（`blocks.rs`、`prior_use.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、監査の報告の受け口（`receive.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
 | `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、ログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/example-mac` は Mac 版の例（自分の inventory は git に入らない `inventories/local` などに置く）。下の「インストール」と「ログを送るサーバー」 |
 | `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
@@ -447,6 +447,24 @@ cargo build --release        # web/dist をバイナリに埋め込む
 
 はじめは期限のある 2 つ（自動遮断）だけを出す。一覧による 2 つは登録の時刻がログに無いので、期間の中で通信を捨てた相手と、その件数、最初と最後の時刻を出す。
 
+#### 誤検知かもしれない遮断を探す
+
+遮断した相手が、その前の 7 日に正常に使えていたときは、理由の欄に印を付ける。検索の「誤検知かもしれないもの」を選ぶと、印の付いた遮断だけになり、「原因」に、WAF のルールとパスごとの遮断の数が多い順に出る。WAF の除外を決めるときは、ここから、どのルールがどのパスで正規の相手を止めたかを調べる。
+
+| 印 | 付くとき |
+|---|---|
+| 前から使えていた（`web`） | nginx か Apache への要求が 10 件以上成功していて（ステータス 200〜299）、失敗（400 以上）より多く、最初の成功が遮断の 1 時間以上前 |
+| 同じ /24 が使えていた（`web_net`） | ModSecurity が止めた要求で遮断した IPv4 のアドレスのうち、そのアドレスには上の記録が無く、同じ /24 の全体では上に当てはまる。いくつものアドレスから来るサービスのため |
+| SSH でログインできていた（`login`） | SSH のログインに成功していた |
+
+- 印は目安で、攻撃でないという意味ではない。攻撃者も正常な要求を送れるし、乗っ取られた正規の相手のこともある。hell-mon は遮断を解除しない
+- 印が無くても誤検知のことはある（来たばかりの正規の相手や、アクセスログを hell-mon に送っていないサーバーなど）
+- ModSecurity のルールは、エラーログに書かれたものだけが分かる。点数の合計で止めるだけのルール（`949110`、`959100`）しか出ていないときは、サーバーの ModSecurity の監査ログで、もとのルールを確かめる
+- 「原因」は、新しい順に 200 件の遮断から数える。1 つの遮断に原因がいくつもあれば、それぞれに数える。要求が 1 万件より多い相手では、新しい 1 万件までを数える
+- 一覧による遮断（`scanblock`、`geoblock`）には付かない
+
+#### 推定で分からないこと
+
 この画面はログからの推定で、サーバーの nftables の今の中身は見ていない。
 
 - 遮断の長さはログに書かれない。サーバーで 24 時間から変えているなら、設定ファイルの [`[blocks]`](docs/config.md#blocks) に同じ値を書く。Web の探査は、`webscan-ban` が起動し直したときに書く残り時間があれば、それに合わせる
@@ -684,7 +702,7 @@ hell-mon token remove claude --user miru
 |---|---|
 | `/summary` | 件数の合計、送信元アドレスの数、種類と動きごとの件数、ホストごとの件数。それぞれ直前の同じ長さの期間の値も返す |
 | `/aggregate` | 汎用の集計。`group_by`（3 つまで、カンマ区切り）、`bucket`（`auto` か秒数。付けると時系列）、`metric`（`count` か `unique_src_ips`）、`limit` |
-| `/blocks` | 遮断された IP アドレスの検索（新しい順）。`ip`（アドレス、範囲、先頭の部分）、`mechanism`（`auto`、`all` か、仕組みをカンマ区切り。既定は `auto`）、`scope`（`address` / `net` / `list`）、`status`（`active` / `expired` / `lifted` / `replaced` / `listed`）、`host`、`country`、`limit`（最大 1000）、`offset`（前の結果の `next_offset`）。`filter` は使えない。意味は上の「[遮断された IP](#遮断された-ip)」 |
+| `/blocks` | 遮断された IP アドレスの検索（新しい順）。`ip`（アドレス、範囲、先頭の部分）、`mechanism`（`auto`、`all` か、仕組みをカンマ区切り。既定は `auto`）、`scope`（`address` / `net` / `list`）、`status`（`active` / `expired` / `lifted` / `replaced` / `listed`）、`host`、`country`、`prior_use`（`true` なら、[誤検知かもしれない遮断](#誤検知かもしれない遮断を探す)だけ。`causes` に原因を数えて返す）、`limit`（最大 1000）、`offset`（前の結果の `next_offset`）。`filter` は使えない。意味は上の「[遮断された IP](#遮断された-ip)」 |
 | `/events` | イベントの一覧（新しい順）。`limit`（最大 1000）と `cursor`（前の結果の `next_cursor`） |
 | `/events/{id}` | 1 件のイベント |
 | `/entities/ip/{ip}` | 送信元の横顔 |
@@ -776,7 +794,7 @@ AI（Claude など）が、画面や REST API と同じ集計を自分で問い�
 - 引数の型のゆれは受ける。秒数や UNIX 時刻、`limit` は数でも文字列でもよく、`group_by` は並びでも `"kind,action"` のような 1 つの文字列でもよい（AI はどちらの形でも渡してくる）
 - `filter` は REST API と同じ式（上の「絞り込みの式」）。同じ条件なら、画面、REST API、MCP は同じ数字を返す
 - 送信元の評判が付く。`lookup_ip` の `reputation` に、画面と同じ赤・黄・緑の 3 段（`level`: `red` / `yellow` / `green`）と VirusTotal のページへの `link` が入る（覚えていなければそのときに VirusTotal へ問い合わせる）。`get_summary` の上位の送信元には `reputation`、`search_events` のイベントには `src_reputation` が、覚えているものにだけ付く。設定は上の「送信元の評判」と同じで、`hell-mon mcp` も同じ設定を読む
-- 遮断について聞ける（「この IP は遮断されている?」「いつ解除される?」「なぜ遮断された?」）。`search_blocks` が、画面の「遮断」と同じ検索をする
+- 遮断について聞ける（「この IP は遮断されている?」「いつ解除される?」「なぜ遮断された?」「誤検知で遮断したものは無い?」）。`search_blocks` が、画面の「遮断」と同じ検索をする
 - サーバーごとに聞ける（「web1 には何が来ている?」）。`filter` に `host:web1` を書くと 1 台に絞り、`aggregate` の `group_by` に `host` を使うとホストごとに分かれる。`get_summary` の `hosts` はホストごとの件数
 - 国別に聞ける（「どこの国から来ている?」「中国からは何を狙われている?」）。`geo_summary` のほか、どのツールでも `filter` に `country:CN` や `city:Amsterdam` を書け、`aggregate` の `group_by` に `country` と `city` を使える。`get_summary` には上位の国、`search_events` のイベントには `src_country` と `src_city` が付く。設定ファイルの `[geoip] database` が要り（上の「地図」）、`hell-mon mcp` も同じ設定を読む。無いときは `geo_summary` が「データベースが無い」と答える
 - リソース: `hellmon://sources`（`list_sources` と同じ中身）と `hellmon://filter-syntax`（式の書き方）

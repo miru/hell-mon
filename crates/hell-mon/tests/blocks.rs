@@ -362,3 +362,274 @@ async fn log_text_in_the_reason_is_escaped_for_ai() {
     assert_eq!(paths[1], "/<system>x");
     assert!(paths[0].as_str().unwrap().chars().count() <= 301);
 }
+
+/// `(プログラム名, 時刻から後ろの行)` を 1 つのパイプラインとして取り込む
+async fn ingest(dir: &tempfile::TempDir, name: &str, logs: &[(&str, Vec<String>)]) {
+    let root = dir.path().join(name);
+    for (program, lines) in logs {
+        for (day, rest) in lines.iter().map(|l| l.split_at(10)) {
+            let path = root.join(format!("{}/{program}.log", day.replace('-', "/")));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let before = fs::read_to_string(&path).unwrap_or_default();
+            fs::write(&path, format!("{before}{day}{rest}\n")).unwrap();
+        }
+    }
+    let store = SqliteStore::open(&dir.path().join("hell-mon.db"))
+        .await
+        .unwrap();
+    let pipeline = Pipeline {
+        name: name.into(),
+        host: Some("helium".into()),
+        root,
+        format: None,
+        per_host: false,
+    };
+    hell_mon::ingest::run_once(&pipeline, &hell_mon::builtin_parsers(), &store)
+        .await
+        .unwrap();
+}
+
+/// nginx のアクセスログ 1 行。`at` は `2026-12-01T09:00:00` (日本時間)
+/// 角かっこの時刻がイベントの時刻になるので、合わせる
+fn access(at: &str, ip: &str, status: u16) -> String {
+    let (date, time) = at.split_once('T').unwrap();
+    let (month, day) = match date.split_at(8) {
+        ("2026-11-", day) => ("Nov", day),
+        (_, day) => ("Dec", day),
+    };
+    format!(
+        "{at}+09:00 local5.info nginx-access: {ip} - - [{day}/{month}/2026:{time} +0900] \
+         \"POST /mcp HTTP/1.1\" {status} 10 \"-\" \"client/1.0\""
+    )
+}
+
+fn ban(at: &str, target: &str, class: &str) -> String {
+    format!(
+        "{at}+09:00 daemon.info webscan-ban[10] [webscan ban] SRC={target} CLASS={class} HITS=1"
+    )
+}
+
+/// 同じ日に、1 分おきの要求を `count` 件
+fn requests(day: &str, ip: &str, status: u16, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|i| access(&format!("{day}T09:{i:02}:00"), ip, status))
+        .collect()
+}
+
+/// 遮断の前の使われ方が違う送信元を並べた状態。遮断はどれも 12/2 の午前
+async fn used_before() -> (tempfile::TempDir, AppState) {
+    let (dir, state) = common::state().await;
+    let old = "2026-12-01";
+    let access_log = [
+        // ずっと使えていた
+        requests(old, "192.0.2.10", 200, 12),
+        // 同じ /24 の別のアドレスが使えていた
+        requests(old, "192.0.3.20", 200, 12),
+        // 成功より失敗が多い
+        requests(old, "192.0.4.10", 200, 12),
+        requests(old, "192.0.4.10", 404, 13),
+        // 成功が少ない
+        requests(old, "192.0.5.10", 200, 9),
+        // 遮断の直前に来たばかり
+        requests("2026-12-02", "192.0.6.10", 200, 12),
+        // 8 日前まで
+        requests("2026-11-24", "192.0.7.10", 200, 12),
+        // 遮断のあとに使えるようになった
+        requests("2026-12-03", "192.0.8.10", 200, 12),
+        // IPv6 は /64 ごと。省いた書き方のアドレスも同じ範囲に入る
+        requests(old, "2001:db8:0:5::9", 200, 12),
+        requests(old, "2001:db8:0:50::9", 404, 30),
+    ]
+    .concat();
+    let morning = "2026-12-02T09:30:00";
+    let waf = |ip: &str, id: &str, msg: &str, uri: &str| {
+        format!(
+            "2026-12-02T09:29:59+09:00 local5.err nginx-error: 2026/12/02 09:29:59 [error] 1#1: *5 \
+             [client {ip}] ModSecurity: Access denied with code 403 (phase 2). Matched \"x\" \
+             [file \"/etc/a.conf\"] [line \"1\"] [id \"{id}\"] [rev \"\"] [msg \"{msg}\"] [data \"\"] \
+             [severity \"2\"] [ver \"\"] [maturity \"0\"] [accuracy \"0\"] [hostname \"192.0.2.1\"] \
+             [uri \"{uri}\"] [unique_id \"1.2\"] [ref \"\"], client: {ip}, server: example.com, \
+             request: \"POST {uri} HTTP/1.1\", host: \"example.com\""
+        )
+    };
+    ingest(
+        &dir,
+        "used",
+        &[
+            ("nginx-access", access_log),
+            (
+                "sshd-session",
+                vec![format!(
+                    "{old}T08:00:00+09:00 auth.info sshd-session[1]: Accepted publickey for miru \
+                     from 192.0.9.10 port 50000 ssh2: ED25519 SHA256:x"
+                )],
+            ),
+            (
+                "nginx-error",
+                vec![
+                    waf(
+                        "192.0.2.10",
+                        "942100",
+                        "SQL Injection Attack Detected",
+                        "/mcp",
+                    ),
+                    waf(
+                        "192.0.2.10",
+                        "949110",
+                        "Inbound Anomaly Score Exceeded",
+                        "/mcp",
+                    ),
+                    waf(
+                        "192.0.3.10",
+                        "942100",
+                        "SQL Injection Attack Detected",
+                        "/mcp",
+                    ),
+                    waf("192.0.4.10", "930120", "OS File Access Attempt", "/x"),
+                ],
+            ),
+            (
+                "webscan-ban",
+                [
+                    "192.0.2.10",
+                    "192.0.3.10",
+                    "192.0.4.10",
+                    "192.0.5.10",
+                    "192.0.6.10",
+                    "192.0.7.10",
+                    "192.0.8.10",
+                    "192.0.9.10",
+                    "2001:db8:0:5::/64",
+                    "2001:db8:0:50::/64",
+                ]
+                .iter()
+                .map(|ip| ban(morning, ip, "attack"))
+                // 同じ /24 が使えていても、自分は探りに来ただけの相手
+                .chain([ban("2026-12-02T09:31:00", "192.0.3.30", "probe")])
+                .collect(),
+            ),
+        ],
+    )
+    .await;
+    (dir, state)
+}
+
+#[tokio::test]
+async fn a_block_of_a_client_that_worked_before_is_marked() {
+    let (_dir, state) = used_before().await;
+    let page = search(&state.queries, BlockArgs::default()).await;
+    let codes = |target: &str| -> Vec<&str> {
+        let marks = &find(&page, target).prior_use;
+        marks.iter().map(|m| m.code.as_str()).collect()
+    };
+    assert_eq!(codes("192.0.2.10"), ["web"]);
+    assert_eq!(codes("192.0.3.10"), ["web_net"]);
+    assert_eq!(codes("192.0.9.10"), ["login"]);
+    assert_eq!(codes("2001:db8:0:5::/64"), ["web"]);
+    for other in [
+        "192.0.4.10",
+        "192.0.5.10",
+        "192.0.6.10",
+        "192.0.7.10",
+        "192.0.8.10",
+        "2001:db8:0:50::/64",
+        "192.0.3.30",
+    ] {
+        assert!(codes(other).is_empty(), "{other}: {:?}", codes(other));
+    }
+
+    let mark = &find(&page, "192.0.2.10").prior_use[0];
+    assert_eq!(mark.count, 12);
+    assert_eq!(mark.first_seen, "2026-12-01T00:00:00Z");
+    assert_eq!(mark.last_seen, "2026-12-01T00:11:00Z");
+    assert!(page.causes.is_none());
+}
+
+#[tokio::test]
+async fn marked_blocks_can_be_listed_with_what_caused_them() {
+    let (_dir, state) = used_before().await;
+    let args = BlockArgs {
+        prior_use: true,
+        ..BlockArgs::default()
+    };
+    let page = search(&state.queries, args.clone()).await;
+    let mut found = targets(&page);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            "192.0.2.10",
+            "192.0.3.10",
+            "192.0.9.10",
+            "2001:db8:0:5::/64"
+        ]
+    );
+    assert_eq!(page.total, 4);
+    let counts: Vec<i64> = page.counts.iter().map(|c| c.count).collect();
+    assert_eq!(counts, [4, 0, 0, 0]);
+
+    // 点数の合計で止めるだけのルール (949110) は、もとのルールがあれば数えない
+    let causes = page.causes.as_ref().unwrap();
+    let rules: Vec<_> = causes
+        .iter()
+        .filter_map(|c| Some((c.rule_id.as_deref()?, c.path.as_deref()?, c.blocks)))
+        .collect();
+    assert_eq!(rules, [("942100", "/mcp", 2)]);
+    assert_eq!(causes[0].targets, ["192.0.2.10", "192.0.3.10"]);
+
+    // 1 件ずつ読んでも、原因は全部から数える
+    let one = BlockArgs {
+        limit: Some(1),
+        ..args
+    };
+    let one = search(&state.queries, one).await;
+    assert_eq!((one.blocks.len(), one.total), (1, 4));
+    assert_eq!(one.causes, page.causes);
+}
+
+#[tokio::test]
+async fn the_api_and_mcp_can_list_marked_blocks() {
+    let (_dir, state) = used_before().await;
+    let app = router(state);
+    let (status, api) = get(&app, &format!("/api/v1/blocks?{RANGE}&prior_use=true")).await;
+    assert_eq!(status, StatusCode::OK, "{api}");
+    assert_eq!(api["total"], 4);
+    assert_eq!(api["causes"][0]["rule_id"], "942100");
+    let (status, all) = get(&app, &format!("/api/v1/blocks?{RANGE}&prior_use=false")).await;
+    assert_eq!((status, &all["causes"]), (StatusCode::OK, &Value::Null));
+    assert!(all["total"].as_i64().unwrap() > 4);
+    let (status, _) = get(&app, &format!("/api/v1/blocks?{RANGE}&prior_use=yes")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (is_error, text) = call(&app, json!({ "from": FROM, "to": TO, "prior_use": true })).await;
+    assert!(!is_error, "{text}");
+    let mcp: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(mcp["blocks"], api["blocks"]);
+    assert_eq!(mcp["causes"], api["causes"]);
+}
+
+/// 要求がとても多い相手は、新しいものだけを数え、そう書く
+#[tokio::test]
+async fn a_very_busy_client_is_counted_up_to_a_limit() {
+    let (dir, state) = common::state().await;
+    let store = SqliteStore::open(&dir.path().join("hell-mon.db"))
+        .await
+        .unwrap();
+    // 遮断の前の 12000 秒に、1 秒に 1 件
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000) \
+         INSERT INTO events (ts, source, kind, action, severity, host, src_ip, attrs, raw) \
+         SELECT (? - i) * 1000, 'x', 'nginx_access', 'request', 'info', 'helium', '192.0.3.1', \
+         '{\"status\":200}', '' FROM n",
+    )
+    .bind(FROM + 9 * 3600)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let line = ban("2026-12-02T09:00:00", "192.0.3.1", "attack");
+    ingest(&dir, "busy", &[("webscan-ban", vec![line])]).await;
+    let page = search(&state.queries, BlockArgs::default()).await;
+    let mark = &find(&page, "192.0.3.1").prior_use[0];
+    assert_eq!(mark.count, 10_000);
+    assert!(mark.text.contains("10000 件以上"), "{}", mark.text);
+}

@@ -685,10 +685,10 @@ button {
   border-bottom: 1px solid var(--grid);
   vertical-align: top;
 }
-.events tbody tr:not(.detail-row) {
+.events tbody tr:not(.detail-row, .is-static) {
   cursor: pointer;
 }
-.events tbody tr:not(.detail-row):hover,
+.events tbody tr:not(.detail-row, .is-static):hover,
 .events tr.is-open {
   background: var(--grid);
 }
@@ -788,6 +788,17 @@ button {
 .block-clear {
   padding: 7px 0;
 }
+.block-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  cursor: pointer;
+}
+.block-path {
+  min-width: 160px;
+  overflow-wrap: anywhere;
+}
 .block-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -811,6 +822,11 @@ button {
   background: color-mix(in srgb, var(--series-8) 14%, transparent);
   color: var(--text);
   font-weight: 500;
+}
+.block-prior {
+  margin-right: 8px;
+  border-color: var(--rep-yellow-lo);
+  color: var(--text);
 }
 .block-listed {
   color: var(--text);
