@@ -1,4 +1,4 @@
-import { logout, useAuth, useMe } from "../auth";
+import { logout, useAudit, useAuth, useMe } from "../auth";
 import { fieldLabel, fmtMinute, valueLabel } from "../labels";
 import { setLive, useLive } from "../live";
 import { hostLabel, useHosts } from "../hosts";
@@ -11,7 +11,10 @@ export function FilterBar() {
   const live = useLive();
   const auth = useAuth();
   const me = useMe();
+  const audit = useAudit();
   const account = path === "/account";
+  // 期間とログの絞り込みを使わないページ
+  const plain = account || path === "/audit";
   const { hosts, multi } = useHosts();
   const filters = filtersOf(params);
   // ホストを選ぶ欄があるときは、ホストの絞り込みを札にしない
@@ -43,9 +46,14 @@ export function FilterBar() {
         >
           遮断
         </A>
+        {audit && (
+          <A to={href("/audit", scope(params))} className={`page-link ${path === "/audit" ? "is-on" : ""}`}>
+            監査
+          </A>
+        )}
       </nav>
 
-      {!account && (
+      {!plain && (
         <>
           <nav className="ranges" aria-label="期間">
             {PRESETS.map((p) => (
@@ -114,7 +122,7 @@ export function FilterBar() {
       )}
       <A
         to={href("/account", scope(params))}
-        className={`account-link ${account ? "is-on" : ""} ${account ? "push-right" : ""}`}
+        className={`account-link ${account ? "is-on" : ""} ${plain ? "push-right" : ""}`}
         title="パスワード、トークン、ユーザーの管理"
       >
         {me ? me.name : "アカウント"}

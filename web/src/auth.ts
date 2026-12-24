@@ -16,12 +16,14 @@ export interface Me {
 
 let state: AuthState = "checking";
 let me: Me | null = null;
+let audit = false;
 const listeners = new Set<() => void>();
 
-function set(next: AuthState, user: Me | null = null) {
-  if (state === next && me?.name === user?.name && me?.role === user?.role) return;
+function set(next: AuthState, user: Me | null = null, findings = false) {
+  if (state === next && me?.name === user?.name && me?.role === user?.role && audit === findings) return;
   state = next;
   me = user;
+  audit = findings;
   listeners.forEach((fn) => fn());
 }
 
@@ -41,6 +43,11 @@ export function useMe(): Me | null {
   return useSyncExternalStore(subscribe, () => me);
 }
 
+/** 監査の結果を読めるか。サーバーが決め、読めない人には入口を出さない */
+export function useAudit(): boolean {
+  return useSyncExternalStore(subscribe, () => audit);
+}
+
 export async function checkSession(): Promise<void> {
   try {
     const res = await fetch("/api/v1/session", { headers: { accept: "application/json" } });
@@ -48,9 +55,10 @@ export async function checkSession(): Promise<void> {
       auth_required: boolean;
       authenticated: boolean;
       user: Me | null;
+      audit_findings: boolean;
     };
-    if (!body.auth_required) set("open");
-    else if (body.authenticated) set("in", body.user);
+    if (!body.auth_required) set("open", null, body.audit_findings);
+    else if (body.authenticated) set("in", body.user, body.audit_findings);
     else set("out");
   } catch {
     // 確かめられないときは画面を出し、個々の読み込みの失敗として見せる

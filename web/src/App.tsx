@@ -14,6 +14,7 @@ import { EventsPage } from "./pages/EventsPage";
 import { IpPage } from "./pages/IpPage";
 import { MapPage } from "./pages/MapPage";
 import { AccountPage } from "./pages/AccountPage";
+import { AuditPage } from "./pages/AuditPage";
 import { Overview } from "./pages/Overview";
 
 /** 新着が届いたら集計を読み直す。続けて届いても 5 秒に 1 回まで */
@@ -73,6 +74,7 @@ function Dashboard() {
   else if (path === "/events") page = <EventsPage />;
   else if (path === "/blocks") page = <BlocksPage />;
   else if (path === "/map") page = <MapPage />;
+  else if (path === "/audit") page = <AuditPage />;
   else if (path === "/account") page = <AccountPage />;
 
   return (

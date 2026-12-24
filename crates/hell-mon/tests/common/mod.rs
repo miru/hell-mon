@@ -84,6 +84,7 @@ pub async fn state_with_geo(geo: Geo) -> (tempfile::TempDir, AppState) {
     let state = AppState {
         arrival: None,
         audit: None,
+        findings: None,
         queries: Queries::new(store.pool().clone()).with_geo(geo.clone()),
         parsers: Arc::new(parsers),
         allowed_hosts: Arc::new(vec!["mac.example".into()]),

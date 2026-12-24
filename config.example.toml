@@ -76,6 +76,7 @@ root = "/var/log/hell-mon-sources/web1"
 # [audit]
 # last_run = "~/hell-audit/last-run.json"   # 毎日の流れが最後まで動くたびに書くファイル (HELL_AUDIT_HOME の下)
 # max_age_hours = 36                        # 最後に終わってからこの時間を過ぎたら知らせる
+# out = "~/hell-audit/out"                  # 日ごとの結果のフォルダ。書くと、管理者が画面の「監査」で結果を読める
 
 # 地図のための GeoIP データベース。書かなければ地図は出ない (ほかの画面はそのまま動く)
 # [geoip]
