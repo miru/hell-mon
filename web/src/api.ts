@@ -78,6 +78,26 @@ export interface AuditFindings {
   message: string | null;
 }
 
+/** 1 行の文。同じ書き方が続くところで区切ってある */
+export type ReportLine = { style: "plain" | "strong" | "code"; text: string }[];
+
+/** hell-audit のレポートの 1 まとまり。形は crates/hell-mon/src/report.rs と同じ */
+export type ReportBlock =
+  | { type: "heading"; level: number; text: ReportLine }
+  | { type: "paragraph"; text: ReportLine }
+  | { type: "table"; header: ReportLine[]; rows: ReportLine[][] }
+  | { type: "list"; items: ReportLine[] }
+  | { type: "details"; summary: ReportLine; items: ReportLine[] };
+
+/** 1 日分の、AI の見立ての入ったレポート。設定に [audit] out が無ければ null */
+export interface AuditReport {
+  dates: string[];
+  date: string | null;
+  opinion: ReportBlock[];
+  rest: ReportBlock[];
+  message: string | null;
+}
+
 export interface Summary {
   range: TimeRange;
   total: number;

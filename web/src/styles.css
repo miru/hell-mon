@@ -909,6 +909,50 @@ button {
 .audit-notice {
   margin: 0;
 }
+/* レポートの本文。長い文を読むので、行を長くしすぎない */
+.report {
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.report p,
+.report ul {
+  max-width: 48em;
+  margin: 0 0 10px;
+}
+.report ul {
+  padding-left: 1.4em;
+}
+.report h3,
+.report h4 {
+  margin: 22px 0 8px;
+  font-size: 1.07rem;
+  font-weight: 600;
+}
+.report > :first-child {
+  margin-top: 0;
+}
+.report .report-host {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 1.2rem;
+}
+.report code {
+  font-size: 0.93em;
+}
+.report .table-wrap {
+  margin-bottom: 14px;
+}
+.report summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.audit-resolved > .report {
+  margin-top: 12px;
+}
+.report-table td {
+  min-width: 3.5em;
+  line-height: 1.55;
+}
 @media (max-width: 720px) {
   /* 狭い幅では、1 つの問題を縦に積み、文を横に送らずに読めるようにする */
   .audit-table thead {
@@ -933,6 +977,29 @@ button {
   }
   .audit-table .block-path {
     color: var(--muted);
+  }
+  .report-table thead {
+    display: none;
+  }
+  .report-table tbody tr {
+    display: block;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--grid);
+  }
+  .report-table tbody td {
+    display: flex;
+    gap: 10px;
+    padding: 1px 0;
+    border: 0;
+  }
+  .report-table tbody td::before {
+    content: attr(data-label);
+    flex: 0 0 7em;
+    color: var(--muted);
+    font-size: 0.87rem;
+  }
+  .report-table tbody td.is-blank {
+    display: none;
   }
 }
 

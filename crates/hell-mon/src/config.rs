@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::arrival::{ArrivalWatch, MINUTES_RANGE};
 use crate::audit::AuditWatch;
+use crate::auth::valid_name;
 use crate::blocks::{BlockHours, HOURS_RANGE};
 use crate::findings::AuditReports;
 use crate::reputation::{Secret, Settings, API_KEY_ENV};
@@ -72,9 +73,12 @@ pub struct Audit {
     /// 最後に終わってからこの時間を過ぎたら、止まったとみなす。1 から 8760
     #[serde(default = "default_audit_hours")]
     pub max_age_hours: u32,
-    /// 監査の結果が日ごとに入る `<HELL_AUDIT_HOME>/out`。書けば、管理者が画面、REST API、MCP で
-    /// 結果を読める。先頭の `~/` はホームに置き換える
+    /// 監査の結果が日ごとに入る `<HELL_AUDIT_HOME>/out`。書けば、管理者と `readers` のユーザーが
+    /// 画面、REST API、MCP で結果を読める。先頭の `~/` はホームに置き換える
     pub out: Option<PathBuf>,
+    /// 監査の結果を、管理者のほかに読めるユーザーの名前。書かなければ管理者だけ
+    #[serde(default)]
+    pub readers: Vec<String>,
 }
 
 /// 1 日 1 回に、半日の余裕
@@ -414,8 +418,11 @@ impl Config {
 
     /// 監査の結果。`[audit] out` が無ければ見せない
     pub fn audit_reports(&self) -> Option<AuditReports> {
-        let out = self.audit.as_ref()?.out.clone()?;
-        Some(AuditReports { out })
+        let audit = self.audit.as_ref()?;
+        Some(AuditReports {
+            out: audit.out.clone()?,
+            readers: audit.readers.clone(),
+        })
     }
 
     /// 設定ファイルの場所を決める。`--config` があればそれ。無ければ、いまのフォルダの
@@ -534,6 +541,12 @@ impl Config {
             audit.out = audit.out.as_deref().map(expand_home);
             if !(1..=8760).contains(&audit.max_age_hours) {
                 bail!("[audit] max_age_hours は 1 から 8760");
+            }
+            if !audit.readers.iter().all(|name| valid_name(name)) {
+                bail!("[audit] readers にはユーザー名を書く (英小文字、数字、- と _)");
+            }
+            if !audit.readers.is_empty() && audit.out.is_none() {
+                bail!("[audit] readers は out と一緒に書く。out が無ければ、見せる結果が無い");
             }
         }
         if !MINUTES_RANGE.contains(&config.arrival.max_silent_minutes) {
@@ -690,10 +703,23 @@ mod tests {
         assert!(reports("last_run = '/a'").is_none());
         let out = reports("last_run = '/a'\nout = '~/a/out'").unwrap().out;
         assert!(out.is_absolute() && out.ends_with("a/out"));
+        // 読める人は、書かなければ管理者だけ
+        let readers = |text: &str| {
+            reports(&format!("last_run = '/a'\nout = '/o'\n{text}"))
+                .unwrap()
+                .readers
+        };
+        assert!(readers("").is_empty());
+        assert_eq!(readers("readers = ['guest', 'ops-1']"), ["guest", "ops-1"]);
         for bad in [
             "",
             "last_run = '/a'\nmax_age_hours = 0",
             "last_run = '/a'\nmax_age = 1",
+            // ユーザー名になれない文字と、見せるものが無いときの指定は、書き間違い
+            "last_run = '/a'\nout = '/o'\nreaders = ['*']",
+            "last_run = '/a'\nout = '/o'\nreaders = ['Guest']",
+            "last_run = '/a'\nout = '/o'\nreaders = 'guest'",
+            "last_run = '/a'\nreaders = ['guest']",
         ] {
             assert!(with(bad).is_err(), "{bad}");
         }

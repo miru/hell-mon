@@ -1,5 +1,6 @@
-import type { AuditFindings, AuditHost, AuditSeverity, Finding } from "../api";
+import type { AuditFindings, AuditHost, AuditReport, AuditSeverity, Finding } from "../api";
 import { useAudit } from "../auth";
+import { Report } from "../components/Report";
 import { A, Panel, State } from "../components/ui";
 import { useApi } from "../hooks";
 import { fmt, fmtDateTime } from "../labels";
@@ -93,7 +94,31 @@ function Host({ host, shows }: { host: AuditHost; shows: (f: Finding) => boolean
   );
 }
 
-/** 毎日の監査 (hell-audit) の結果。管理者だけが読める */
+/** AI が書いた見立て。見つかった問題の一覧とは別のもので、意見だと分かるように出す */
+function Opinion({ date }: { date: string | undefined }) {
+  const q = useApi<AuditReport | null>("/audit/report", { date }, true, 5 * 60_000);
+  const data = q.data;
+  return (
+    <State loading={q.isPending} error={q.error} empty={!data} emptyText="設定の [audit] に out がありません">
+      {data?.message && <p className="state">{data.message}</p>}
+      {data && data.opinion.length > 0 && (
+        <Panel title="AI の見立て" note="AI が書いた意見で、推測を含みます。本文の時刻は UTC です。">
+          <Report blocks={data.opinion} />
+        </Panel>
+      )}
+      {data && data.rest.length > 0 && (
+        <Panel title="レポートのほかの部分" note="決まった規則での判定の結果です。">
+          <details className="audit-resolved">
+            <summary>全体の表、共通する問題、サーバーごとの問題と推移を開く</summary>
+            <Report blocks={data.rest} />
+          </details>
+        </Panel>
+      )}
+    </State>
+  );
+}
+
+/** 毎日の監査 (hell-audit) の結果。管理者と、設定の [audit] readers のユーザーだけが読める */
 export function AuditPage() {
   const { params } = useLoc();
   const allowed = useAudit();
@@ -101,6 +126,7 @@ export function AuditPage() {
   const data = q.data;
   const level = LEVELS.find((l) => l.id === params.level) ?? LEVELS[0]!;
   const onlyNew = params.new === "true";
+  const opinion = params.view === "opinion";
   const passes = (f: Finding) => !onlyNew || f.change === "new";
   const all = data?.hosts ?? [];
   const hosts = all.filter((h) => !params.server || h.name === params.server);
@@ -116,11 +142,19 @@ export function AuditPage() {
       </header>
 
       {!allowed ? (
-        <p className="state">監査の結果は、設定の [audit] に out を書いたときに、管理者だけが読めます。</p>
+        <p className="state">監査の結果は、設定の [audit] に out を書いたときに、管理者と、readers に書いたユーザーだけが読めます。</p>
       ) : (
         <State loading={q.isPending} error={q.error} empty={!data} emptyText="設定の [audit] に out がありません">
+          <nav className="block-tabs" aria-label="見るもの">
+            <A to={link({ view: undefined })} className={`range ${opinion ? "" : "is-on"}`}>
+              見つかった問題
+            </A>
+            <A to={link({ view: "opinion" })} className={`range ${opinion ? "is-on" : ""}`}>
+              AI の見立て
+            </A>
+          </nav>
           <Panel
-            title="絞り込み"
+            title={opinion ? "日付" : "絞り込み"}
             note={
               data?.generated_at
                 ? `${fmtDateTime(data.generated_at)} に作られた結果です。日付は UTC なので、日本の朝の監査は前の日になります。`
@@ -144,7 +178,7 @@ export function AuditPage() {
                   </select>
                 </label>
               )}
-              {(all.length > 1 || params.server) && (
+              {!opinion && (all.length > 1 || params.server) && (
                 <label className="field">
                   <span className="field-label">サーバー</span>
                   <select
@@ -160,45 +194,53 @@ export function AuditPage() {
                   </select>
                 </label>
               )}
-              <label className="block-check">
-                <input
-                  type="checkbox"
-                  checked={onlyNew}
-                  onChange={(e) => navigate(link({ new: e.target.checked ? "true" : undefined }))}
-                />
-                新しい問題だけ
-              </label>
+              {!opinion && (
+                <label className="block-check">
+                  <input
+                    type="checkbox"
+                    checked={onlyNew}
+                    onChange={(e) => navigate(link({ new: e.target.checked ? "true" : undefined }))}
+                  />
+                  新しい問題だけ
+                </label>
+              )}
             </div>
-            <nav className="block-tabs" aria-label="重さ">
-              {LEVELS.map((l) => (
-                <A
-                  key={l.id}
-                  to={link({ level: l === LEVELS[0] ? undefined : l.id })}
-                  className={`range ${level === l ? "is-on" : ""}`}
-                >
-                  {l.label}{" "}
-                  <span className="block-count">
-                    {fmt(
-                      hosts.reduce(
-                        (sum, h) => sum + h.findings.filter((f) => l.of.includes(f.severity) && passes(f)).length,
-                        0,
-                      ),
-                    )}
-                  </span>
-                </A>
-              ))}
-            </nav>
+            {!opinion && (
+              <nav className="block-tabs" aria-label="重さ">
+                {LEVELS.map((l) => (
+                  <A
+                    key={l.id}
+                    to={link({ level: l === LEVELS[0] ? undefined : l.id })}
+                    className={`range ${level === l ? "is-on" : ""}`}
+                  >
+                    {l.label}{" "}
+                    <span className="block-count">
+                      {fmt(
+                        hosts.reduce(
+                          (sum, h) => sum + h.findings.filter((f) => l.of.includes(f.severity) && passes(f)).length,
+                          0,
+                        ),
+                      )}
+                    </span>
+                  </A>
+                ))}
+              </nav>
+            )}
           </Panel>
 
-          {data?.message && (
+          {opinion && <Opinion date={params.date} />}
+          {!opinion && data?.message && (
             <p className="notice audit-notice" role="alert">
               {data.message}
             </p>
           )}
-          {!data?.message && hosts.length === 0 && <p className="state">この日の結果に、サーバーがありません</p>}
-          {hosts.map((h) => (
-            <Host key={h.name} host={h} shows={(f) => level.of.includes(f.severity) && passes(f)} />
-          ))}
+          {!opinion && !data?.message && hosts.length === 0 && (
+            <p className="state">この日の結果に、サーバーがありません</p>
+          )}
+          {!opinion &&
+            hosts.map((h) => (
+              <Host key={h.name} host={h} shows={(f) => level.of.includes(f.severity) && passes(f)} />
+            ))}
         </State>
       )}
     </main>
