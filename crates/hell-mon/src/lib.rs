@@ -32,6 +32,7 @@ pub mod mcp;
 pub mod prior_use;
 pub mod query;
 pub mod receive;
+pub mod report;
 pub mod reputation;
 pub mod source;
 pub mod store;

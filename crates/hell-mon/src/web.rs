@@ -38,7 +38,7 @@ use crate::auth::{AccountError, Auth, Principal, Role, SESSION_COOKIE, SESSION_S
 use crate::blocks::{BlockArgs, BlockPage, BlockSearch};
 use crate::config::Listen;
 use crate::filter::{self, Column, Field, Filter};
-use crate::findings::{self, AuditFindings, AuditReports, DateError};
+use crate::findings::{AuditFindings, AuditReport, AuditReports, DateError};
 use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Network, Place};
 use crate::mcp::{self, HellMonMcp};
 use crate::query::{
@@ -92,7 +92,7 @@ pub struct AppState {
     info(title = "hell-mon API", description = "placeholder"),
     paths(
         summary, aggregate, blocks, geo_map, geo_lookup, reputations, events, event, ip_profile,
-        ip_reputation, sources, hosts, arrival, audit, audit_findings, stream,
+        ip_reputation, sources, hosts, arrival, audit, audit_findings, audit_report, stream,
         session, login, logout,
         account::me, account::change_password, account::end_my_sessions,
         account::my_tokens, account::add_my_token, account::remove_my_token,
@@ -167,6 +167,7 @@ pub fn router(state: AppState) -> Router {
         .route("/arrival", get(arrival))
         .route("/audit", get(audit))
         .route("/audit/findings", get(audit_findings))
+        .route("/audit/report", get(audit_report))
         .route("/stream", get(stream))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
     let api = Router::new()
@@ -1271,8 +1272,8 @@ struct FindingsParams {
 /// 毎日の監査の結果
 ///
 /// hell-audit が見つけた問題を、サーバーごとに重い順で返す。サーバーの弱い所の一覧でもあるので、
-/// 管理者だけが読める (管理者のトークンでもよい)。結果のファイルを読めなければ、`message` に理由が
-/// 入る。設定に `[audit] out` が無ければ null。`message`、`subject` などの文には、監査される
+/// 管理者と、設定の `[audit] readers` に書いたユーザーだけが読める (トークンでもよい)。結果のファイルを
+/// 読めなければ、`message` に理由が入る。設定に `[audit] out` が無ければ null。`message`、`subject` などの文には、監査される
 /// サーバーから来た文字列が入る。
 #[utoipa::path(
     get, path = "/api/v1/audit/findings", tag = "状態",
@@ -1281,7 +1282,7 @@ struct FindingsParams {
         (status = 200, body = Option<AuditFindings>),
         (status = 400, body = ErrorBody, description = "日付の形が違う"),
         (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
-        (status = 403, body = ErrorBody, description = "管理者でない"),
+        (status = 403, body = ErrorBody, description = "読んでよいユーザーでない"),
         (status = 404, body = ErrorBody, description = "その日の結果が無い"),
     ),
     security(("bearer" = []))
@@ -1291,14 +1292,57 @@ async fn audit_findings(
     who: Option<Extension<Principal>>,
     params: Result<Query<FindingsParams>, QueryRejection>,
 ) -> ApiResult<Option<AuditFindings>> {
-    if !findings::may_read(who.as_deref()) {
-        return Err(ApiError::forbidden("監査の結果は、管理者だけが読める"));
+    read_audit(state, who.as_deref(), params, AuditReports::read).await
+}
+
+/// 毎日の監査の、AI の見立て
+///
+/// hell-audit のレポートのうち、AI が書いた見立て (`opinion`) と、ほかの部分 (`rest`) を、見出し、段落、
+/// 表などの並びで返す。読める人は `/api/v1/audit/findings` と同じ。見立てが無い日と、ファイルを
+/// 読めないときは、`message` に理由が入る。設定に `[audit] out` が無ければ null。文はもとの文字のままで、
+/// 監査されるサーバーや外から来た文字列が入る。HTML や Markdown として扱わないこと。
+#[utoipa::path(
+    get, path = "/api/v1/audit/report", tag = "状態",
+    params(FindingsParams),
+    responses(
+        (status = 200, body = Option<AuditReport>),
+        (status = 400, body = ErrorBody, description = "日付の形が違う"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+        (status = 403, body = ErrorBody, description = "読んでよいユーザーでない"),
+        (status = 404, body = ErrorBody, description = "その日の結果が無い"),
+    ),
+    security(("bearer" = []))
+)]
+async fn audit_report(
+    State(state): State<AppState>,
+    who: Option<Extension<Principal>>,
+    params: Result<Query<FindingsParams>, QueryRejection>,
+) -> ApiResult<Option<AuditReport>> {
+    read_audit(state, who.as_deref(), params, AuditReports::report).await
+}
+
+/// 監査の結果のファイルを、読んでよい相手にだけ `read` で読んで返す
+async fn read_audit<T: Send + 'static>(
+    state: AppState,
+    who: Option<&Principal>,
+    params: Result<Query<FindingsParams>, QueryRejection>,
+    read: fn(&AuditReports, Option<&str>) -> Result<T, DateError>,
+) -> ApiResult<Option<T>> {
+    // 設定に無いことを知らせるのも、管理者にだけ
+    let allowed = match &state.findings {
+        Some(reports) => reports.may_read(who),
+        None => who.is_none_or(Principal::is_admin),
+    };
+    if !allowed {
+        return Err(ApiError::forbidden(
+            "監査の結果は、管理者と、設定で決めたユーザーだけが読める",
+        ));
     }
     let Query(params) = params.map_err(|_| ApiError::bad_request("引数は date だけ"))?;
     let Some(reports) = state.findings else {
         return Ok(Json(None));
     };
-    let found = tokio::task::spawn_blocking(move || reports.read(params.date.as_deref()))
+    let found = tokio::task::spawn_blocking(move || read(&reports, params.date.as_deref()))
         .await
         .map_err(anyhow::Error::from)?;
     found.map(|f| Json(Some(f))).map_err(|e| match e {
@@ -1412,7 +1456,7 @@ struct SessionStatus {
     authenticated: bool,
     /// ログインしているユーザー (トークンで呼んだときはその持ち主)
     user: Option<SessionUser>,
-    /// 毎日の監査の結果 (`/api/v1/audit/findings`) を読めるか
+    /// 毎日の監査の結果と AI の見立て (`/api/v1/audit/findings`、`/api/v1/audit/report`) を読めるか
     audit_findings: bool,
 }
 
@@ -1447,8 +1491,7 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
         auth_required,
         authenticated,
         audit_findings: authenticated
-            && state.findings.is_some()
-            && findings::may_read(who.as_ref()),
+            && (state.findings.as_ref()).is_some_and(|f| f.may_read(who.as_ref())),
         user: who.map(|w| SessionUser {
             name: w.name,
             role: w.role,

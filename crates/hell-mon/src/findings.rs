@@ -1,9 +1,10 @@
 //! 毎日の監査 (hell-audit) の結果を読む。
 //!
 //! 監査の毎日の流れ (`tools/daily-audit.sh`) は、`<HELL_AUDIT_HOME>/out/<日付>/summary.json` に
-//! 全サーバーの問題を書く。それを読むだけで、データベースには入れない。
+//! 全サーバーの問題を書く。AI の見立ての入ったレポートは、あとから同じフォルダの
+//! `report-ai.md` に入る。それを読むだけで、データベースには入れない。
 //!
-//! 問題の一覧は、サーバーの弱い所の一覧でもある。渡す相手は [`may_read`] で決める。
+//! 問題の一覧は、サーバーの弱い所の一覧でもある。渡す相手は [`AuditReports::may_read`] で決める。
 //! 文の中には、監査されるサーバーから来た文字列が入っている。秘密らしい所を隠し、ほかは
 //! そのまま返すので、出す側で文字としてだけ扱う。
 
@@ -19,11 +20,16 @@ use time::{Date, OffsetDateTime, UtcOffset};
 use utoipa::ToSchema;
 
 use crate::auth::Principal;
+use crate::report::{self, ReportBlock};
 
 /// 読む要約の形の版。hell-audit は、形を変えるときにこの番号を上げる
 const SCHEMA: u32 = 1;
 /// これより大きいファイルは読まない
 const MAX_FILE: u64 = 16 * 1024 * 1024;
+/// これより大きいレポートは読まない
+const MAX_REPORT: u64 = 4 * 1024 * 1024;
+/// AI の見立ての入ったレポート
+const REPORT: &str = "report-ai.md";
 /// 選べる日付の数の上限 (新しい順)
 const MAX_DATES: usize = 400;
 
@@ -31,12 +37,8 @@ const MAX_DATES: usize = 400;
 #[derive(Debug, Clone)]
 pub struct AuditReports {
     pub out: PathBuf,
-}
-
-/// 監査の結果を読んでよいか。管理者だけに見せる。`None` は、ユーザーが 1 人もおらず、
-/// 認証なしで動いているとき (このマシンの中からしか届かない)
-pub fn may_read(who: Option<&Principal>) -> bool {
-    who.is_none_or(Principal::is_admin)
+    /// 管理者のほかに読めるユーザーの名前
+    pub readers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
@@ -140,6 +142,21 @@ pub struct AuditFindings {
     pub message: Option<String>,
 }
 
+/// 1 日分の、AI の見立ての入ったレポート
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
+pub struct AuditReport {
+    /// レポートのある日付 (UTC、新しい順)
+    pub dates: Vec<String>,
+    /// このレポートの日付。監査の結果が 1 つも無ければ null
+    pub date: Option<String>,
+    /// AI の見立て。AI が書いた意見で、問題の重さは決まった規則で判定したもの
+    pub opinion: Vec<ReportBlock>,
+    /// レポートのほかの部分 (全体の表、何台かに共通する問題、サーバーごとの問題と推移)
+    pub rest: Vec<ReportBlock>,
+    /// 見立てを出せないときに、その理由。出せていれば null
+    pub message: Option<String>,
+}
+
 /// 指定の日付の誤り
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateError {
@@ -169,35 +186,27 @@ struct Summary {
     hosts: Vec<AuditHost>,
 }
 
+/// 結果のある日付 (新しい順) と、選んだ日。選べる日が無ければ、その理由
+type Day = Result<(Vec<String>, String), &'static str>;
+
 impl AuditReports {
+    /// 監査の結果とレポートを読んでよいか。管理者と、設定に名前のあるユーザーに見せる。
+    /// `None` は、ユーザーが 1 人もおらず、認証なしで動いているとき (このマシンの中からしか届かない)
+    pub fn may_read(&self, who: Option<&Principal>) -> bool {
+        who.is_none_or(|w| w.is_admin() || self.readers.contains(&w.name))
+    }
+
     /// `date` の日の結果。省くと、いちばん新しい日。呼ばれるたびにファイルを読む。
     /// 読めなければ `message` に理由を入れる。パスは出さない
     pub fn read(&self, date: Option<&str>) -> Result<AuditFindings, DateError> {
-        if date.is_some_and(|d| !is_date(d)) {
-            return Err(DateError::Malformed);
-        }
-        let dates = match dates(&self.out) {
-            Ok(dates) => dates,
-            Err(message) if date.is_none() => {
+        let (dates, date) = match self.day(date)? {
+            Ok(day) => day,
+            Err(message) => {
                 return Ok(AuditFindings {
                     message: Some(message.into()),
                     ..AuditFindings::default()
                 })
             }
-            Err(_) => return Err(DateError::NotFound),
-        };
-        let date = match date {
-            Some(d) if dates.iter().any(|have| have == d) => d.to_owned(),
-            Some(_) => return Err(DateError::NotFound),
-            None => match dates.first() {
-                Some(newest) => newest.clone(),
-                None => {
-                    return Ok(AuditFindings {
-                        message: Some("監査の結果がまだ無い".into()),
-                        ..AuditFindings::default()
-                    })
-                }
-            },
         };
         let (generated_at, hosts, message) = match read(&self.out.join(&date)) {
             Ok(summary) => (utc(&summary.generated_at), summary.hosts, None),
@@ -210,6 +219,58 @@ impl AuditReports {
             hosts: hosts.into_iter().map(clean_host).collect(),
             message,
         })
+    }
+
+    /// `date` の日の、AI の見立ての入ったレポート。日付の選び方と読み方は [`AuditReports::read`] と同じ
+    pub fn report(&self, date: Option<&str>) -> Result<AuditReport, DateError> {
+        let (mut dates, date) = match self.day(date)? {
+            Ok(day) => day,
+            Err(message) => {
+                return Ok(AuditReport {
+                    message: Some(message.into()),
+                    ..AuditReport::default()
+                })
+            }
+        };
+        dates.retain(|d| is_plain_file(&self.out.join(d).join(REPORT)));
+        let read = if dates.contains(&date) {
+            read_report(&self.out.join(&date).join(REPORT))
+        } else {
+            Err("この日の AI の見立てはまだ無い")
+        };
+        let (report, message) = match read {
+            Ok(r) if r.opinion.is_empty() => (r, Some("この日のレポートに AI の見立てが無い")),
+            Ok(r) => (r, None),
+            Err(reason) => (report::Report::default(), Some(reason)),
+        };
+        Ok(AuditReport {
+            dates,
+            date: Some(date),
+            opinion: report.opinion,
+            rest: report.rest,
+            message: message.map(Into::into),
+        })
+    }
+
+    /// 読む日を決める。`date` を省くと、結果のあるいちばん新しい日
+    fn day(&self, date: Option<&str>) -> Result<Day, DateError> {
+        if date.is_some_and(|d| !is_date(d)) {
+            return Err(DateError::Malformed);
+        }
+        let dates = match dates(&self.out) {
+            Ok(dates) => dates,
+            Err(message) if date.is_none() => return Ok(Err(message)),
+            Err(_) => return Err(DateError::NotFound),
+        };
+        let date = match date {
+            Some(d) if dates.iter().any(|have| have == d) => d.to_owned(),
+            Some(_) => return Err(DateError::NotFound),
+            None => match dates.first() {
+                Some(newest) => newest.clone(),
+                None => return Ok(Err("監査の結果がまだ無い")),
+            },
+        };
+        Ok(Ok((dates, date)))
     }
 }
 
@@ -248,18 +309,29 @@ fn is_plain_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
 }
 
-fn read(dir: &Path) -> Result<Summary, &'static str> {
-    let path = dir.join("summary.json");
-    if !is_plain_file(&path) {
+/// 通常のファイルを `max` バイトまで読む
+fn read_file(path: &Path, max: u64) -> Result<Vec<u8>, &'static str> {
+    if !is_plain_file(path) {
         return Err("監査の結果のファイルが無い");
     }
     let mut data = Vec::new();
-    fs::File::open(&path)
-        .and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut data))
+    fs::File::open(path)
+        .and_then(|f| f.take(max + 1).read_to_end(&mut data))
         .map_err(|_| "監査の結果のファイルを読めない")?;
-    if data.len() as u64 > MAX_FILE {
+    if data.len() as u64 > max {
         return Err("監査の結果のファイルが大きすぎる");
     }
+    Ok(data)
+}
+
+fn read_report(path: &Path) -> Result<report::Report, &'static str> {
+    let text = String::from_utf8(read_file(path, MAX_REPORT)?)
+        .map_err(|_| "監査の結果のファイルの中身が読めない")?;
+    Ok(report::parse(&text))
+}
+
+fn read(dir: &Path) -> Result<Summary, &'static str> {
+    let data = read_file(&dir.join("summary.json"), MAX_FILE)?;
     let broken = "監査の結果のファイルの中身が読めない";
     let version: Version = serde_json::from_slice(&data).map_err(|_| broken)?;
     if version.schema != SCHEMA {
@@ -340,8 +412,14 @@ mod tests {
         file.set_len(MAX_FILE + 1).unwrap();
         let reports = AuditReports {
             out: dir.path().to_owned(),
+            readers: Vec::new(),
         };
         let found = reports.read(None).unwrap();
+        assert!(found.message.unwrap().contains("大きすぎる"));
+        fs::write(day.join("summary.json"), "{}").unwrap();
+        let file = fs::File::create(day.join(REPORT)).unwrap();
+        file.set_len(MAX_REPORT + 1).unwrap();
+        let found = reports.report(None).unwrap();
         assert!(found.message.unwrap().contains("大きすぎる"));
     }
 }

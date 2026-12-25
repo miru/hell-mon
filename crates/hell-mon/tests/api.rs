@@ -1027,6 +1027,8 @@ async fn openapi_describes_every_route() {
         "/api/v1/sources",
         "/api/v1/arrival",
         "/api/v1/audit",
+        "/api/v1/audit/findings",
+        "/api/v1/audit/report",
         "/api/v1/stream",
         "/api/v1/session",
         "/api/v1/account",
@@ -1036,7 +1038,7 @@ async fn openapi_describes_every_route() {
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 27);
+    assert_eq!(paths.len(), 28);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"

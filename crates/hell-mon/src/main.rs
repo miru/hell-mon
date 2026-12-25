@@ -296,6 +296,10 @@ async fn main() -> Result<()> {
             } else {
                 let users = auth.users().await?;
                 tracing::info!("ユーザー {} 人で認証する", users.len());
+                let readers = findings.iter().flat_map(|f| &f.readers);
+                for name in readers.filter(|name| !users.iter().any(|u| u.name == **name)) {
+                    tracing::warn!("[audit] readers の {name} という名前のユーザーはいない");
+                }
                 if users.iter().all(|u| !u.has_password || u.disabled) {
                     tracing::warn!(
                         "パスワードのあるユーザーがいないので、画面にはログインできない。\

@@ -1,4 +1,5 @@
-//! 監査の結果の通し試験: hell-audit の要約を読み、管理者だけが REST API と MCP から読めること。
+//! 監査の結果の通し試験: hell-audit の要約と AI の見立てのレポートを読み、管理者と、設定に書いた
+//! ユーザーだけが REST API と MCP から読めること。
 
 mod common;
 
@@ -70,7 +71,10 @@ async fn state() -> (tempfile::TempDir, AppState) {
     );
     write(&out, "latest", "{}");
     fs::create_dir_all(out.join("2026-12-03")).unwrap();
-    state.findings = Some(AuditReports { out });
+    state.findings = Some(AuditReports {
+        out,
+        readers: Vec::new(),
+    });
     (dir, state)
 }
 
@@ -90,9 +94,18 @@ async fn get(app: &axum::Router, path: &str, token: Option<&str>) -> (StatusCode
 }
 
 async fn call(app: &axum::Router, args: Value, token: Option<&str>) -> (bool, String) {
+    call_tool(app, "get_audit_findings", args, token).await
+}
+
+async fn call_tool(
+    app: &axum::Router,
+    name: &str,
+    args: Value,
+    token: Option<&str>,
+) -> (bool, String) {
     let body = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": "get_audit_findings", "arguments": args },
+        "params": { "name": name, "arguments": args },
     });
     let mut req = Request::post("/mcp")
         .header("host", "127.0.0.1:8317")
@@ -297,4 +310,233 @@ async fn mcp_can_narrow_the_findings() {
     assert_eq!((status, body), (StatusCode::OK, Value::Null));
     let (is_error, text) = call(&app, json!({}), None).await;
     assert!(is_error && text.contains("[audit]"), "{text}");
+    let (status, body) = get(&app, REPORT, None).await;
+    assert_eq!((status, body), (StatusCode::OK, Value::Null));
+    let (is_error, text) = call_tool(&app, "get_audit_report", json!({}), None).await;
+    assert!(is_error && text.contains("[audit]"), "{text}");
+}
+
+const REPORT: &str = "/api/v1/audit/report";
+
+/// hell-audit が書く、AI の見立ての入ったレポートの形 (中身は作りもの)
+const REPORT_AI: &str = r"# サーバー監査レポート
+
+1 台を監査し、critical が 1 件、warning が 1 件ありました。
+
+| ホスト | 状態 |
+| --- | --- |
+| web1 | 🔴 重大 |
+
+![推移](dashboard.svg)
+
+## AI の見立て
+
+2026-12-02 22:50 に AI が書いた意見です。
+
+### 結論: 🟡 問題あり
+
+/var を先に見てください。&lt;script&gt;alert(1)&lt;/script&gt; という要求が来ています。
+
+### 1. /var の使用率 (優先度 高、🟡 要確認)
+
+**原因:** ログが増えた。gh\_token は ghp\_abcdefghijklmnopqrstuvwxyz0123456789 でした。
+
+**対象の所見:** web1 `host/disk_high` (/var)
+
+## web1
+
+| 重大度 | 所見 |
+| --- | --- |
+| warning | `host/disk_high` |
+";
+
+fn write_report(out: &Path, date: &str, text: &str) {
+    fs::write(out.join(date).join("report-ai.md"), text).unwrap();
+}
+
+#[tokio::test]
+async fn the_opinion_of_the_ai_can_be_read() {
+    let (dir, state) = state().await;
+    let out = dir.path().join("out");
+    let app = router(state);
+
+    // 監査は終わっていて、AI がまだ書いていない日
+    let (status, body) = get(&app, REPORT, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["date"], "2026-12-02");
+    assert_eq!(body["opinion"], json!([]));
+    assert_eq!(body["dates"], json!([]));
+    assert!(body["message"].as_str().unwrap().contains("まだ無い"));
+
+    write_report(&out, "2026-12-02", REPORT_AI);
+    let (_, body) = get(&app, REPORT, None).await;
+    assert_eq!(body["message"], Value::Null, "{body}");
+    assert_eq!(body["dates"], json!(["2026-12-02"]));
+    let opinion = body["opinion"].as_array().unwrap();
+    assert_eq!(
+        opinion[1],
+        json!({ "type": "heading", "level": 3,
+                "text": [{ "style": "plain", "text": "結論: 🟡 問題あり" }] })
+    );
+    let rest = body["rest"].to_string();
+    assert!(
+        rest.contains("1 台を監査し") && rest.contains("重大度"),
+        "{rest}"
+    );
+    let text = body.to_string();
+    // もとの文に戻して返す。HTML にしないのは出す側の仕事
+    assert!(text.contains("<script>alert(1)</script>"), "{text}");
+    // Markdown のエスケープが挟まっていても、秘密らしい文字列は隠す
+    assert!(!text.contains("abcdefghijklmnop"), "{text}");
+    assert!(!text.contains("dashboard.svg"), "{text}");
+
+    let (is_error, text) = call_tool(&app, "get_audit_report", json!({}), None).await;
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains("問題あり") && !text.contains(['<', '>']),
+        "{text}"
+    );
+    assert!(!text.contains("abcdefghijklmnop"), "{text}");
+    // 問題の一覧は get_audit_findings で読むので、見立ての節だけを返す
+    assert!(!text.contains("1 台を監査し"), "{text}");
+
+    // 続きから読める
+    let first: Value = serde_json::from_str(&text).unwrap();
+    let total = first["lines"].as_array().unwrap().len();
+    let args = json!({ "offset": 2, "date": "2026-12-02" });
+    let (_, text) = call_tool(&app, "get_audit_report", args, None).await;
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["lines"].as_array().unwrap().len(), total - 2);
+    assert_eq!(body["lines"][0], first["lines"][2]);
+    assert_eq!(body["next_offset"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_long_opinion_is_cut_and_can_be_continued() {
+    let (dir, mut state) = state().await;
+    state.mcp_max_output_chars = 10_000;
+    let out = dir.path().join("out");
+    let long: String = (0..60)
+        .map(|n| format!("{n} 番目の段落。{}\n\n", "あ".repeat(400)))
+        .collect();
+    // 1 つで上限を超える段落も、切って返して先へ進む
+    let huge = "い".repeat(30_000);
+    write_report(
+        &out,
+        "2026-12-02",
+        &format!("# x\n\n## AI の見立て\n\n{huge}\n\n{long}"),
+    );
+    let app = router(state);
+    let (mut offset, mut seen) = (json!(0), 0);
+    while !offset.is_null() {
+        let args = json!({ "offset": offset });
+        let (is_error, text) = call_tool(&app, "get_audit_report", args, None).await;
+        assert!(!is_error && text.chars().count() <= 10_000, "{text}");
+        let body: Value = serde_json::from_str(&text).unwrap();
+        let got = body["lines"].as_array().unwrap().len();
+        assert!(got > 0, "{text}");
+        seen += got;
+        offset = body["next_offset"].clone();
+    }
+    assert_eq!(seen, 61);
+}
+
+#[tokio::test]
+async fn a_wrong_report_is_told_without_paths() {
+    let (dir, state) = state().await;
+    let out = dir.path().join("out");
+    let app = router(state);
+    for (bad, want) in [
+        ("..", StatusCode::BAD_REQUEST),
+        ("2026-13-01", StatusCode::BAD_REQUEST),
+        ("2026-11-01", StatusCode::NOT_FOUND),
+    ] {
+        let (status, _) = get(&app, &format!("{REPORT}?date={bad}"), None).await;
+        assert_eq!(status, want, "{bad}");
+    }
+    let (status, _) = get(&app, &format!("{REPORT}?day=1"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (is_error, _) = call_tool(&app, "get_audit_report", json!({ "date": "../x" }), None).await;
+    assert!(is_error);
+
+    let no_opinion = "# サーバー監査レポート\n\n## web1\n\nwarning 以上の所見はありません。\n";
+    write_report(&out, "2026-12-02", no_opinion);
+    let (_, body) = get(&app, REPORT, None).await;
+    assert_eq!(body["opinion"], json!([]));
+    assert!(body["rest"].to_string().contains("web1"));
+    assert!(body["message"].is_string());
+
+    fs::write(out.join("2026-12-02/report-ai.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let (_, body) = get(&app, REPORT, None).await;
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        !message.contains("report-ai") && !message.contains("out"),
+        "{message}"
+    );
+
+    // フォルダの外を指すリンクはたどらない
+    #[cfg(unix)]
+    {
+        let secret = dir.path().join("secret.md");
+        fs::write(&secret, "## AI の見立て\n\n外のファイル\n").unwrap();
+        fs::remove_file(out.join("2026-12-02/report-ai.md")).unwrap();
+        std::os::unix::fs::symlink(&secret, out.join("2026-12-02/report-ai.md")).unwrap();
+        let (_, body) = get(&app, REPORT, None).await;
+        assert!(!body.to_string().contains("外のファイル"), "{body}");
+        assert_eq!(body["dates"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn readers_in_the_config_can_read_too() {
+    let (dir, mut state) = state().await;
+    write_report(&dir.path().join("out"), "2026-12-02", REPORT_AI);
+    let auth = state.auth.clone();
+    for (name, role) in [
+        ("boss", Role::Admin),
+        ("reader", Role::Viewer),
+        ("guest", Role::Viewer),
+    ] {
+        auth.add_user(name, role, Some("correct horse"))
+            .await
+            .unwrap();
+    }
+    let mut tokens = Vec::new();
+    for name in ["boss", "reader", "guest"] {
+        tokens.push(auth.add_token(name, "t").await.unwrap().token);
+    }
+    let closed = router(state.clone());
+    state.findings.as_mut().unwrap().readers = vec!["reader".into(), "nobody".into()];
+    let open = router(state);
+
+    // 何も書かなければ管理者だけ。書けば、そのユーザーも
+    for (app, allowed) in [
+        (&closed, [true, false, false]),
+        (&open, [true, true, false]),
+    ] {
+        for (token, allowed) in tokens.iter().zip(allowed) {
+            let want = if allowed {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            for path in [PATH, REPORT] {
+                let (status, body) = get(app, path, Some(token)).await;
+                assert_eq!(status, want, "{path}");
+                assert!(allowed || !body.to_string().contains("/var"), "{body}");
+            }
+            let (_, session) = get(app, "/api/v1/session", Some(token)).await;
+            assert_eq!(session["audit_findings"], allowed);
+            for tool in ["get_audit_findings", "get_audit_report"] {
+                let (is_error, text) = call_tool(app, tool, json!({}), Some(token)).await;
+                assert_eq!(is_error, !allowed, "{tool}: {text}");
+                assert!(allowed || !text.contains("/var"), "{text}");
+            }
+        }
+    }
+    // 読めるのは監査の結果だけで、ユーザーの管理はできないまま
+    let (status, _) = get(&open, "/api/v1/users", Some(&tokens[1])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = get(&open, REPORT, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
