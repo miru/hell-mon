@@ -139,5 +139,53 @@
         "ts": "2026-12-03T11:10:01Z"
       }
     ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban",
+        "attrs": {
+          "class": "trap",
+          "hits": 1,
+          "seconds": 259200,
+          "times": 2
+        },
+        "kind": "webscan_ban",
+        "severity": "notice",
+        "src_ip": "198.51.100.7",
+        "ts": "2026-12-04T17:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban_net",
+        "attrs": {
+          "prefix": 24,
+          "seconds": 86400,
+          "sources": 2
+        },
+        "kind": "webscan_ban",
+        "severity": "notice",
+        "src_ip": "198.51.100.0",
+        "ts": "2026-12-04T17:00:01Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "restore",
+        "attrs": {
+          "remaining": 258600,
+          "seconds": 259200
+        },
+        "kind": "webscan_ban",
+        "severity": "info",
+        "src_ip": "198.51.100.7",
+        "ts": "2026-12-04T17:10:00Z"
+      }
+    ]
   }
 ]

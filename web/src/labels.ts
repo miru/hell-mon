@@ -103,6 +103,8 @@ const FIELD_LABEL: Record<string, string> = {
   "attr.prefix": "範囲",
   "attr.sources": "送信元の数",
   "attr.remaining": "残りの秒数",
+  "attr.seconds": "遮断の秒数",
+  "attr.times": "続けて何回目か",
   "attr.message": "本文",
   "attr.zone": "ゾーン",
   "attr.policy": "ポリシー",

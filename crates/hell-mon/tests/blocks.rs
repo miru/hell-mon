@@ -255,6 +255,43 @@ async fn the_state_follows_the_clock_and_the_configured_length() {
     assert_eq!(probe.expires_at.as_deref(), Some("2026-12-04T16:00:03Z"));
 }
 
+/// hell-audit の webscan は、繰り返す相手の遮断を延ばし、その長さを書く
+#[tokio::test]
+async fn the_length_in_the_log_wins_over_the_configured_one() {
+    let (dir, state) = state().await;
+    let ban = |at: &str, rest: &str| {
+        format!("{at}+09:00 daemon.info hell-defense-webscan-ban[10] [webscan {rest}")
+    };
+    let lines = [
+        // 10 日前からの 30 日の遮断。この日の期間より前に始まり、まだ効いている
+        ban("2026-11-22T01:00:00", "ban] SRC=192.0.2.61 CLASS=trap HITS=1 SECONDS=2592000 TIMES=3"),
+        // 7 日の遮断を、途中で人が外した
+        ban("2026-11-28T01:00:00", "ban] SRC=192.0.2.62 CLASS=trap HITS=1 SECONDS=604800 TIMES=3"),
+        "2026-11-29T01:00:00+09:00 authpriv.notice sudo:     miru : TTY=pts/0 ; PWD=/home/miru ; USER=root ; COMMAND=/usr/sbin/nft delete element inet hell_webscan ban4 { 192.0.2.62 }".to_owned(),
+        // この日より前に始まった、1 日の遮断。前と同じで、始まった日にだけ出す
+        ban("2026-12-01T20:00:00", "ban] SRC=192.0.2.63 CLASS=trap HITS=1 SECONDS=86400 TIMES=1"),
+        ban("2026-12-02T01:00:00", "ban] SRC=192.0.2.64 CLASS=probe HITS=3 SECONDS=259200 TIMES=2"),
+        // 起動し直したときの記録だけがある、7 日の遮断
+        ban("2026-12-02T02:00:00", "restore] SRC=192.0.2.65 REMAINING=432000 SECONDS=604800"),
+        ban("2026-12-02T03:00:00", "net] SRC=192.0.3.0/24 SOURCES=2 SECONDS=86400"),
+    ];
+    ingest(&dir, "long", &[("webscan-ban", lines.to_vec())]).await;
+    let page = search(&state.queries, BlockArgs::default()).await;
+    let mut long = targets(&page);
+    long.retain(|target| target.starts_with("192.0.2.6"));
+    assert_eq!(long, ["192.0.2.64", "192.0.2.65", "192.0.2.61"]);
+    let end = |target: &str| find(&page, target).expires_at.clone().unwrap();
+    assert_eq!(end("192.0.2.61"), "2026-12-21T16:00:00Z");
+    assert_eq!(end("192.0.2.64"), "2026-12-04T16:00:00Z");
+    assert_eq!(end("192.0.2.65"), "2026-12-06T17:00:00Z");
+    assert_eq!(
+        find(&page, "192.0.2.64").reason.text,
+        "無いものを探す要求が 3 回 (続けて 2 回目の遮断)"
+    );
+    assert_eq!(find(&page, "192.0.2.64").reason.times, Some(2));
+    assert_eq!(find(&page, "192.0.2.61").status, BlockStatus::Active);
+}
+
 async fn get(app: &axum::Router, path: &str) -> (StatusCode, Value) {
     let req = Request::get(path)
         .header("host", "127.0.0.1:8317")

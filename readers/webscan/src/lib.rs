@@ -27,6 +27,15 @@
 //! journalctl exited (1)
 //! ```
 //!
+//! hell-audit の role (`hell_defense_webscan`) の `hell-defense-webscan-ban` は、同じ形に、遮断の長さと、
+//! 続けて何回目かを足して書く (表は `inet hell_webscan`):
+//!
+//! ```text
+//! [webscan ban] SRC=203.0.113.5 CLASS=probe HITS=3 SECONDS=259200 TIMES=2
+//! [webscan net] SRC=203.0.113.0/24 SOURCES=2 SECONDS=86400
+//! [webscan restore] SRC=203.0.113.5 REMAINING=77937 SECONDS=259200
+//! ```
+//!
 //! `inet webscan` は登録した相手のパケットをカーネルのログに出さずに捨てるので、遮断は
 //! ファイアウォールのリーダー (`kernel.log`) には現れない。遮断の記録はここからだけ読める。
 
@@ -103,6 +112,16 @@ const BAN_FIELDS: &[FieldSpec] = &[
         description: "起動し直して登録を戻したとき、遮断の残りの秒数",
     },
     FieldSpec {
+        name: "seconds",
+        ty: FieldType::Number,
+        description: "遮断の長さの秒数。書くのは hell-audit の role だけ",
+    },
+    FieldSpec {
+        name: "times",
+        ty: FieldType::Number,
+        description: "続けて何回目の遮断か。書くのは hell-audit の role だけ",
+    },
+    FieldSpec {
         name: "reason",
         ty: FieldType::String,
         description: "登録しなかった理由 (tailnet / private / allow)",
@@ -172,7 +191,7 @@ impl Parser for WebscanParser {
     }
 }
 
-/// `webscan-ban.log` (遮断の登録)
+/// `webscan-ban.log` と、hell-audit の role の `hell-defense-webscan-ban.log` (遮断の登録)
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WebscanBanParser;
 
@@ -186,7 +205,7 @@ impl Parser for WebscanBanParser {
     }
 
     fn programs(&self) -> &'static [&'static str] {
-        &["webscan-ban"]
+        &["webscan-ban", "hell-defense-webscan-ban"]
     }
 
     fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
@@ -251,6 +270,12 @@ impl Parser for WebscanBanParser {
                 }
                 if let Some(n) = number("REMAINING") {
                     ev.attr("remaining", n);
+                }
+                if let Some(n) = number("SECONDS") {
+                    ev.attr("seconds", n);
+                }
+                if let Some(n) = number("TIMES") {
+                    ev.attr("times", n);
                 }
                 if let Some(r) = kv("REASON") {
                     ev.attr("reason", clip(r));
