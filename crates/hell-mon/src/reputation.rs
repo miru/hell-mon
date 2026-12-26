@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::{AssertSqlSafe, SqlitePool};
 use time::OffsetDateTime;
 use utoipa::ToSchema;
 
@@ -246,10 +246,11 @@ impl Reputation {
     async fn load(&self, ips: &[IpAddr]) -> Result<HashMap<IpAddr, Cached>> {
         let mut found = HashMap::new();
         for chunk in ips.chunks(200) {
+            // 文字列に埋めるのは `?` の並びだけ。アドレスは束縛する
             let marks = vec!["?"; chunk.len()].join(",");
             let sql =
                 format!("SELECT ip, level, checked_at FROM ip_reputation WHERE ip IN ({marks})");
-            let mut query = sqlx::query_as::<_, (String, Option<String>, i64)>(&sql);
+            let mut query = sqlx::query_as::<_, (String, Option<String>, i64)>(AssertSqlSafe(sql));
             for ip in chunk {
                 query = query.bind(ip.to_string());
             }

@@ -408,7 +408,7 @@ impl Term {
         }
     }
 
-    fn push_sql(&self, qb: &mut QueryBuilder<'_, Sqlite>, rollup: bool) {
+    fn push_sql(&self, qb: &mut QueryBuilder<Sqlite>, rollup: bool) {
         let column = self.field.column();
         let value = self.value.clone();
         match (self.field.class(), self.op) {
@@ -546,7 +546,7 @@ impl Expr {
         }
     }
 
-    fn push_sql(&self, qb: &mut QueryBuilder<'_, Sqlite>, rollup: bool) {
+    fn push_sql(&self, qb: &mut QueryBuilder<Sqlite>, rollup: bool) {
         match self {
             Expr::And(items) | Expr::Or(items) => {
                 let joiner = if matches!(self, Expr::And(_)) {
@@ -657,7 +657,7 @@ impl Filter {
     }
 
     /// 条件があれば ` AND (…)` を足す。`rollup` は事前集計の表を読むとき
-    pub(crate) fn push_and(&self, qb: &mut QueryBuilder<'_, Sqlite>, rollup: bool) {
+    pub(crate) fn push_and(&self, qb: &mut QueryBuilder<Sqlite>, rollup: bool) {
         if let Some(expr) = &self.0 {
             qb.push(" AND ");
             expr.push_sql(qb, rollup);

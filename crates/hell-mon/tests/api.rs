@@ -1044,6 +1044,15 @@ async fn openapi_describes_every_route() {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
     assert_eq!(paths.len(), 32);
+    // OpenAPI 3.1 では、応答の説明 (description) は省けない
+    for (path, item) in paths {
+        for (method, op) in item.as_object().unwrap() {
+            for (status, res) in op["responses"].as_object().unwrap() {
+                let text = res["description"].as_str().unwrap_or_default();
+                assert!(!text.is_empty(), "{method} {path} の {status} に説明が無い");
+            }
+        }
+    }
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"

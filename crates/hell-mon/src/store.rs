@@ -9,7 +9,7 @@ use hell_mon_core::LogEvent;
 use sqlx::sqlite::{
     SqliteAutoVacuum, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
 };
-use sqlx::SqlitePool;
+use sqlx::{AssertSqlSafe, SqlitePool};
 use time::OffsetDateTime;
 
 /// 解析できなかった行
@@ -253,7 +253,11 @@ impl SqliteStore {
 
 /// ファイルを開き (無ければ作り)、`migrations` の版まで新しくする。版は `user_version` に入る。
 /// `erase` なら、消した行の中身をファイルに残さず、[`shrink`] で場所も返せるように作る
-pub(crate) async fn open_pool(path: &Path, migrations: &[&str], erase: bool) -> Result<SqlitePool> {
+pub(crate) async fn open_pool(
+    path: &Path,
+    migrations: &[&'static str],
+    erase: bool,
+) -> Result<SqlitePool> {
     let mut options = SqliteConnectOptions::from_str("sqlite:")?
         .filename(path)
         .create_if_missing(true)
@@ -281,15 +285,18 @@ pub(crate) async fn open_pool(path: &Path, migrations: &[&str], erase: bool) -> 
         path.display()
     );
     for (i, sql) in migrations.iter().enumerate().skip(current as usize) {
-        sqlx::raw_sql(sql)
+        sqlx::raw_sql(*sql)
             .execute(&mut *tx)
             .await
             .with_context(|| format!("スキーマの版 {} への変更に失敗", i + 1))?;
     }
     // PRAGMA は値を束縛できない。migrations の長さなので文字列に埋めてよい
-    sqlx::raw_sql(&format!("PRAGMA user_version = {}", migrations.len()))
-        .execute(&mut *tx)
-        .await?;
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "PRAGMA user_version = {}",
+        migrations.len()
+    )))
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(pool)
 }
@@ -369,7 +376,7 @@ impl EventStore for SqliteStore {
                  DO UPDATE SET count = count + excluded.count",
                 ROLLUPS[key.table].0
             );
-            sqlx::query(&sql)
+            sqlx::query(AssertSqlSafe(sql))
                 .bind(key.bucket)
                 .bind(key.host)
                 .bind(key.kind)
@@ -438,5 +445,21 @@ mod tests {
             files += 1;
         }
         assert!(files >= 1);
+    }
+
+    /// バイナリに埋め込まれる SQLite は、CVE-2026-119375 が直った 3.54.0 以上
+    /// (それより前は、細工された -wal と一緒に開くと、プロセスのメモリの中身が問い合わせの結果に混ざる)
+    #[tokio::test]
+    async fn the_bundled_sqlite_has_the_wal_page_size_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("hell-mon.db"))
+            .await
+            .unwrap();
+        let version: String = sqlx::query_scalar("SELECT sqlite_version()")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        let parts: Vec<u32> = version.split('.').map(|n| n.parse().unwrap()).collect();
+        assert!(parts >= vec![3, 54, 0], "SQLite {version}");
     }
 }
