@@ -14,7 +14,7 @@
 - 関連文書：構成、使い方、開発の手順は [README.md](README.md)、設定の項目は [docs/config.md](docs/config.md)
 
 ## 構成・コマンド
-- 言語・実行環境：Rust（1.88 以上）、画面は React + Vite（Node.js 22）
+- 言語・実行環境：Rust（1.94 以上）、画面は React + Vite（Node.js 22）
 - 書式と静的解析：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`
 - テスト：`cargo test --workspace --locked`
 - 画面の型検査とビルド：`cd web && npm ci && npm run build`

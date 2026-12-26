@@ -5,7 +5,7 @@ members = ["crates/core", "crates/formats", "crates/hell-mon", "readers/firewall
 [workspace.package]
 version = "0.4.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.94"
 publish = false
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/miru/hell-mon"
@@ -26,7 +26,7 @@ clap = { version = "4", features = ["derive"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "serde"] }

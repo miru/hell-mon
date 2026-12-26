@@ -132,7 +132,7 @@ macOS か Linux に入れて常駐させるところまでを、Ansible の play
 
 | | macOS | Linux |
 |---|---|---|
-| Rust | [rustup](https://rustup.rs) | [rustup](https://rustup.rs)（OS のパッケージの cargo は古いことが多い） |
+| Rust（1.94 以上） | [rustup](https://rustup.rs) | [rustup](https://rustup.rs)（OS のパッケージの cargo は古いことが多い） |
 | Node.js（20.19 以上か 22.12 以上） | `brew install node` | [nodejs.org](https://nodejs.org/ja/download) の nvm、fnm、NodeSource など |
 | Ansible（ansible-core 2.16 以上） | `brew install ansible` | `sudo apt install ansible-core`、`sudo dnf install ansible-core`、`pipx install ansible-core` など |
 | C コンパイラなど | Xcode のコマンドラインツール | playbook がパッケージマネージャで入れる（Debian / Ubuntu、RHEL / Fedora、openSUSE、Arch、Alpine） |
@@ -378,7 +378,7 @@ hell-mon は同じマシンで動くので、マシンごと止まったとき�
 
 開発のときや、常駐させずに試すときは、リポジトリの中でそのまま動かせる。
 
-ビルドには Rust 1.88 以上と、画面のために Node.js（CI は 22）が要る。
+ビルドには Rust 1.94 以上と、画面のために Node.js（CI は 22）が要る。
 
 ```
 cp config.example.toml config.toml   # database と root を環境に合わせる

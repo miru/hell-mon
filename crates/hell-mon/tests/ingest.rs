@@ -22,7 +22,7 @@ fn append(root: &Path, rel: &str, text: &str) {
         .unwrap();
 }
 
-async fn count(store: &SqliteStore, sql: &str) -> i64 {
+async fn count(store: &SqliteStore, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql)
         .fetch_one(store.pool())
         .await
@@ -469,10 +469,10 @@ async fn migration_rebuilds_rollups_with_host() {
     let dump = |pool: sqlx::SqlitePool| async move {
         let mut all = Vec::new();
         for table in ["rollup_1m", "rollup_1h", "rollup_1d"] {
-            let rows: Vec<RollupRow> = sqlx::query_as(&format!(
+            let rows: Vec<RollupRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT bucket, host, kind, action, src_ip, dst_port, proto, count FROM {table} \
                      ORDER BY 1, 2, 3, 4, 5, 6, 7"
-            ))
+            )))
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -492,10 +492,12 @@ async fn migration_rebuilds_rollups_with_host() {
                    count INTEGER NOT NULL, \
                    PRIMARY KEY (bucket, kind, action, src_ip, dst_port, proto)) WITHOUT ROWID";
         for table in ["rollup_1m", "rollup_1h", "rollup_1d"] {
-            sqlx::raw_sql(&format!("DROP TABLE {table}; CREATE TABLE {table} {old};"))
-                .execute(store.pool())
-                .await
-                .unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "DROP TABLE {table}; CREATE TABLE {table} {old};"
+            )))
+            .execute(store.pool())
+            .await
+            .unwrap();
         }
         sqlx::raw_sql(
             "DROP TABLE block_orders; DROP INDEX events_host_ts; PRAGMA user_version = 3;",
