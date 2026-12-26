@@ -190,13 +190,13 @@ pub struct SearchBlocksArgs {
     /// 範囲 (`203.0.113.0/24`)、先頭の部分 (`203.0.113.`) のどれか。省くとすべて
     pub ip: Option<String>,
     /// 遮断した仕組み。`webscan` (Web の探査と攻撃) `portscan` (ポートの走査) `scanblock`
-    /// (既知のスキャナーの一覧) `geoblock` (国の一覧) をカンマ区切りで。`auto` (既定) は
+    /// (既知のスキャナーの一覧) `geoblock` (国の一覧) `manual` (管理者が画面から) をカンマ区切りで。`auto` (既定) は
     /// webscan と portscan、`all` はすべて
     pub mechanism: Option<String>,
     /// `address` (個別)、`net` (/24 か /64)、`list` (一覧による遮断)
     pub scope: Option<String>,
     /// `active` (遮断中)、`expired` (期限切れ)、`lifted` (手で解除)、`replaced` (登録し直し)、
-    /// `listed` (期限の無い一覧)
+    /// `listed` (期限の無い一覧)、`failed` と `unknown` (手動の遮断が効いていない、分からない)
     pub status: Option<String>,
     /// 遮断したサーバー (list_sources の hosts の名前)
     pub host: Option<String>,
@@ -625,6 +625,8 @@ impl HellMonMcp {
             prior_use: args.prior_use,
             limit: Some(args.limit.unwrap_or(50)),
             offset: Some(offset),
+            // 人が書いたメモと名前は AI に渡さない
+            show_orders: false,
         })?;
         let now = OffsetDateTime::now_utc().unix_timestamp();
         let page = self.queries.blocks(range, &search, now).await?;
@@ -650,7 +652,8 @@ impl HellMonMcp {
             "hint": "scope は address (個別)、net (prefix の長さの範囲ごと)、list (期限の無い一覧)。\
                      blocked_at は遮断した時刻、expires_at は解除の予定、ended_at は期限の前に外れた時刻 (UTC)。\
                      どれもログからの推定で、nftables の今の中身は見ていない。再起動などで消えた portscan の\
-                     登録と、sudo を通さない解除は分からない。counts は mechanism 以外の条件で数えた件数で、\
+                     登録と、sudo を通さない解除は分からない。manual は管理者が画面から命じた記録で、遮断と解除は\
+                     管理者が画面で行う (このツールからはできない)。counts は mechanism 以外の条件で数えた件数で、\
                      選んでいない仕組みのものも見るには mechanism に all を渡す。\
                      prior_use は、遮断の前の 7 日に正常に使えていた記録で、あれば誤検知かもしれない。\
                      目安であり、攻撃者も正常な要求は送れるので、解除や許可を勧める前に、その相手が誰で、\

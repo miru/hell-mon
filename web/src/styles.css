@@ -877,6 +877,34 @@ button {
 .block-note {
   margin-top: 12px;
 }
+.block-failed,
+.block-unknown {
+  border-color: var(--rep-yellow-lo);
+  color: var(--text);
+}
+.block-control .facts {
+  margin: 14px 0 0;
+}
+.block-control > .panel-note {
+  margin: 12px 0 0;
+}
+.block-control input[maxlength] {
+  width: 340px;
+  max-width: 100%;
+}
+.block-warning {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--rep-yellow-lo);
+  border-radius: 8px;
+}
+.block-warning p,
+.block-warning ul {
+  margin: 0;
+}
+.detail > .btn {
+  margin-top: 10px;
+}
 
 /* ---- 監査の結果のページ ---- */
 .audit-critical {

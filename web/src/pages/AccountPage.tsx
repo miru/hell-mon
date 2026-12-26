@@ -2,9 +2,10 @@
 // 管理者には、ユーザーの管理も出す。
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent } from "react";
 import { get, send, type NewToken, type TokenInfo, type UserInfo } from "../api";
 import { checkSession, markSignedOut, useMe, type Role } from "../auth";
+import { Feedback, Field, useAction } from "../components/form";
 import { Panel, State } from "../components/ui";
 import { fmtMinute } from "../labels";
 import { MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, PASSWORD_HINT, passwordProblem } from "../password";
@@ -15,53 +16,6 @@ const NAME_HINT = "英小文字、数字、- と _";
 
 function useData<T>(key: string[], path: string, enabled = true) {
   return useQuery({ queryKey: key, queryFn: ({ signal }) => get<T>(path, {}, signal), enabled });
-}
-
-/** 押してから終わるまでボタンを止め、失敗はその場に出す */
-function useAction() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
-  const run = async (fn: () => Promise<string | void>) => {
-    setBusy(true);
-    setError(null);
-    setDone(null);
-    try {
-      const message = await fn();
-      if (message) setDone(message);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { busy, error, done, run, setError };
-}
-
-function Feedback({ error, done }: { error: string | null; done: string | null }) {
-  if (error)
-    return (
-      <p className="form-error" role="alert">
-        {error}
-      </p>
-    );
-  if (done)
-    return (
-      <p className="form-done" role="status">
-        {done}
-      </p>
-    );
-  return null;
-}
-
-function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
-  return (
-    <label className="field">
-      <span className="field-label">{label}</span>
-      {children}
-      {hint && <span className="field-hint">{hint}</span>}
-    </label>
-  );
 }
 
 export function AccountPage() {

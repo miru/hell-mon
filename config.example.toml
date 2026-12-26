@@ -96,6 +96,16 @@ root = "/var/log/hell-mon-sources/web1"
 # webscan_hours = 24    # Web の探査の自動遮断。1 から 720
 # portscan_hours = 24   # ポートの走査の自動遮断。1 から 720
 
+# 画面から手動で遮断し、解除する。押したときだけ、サーバーに SSH で命じる。書かなければボタンは出ない。
+# サーバーに hell-audit の role hell_defense_manual を入れておく。鍵の作り方は docs/config.md
+# [manual_block]
+# key = "~/.config/hell-mon/manual-block"                       # このためだけに作った秘密鍵 (chmod 600)
+# known_hosts = "~/.config/hell-mon/manual-block.known_hosts"   # サーバーのホスト鍵。ここに無ければつながない
+# [manual_block.hosts.web1]                                     # ログのホスト名と同じにする
+# address = "100.64.0.10"
+# port = 22
+# user = "hell-block"
+
 # MCP サーバー (hell-mon mcp と serve の /mcp)。書かなければ下の既定で動く
 # [mcp]
 # max_output_chars = 50000   # 1 回の結果の長さの上限 (文字数)。大きくすると 1 回に読めるイベントが増える。

@@ -50,7 +50,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Me {
 }
 
 /// 画面のログインで通った管理者
-pub(super) struct AdminUser(Principal);
+pub(super) struct AdminUser(pub(super) Principal);
 
 impl<S: Send + Sync> FromRequestParts<S> for AdminUser {
     type Rejection = ApiError;
@@ -64,7 +64,7 @@ impl<S: Send + Sync> FromRequestParts<S> for AdminUser {
     }
 }
 
-fn body<T>(body: Result<Json<T>, JsonRejection>, shape: &str) -> Result<T, ApiError> {
+pub(super) fn body<T>(body: Result<Json<T>, JsonRejection>, shape: &str) -> Result<T, ApiError> {
     body.map(|Json(b)| b)
         .map_err(|_| ApiError::bad_request(format!("本文は {shape} の JSON にする")))
 }

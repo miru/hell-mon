@@ -93,6 +93,11 @@ impl Uses {
 
 /// `net` のアドレスがすべて入る、`src_ip` の文字列の範囲。余分なものも入るので、読んでから確かめる
 fn text_range(net: &IpNet) -> Option<(String, String)> {
+    if net.prefix_len() == net.max_prefix_len() {
+        // '!' は、アドレスに使うどの文字よりも前。続きのあるもの (.5 に対する .50) は入らない
+        let ip = net.addr().to_string();
+        return Some((ip.clone(), format!("{ip}!")));
+    }
     // '/' は '.' の次の文字、';' は ':' の次の文字
     let (prefix, dot, next) = match net {
         IpNet::V4(net) => {
@@ -226,6 +231,9 @@ mod tests {
             // 0 の区切りは省かれる
             ("2001:db8::/64", "2001:db8::9", "2001:db9::9"),
             ("2001:db8:0:5::/64", "2001:db8:0:5:1::", "2001:dba::"),
+            // 1 つのアドレス
+            ("192.0.2.5/32", "192.0.2.5", "192.0.2.50"),
+            ("2001:db8::5/128", "2001:db8::5", "2001:db8::51"),
         ] {
             let (low, high) = text_range(&net.parse().unwrap()).unwrap();
             let holds = |ip: &str| *low <= *ip && *ip < *high;

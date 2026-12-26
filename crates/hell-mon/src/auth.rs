@@ -184,6 +184,11 @@ pub enum Via {
 }
 
 impl Principal {
+    /// 画面にログインした管理者か。トークンは、管理者のものでも違う
+    pub fn is_admin_on_screen(&self) -> bool {
+        self.is_admin() && matches!(self.via, Via::Session(_))
+    }
+
     pub fn is_admin(&self) -> bool {
         self.role == Role::Admin
     }

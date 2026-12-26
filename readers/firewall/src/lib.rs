@@ -7,8 +7,8 @@
 //! [UFW BLOCK] IN=ens3 OUT= MAC=… SRC=203.0.113.5 DST=198.51.100.20 … PROTO=TCP SPT=51234 DPT=3389 … SYN URGP=0
 //! ```
 //!
-//! 決まった接頭辞は 7 種類 (UFW と helium-audit の nftables): `[UFW BLOCK]`、`[nft scanblock in|out]`、`[nft geoblock in|out]`、
-//! `[nft portscan ban|net]`。
+//! 決まった接頭辞は 8 種類 (UFW と、helium-audit と hell-audit の nftables): `[UFW BLOCK]`、
+//! `[nft scanblock in|out]`、`[nft geoblock in|out]`、`[nft portscan ban|net]`、`[nft manual in]`。
 //!
 //! そのほかの netfilter のログ (接頭辞のあとに `IN=… OUT=…` が続く行) も読む。RHEL 系の
 //! firewalld が `LogDenied` で書く接頭辞は、firewalld のソース (`src/firewall/core/nftables.py`)
@@ -33,7 +33,7 @@ use regex::Regex;
 pub const KIND: &str = "firewall";
 
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\[(UFW BLOCK|nft (?:scanblock|geoblock) (?:in|out)|nft portscan (?:ban|net))\] ")
+    Regex::new(r"\[(UFW BLOCK|nft (?:scanblock|geoblock) (?:in|out)|nft manual in|nft portscan (?:ban|net))\] ")
         .unwrap()
 });
 
@@ -63,8 +63,8 @@ const FIELDS: &[FieldSpec] = &[
     FieldSpec {
         name: "rule",
         ty: FieldType::String,
-        description: "記録したルール: ufw / scanblock / geoblock / portscan_ban / portscan_net \
-                      (UFW と helium-audit の nft)、firewalld、log (自分で書いた log prefix の行)",
+        description: "記録したルール: ufw / scanblock / geoblock / manual / portscan_ban / \
+                      portscan_net (UFW と、helium-audit と hell-audit の nft)、firewalld、log (自分で書いた log prefix の行)",
     },
     FieldSpec {
         name: "prefix",
@@ -160,6 +160,7 @@ fn parse_known(rec: &Record<'_>, caps: &regex::Captures<'_>) -> Result<Vec<LogEv
             "UFW BLOCK" => ("ufw", "in", "drop", Severity::Info),
             "nft scanblock in" => ("scanblock", "in", "drop", Severity::Info),
             "nft geoblock in" => ("geoblock", "in", "drop", Severity::Info),
+            "nft manual in" => ("manual", "in", "drop", Severity::Info),
             // 送信方向の遮断は、サーバーの中から遮断先へ出ようとした通信なので目立たせる
             "nft scanblock out" => ("scanblock", "out", "drop", Severity::Warn),
             "nft geoblock out" => ("geoblock", "out", "drop", Severity::Warn),

@@ -146,15 +146,27 @@ export interface EventPage {
   next_cursor: string | null;
 }
 
+/** 遮断した仕組み */
+export type Mechanism = "webscan" | "portscan" | "scanblock" | "geoblock" | "manual";
+
+/** 遮断の前に正常に使えていた記録。あれば誤検知かもしれない */
+export interface PriorUse {
+  code: "web" | "web_net" | "login";
+  text: string;
+  count: number;
+  first_seen: string;
+  last_seen: string;
+}
+
 /** 遮断 1 件。形は crates/hell-mon/src/blocks.rs と同じ */
 export interface Block {
-  mechanism: "webscan" | "portscan" | "scanblock" | "geoblock";
+  mechanism: Mechanism;
   /** address は個別、net は範囲 (/24、/64)、list は期限の無い一覧 */
   scope: "address" | "net" | "list";
   target: string;
   prefix: number | null;
   host: string | null;
-  status: "active" | "expired" | "lifted" | "replaced" | "listed";
+  status: "active" | "expired" | "lifted" | "replaced" | "listed" | "failed" | "unknown";
   blocked_at: string | null;
   blocked_at_estimated: boolean;
   expires_at: string | null;
@@ -177,8 +189,42 @@ export interface Block {
   org: string | null;
   drops: { direction: string; count: number; first_seen: string; last_seen: string } | null;
   event_id: number | null;
-  /** 遮断の前に正常に使えていた記録。あれば誤検知かもしれない */
-  prior_use: { code: "web" | "web_net" | "login"; text: string; count: number; first_seen: string; last_seen: string }[];
+  prior_use: PriorUse[];
+  /** 誰が、なぜ遮断し、解除したか。画面から命じたもので、管理者のときだけ */
+  manual: {
+    by: string | null;
+    note: string | null;
+    ended_by: string | null;
+    ended_note: string | null;
+    problem: string | null;
+  } | null;
+}
+
+/** 遮断する前に確かめること。形は crates/hell-mon/src/web/control.rs と同じ */
+export interface ControlCheck {
+  target: string;
+  country_code: string | null;
+  country: string | null;
+  asn: number | null;
+  org: string | null;
+  hosts: {
+    host: string;
+    prior_use: PriorUse[];
+    active: { mechanism: Mechanism; target: string; expires_at: string | null }[];
+  }[];
+  max_hours: number;
+  default_hours: number;
+}
+
+/** サーバーに命じた結果 */
+export interface OrderResult {
+  action: "block" | "unblock" | "release";
+  host: string;
+  target: string;
+  state: "done" | "not_found" | "failed" | "unknown";
+  message: string;
+  covered: Mechanism[];
+  expires_at: string | null;
 }
 
 /** 遮断の原因と、それによる遮断の数 */

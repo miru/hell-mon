@@ -755,5 +755,26 @@
   },
   {
     "unmatched": true
+  },
+  {
+    "events": [
+      {
+        "action": "drop",
+        "attrs": {
+          "direction": "in",
+          "in_if": "ens3",
+          "rule": "manual",
+          "tcp_flags": "SYN"
+        },
+        "dst_ip": "192.0.2.3",
+        "dst_port": 443,
+        "kind": "firewall",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.44",
+        "src_port": 40010,
+        "ts": "2026-12-03T02:00:00Z"
+      }
+    ]
   }
 ]
