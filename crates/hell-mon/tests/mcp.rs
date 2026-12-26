@@ -117,6 +117,8 @@ async fn initializes_and_lists_read_only_tools() {
         [
             "aggregate",
             "geo_summary",
+            "get_audit_findings",
+            "get_audit_report",
             "get_summary",
             "list_sources",
             "lookup_ip",
@@ -442,6 +444,20 @@ async fn mistakes_come_back_as_readable_tool_errors() {
 }
 
 #[tokio::test]
+async fn sources_tell_when_logs_stopped_arriving() {
+    let (_dir, mut state) = common::state().await;
+    let before = call(&router(state.clone()), "list_sources", json!({})).await;
+    assert!(before.get("arrival").is_none());
+    state.arrival = Some(hell_mon::arrival::ArrivalWatch {
+        max_silent_minutes: 1,
+        ignore_hosts: vec![],
+    });
+    let after = call(&router(state), "list_sources", json!({})).await;
+    assert_eq!(after["arrival"]["state"], "silent");
+    assert_eq!(after["arrival"]["silent"][0]["host"], "helium");
+}
+
+#[tokio::test]
 async fn sources_tell_when_the_daily_audit_stopped() {
     let (dir, mut state) = common::state().await;
     let before = call(&router(state.clone()), "list_sources", json!({})).await;
@@ -546,7 +562,7 @@ async fn http_needs_a_token_once_one_exists_and_checks_the_host() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, body) = post(&app, "127.0.0.1:8317", Some(&token), list.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 9);
 
     // 設定の allowed_hosts にある名前は通り、知らない名前は認証の前に断る
     let (status, _) = post(&app, "mac.example:8317", Some(&token), list.clone()).await;
@@ -700,6 +716,64 @@ async fn other_tools_filter_and_group_by_country() {
         .as_str()
         .unwrap()
         .contains("country:CN"));
+}
+
+/// 送信元の組織 (AS 番号と名前) は、国と同じようにどのツールからも引ける
+#[tokio::test]
+async fn tools_name_the_network_of_a_source() {
+    let (_dir, state) = common::state().await;
+    let app = router(state);
+    let ip = call(
+        &app,
+        "lookup_ip",
+        with(day(), json!({ "ip": "203.0.113.5" })),
+    )
+    .await;
+    assert_eq!(
+        ip["network"],
+        json!({ "asn": 64500, "org": "Example Hosting" })
+    );
+    let summary = call(&app, "get_summary", day()).await;
+    assert_eq!(
+        summary["top_orgs"][0],
+        json!({ "org": "Example Hosting", "count": 4 })
+    );
+    assert_eq!(summary["top_src_ips"][0]["asn"], 64500);
+    assert_eq!(summary["top_src_ips"][0]["org"], "Example Hosting");
+    let found = call(
+        &app,
+        "search_events",
+        with(
+            day(),
+            json!({ "filter": "org:\"example hosting\" kind:sshd" }),
+        ),
+    )
+    .await;
+    assert_eq!(found["events"].as_array().unwrap().len(), 2);
+    assert_eq!(found["events"][0]["src_org"], "Example Hosting");
+    let found = call(
+        &app,
+        "search_events",
+        with(day(), json!({ "filter": "asn:64502" })),
+    )
+    .await;
+    assert_eq!(found["events"][0]["src_asn"], 64502);
+    assert!(found["events"][0].get("src_org").is_none());
+    let sources = call(&app, "list_sources", json!({})).await;
+    assert_eq!(sources["asn"]["kind"], "table");
+    assert!(sources["filter_syntax"].as_str().unwrap().contains("org:"));
+
+    // データベースが無ければ、項目を付けず、使った問い合わせには何が足りないかを返す
+    let (_dir, state) = common::state_with_geo(hell_mon::geo::Geo::disabled()).await;
+    let app = router(state);
+    assert!(call(&app, "get_summary", day()).await["top_orgs"].is_null());
+    let (is_error, text) = call_raw(
+        &app,
+        "aggregate",
+        with(day(), json!({ "group_by": ["org"] })),
+    )
+    .await;
+    assert!(is_error && text.contains("asn_database"), "{text}");
 }
 
 #[tokio::test]

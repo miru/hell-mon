@@ -2,7 +2,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { apiUrl, get, type EventPage, type LogEvent, type Query } from "../api";
 import { actionLabel, fieldLabel, fmtDateTime, kindLabel, kindVar, valueLabel } from "../labels";
-import { countryCode, countryLabel, placeName, flag, usePlaces, type Place } from "../geo";
+import { countryCode, countryLabel, networkLabel, placeName, flag, useNetworks, usePlaces, type Place } from "../geo";
 import { href } from "../nav";
 import { A, Dot, State } from "./ui";
 import { RepMark } from "./Rep";
@@ -26,6 +26,8 @@ function gist(e: LogEvent): string {
       return [a.rule_id, a.msg, a.uri].filter(Boolean).join(" ");
     case "selinux":
       return `${a.comm ?? ""} ${a.permission ?? ""} ${a.tclass ?? ""} ${a.path ?? a.name ?? ""}`.trim();
+    case "apparmor":
+      return [a.profile, a.operation, a.permission !== a.operation && a.permission, a.name ?? a.capability ?? a.peer ?? a.family].filter(Boolean).join(" ");
     case "webscan":
       return `${a.class ?? ""} ${a.method ?? ""} ${a.path ?? ""} ${a.status ?? ""}`.trim();
     case "webscan_ban":
@@ -46,6 +48,7 @@ function where(place: Place | null | undefined): string {
 
 function Detail({ event, range }: { event: LogEvent; range: Record<string, string | undefined> }) {
   const places = usePlaces([event.src_ip, event.dst_ip]);
+  const networks = useNetworks([event.src_ip, event.dst_ip]);
   const srcRep = useReputations([event.src_ip])(event.src_ip);
   const t = Math.floor(Date.parse(event.ts) / 1000);
   const fields: [string, ReactNode][] = [
@@ -54,6 +57,7 @@ function Detail({ event, range }: { event: LogEvent; range: Record<string, strin
     ["重さ", event.severity],
     ["送信元", event.src_ip ? `${event.src_ip}${event.src_port !== null ? ` ポート ${event.src_port}` : ""}` : ""],
     ["送信元の国 (推定)", event.src_ip ? where(places.get(event.src_ip)) : ""],
+    ["送信元の組織", event.src_ip ? networkLabel(networks.get(event.src_ip)) : ""],
     [
       "送信元の評判 (VirusTotal)",
       srcRep && srcRep.status !== "disabled" ? (
@@ -67,6 +71,7 @@ function Detail({ event, range }: { event: LogEvent; range: Record<string, strin
     ],
     ["宛先", event.dst_ip ? `${event.dst_ip}${event.dst_port !== null ? ` ポート ${event.dst_port}` : ""}` : ""],
     ["宛先の国 (推定)", event.dst_ip ? where(places.get(event.dst_ip)) : ""],
+    ["宛先の組織", event.dst_ip ? networkLabel(networks.get(event.dst_ip)) : ""],
     ["プロトコル", event.proto ?? ""],
     ...Object.entries(event.attrs).map(
       ([key, value]) => [fieldLabel(`attr.${key}`), valueLabel(`attr.${key}`, value)] as [string, string],

@@ -180,6 +180,24 @@ INSERT INTO rollup_1d
     FROM rollup_1h GROUP BY 1, 2, 3, 4, 5, 6, 7;
 CREATE INDEX events_host_ts ON events (host, ts);
 "#,
+    r#"
+-- 画面から命じた手動の遮断と解除。書いたら消さない (誰が、いつ、なぜ遮断し、解除したかの記録)。
+-- ordered_by は名前で残す。ユーザーを消しても記録は残る
+CREATE TABLE block_orders (
+    id         INTEGER PRIMARY KEY,
+    action     TEXT NOT NULL CHECK (action IN ('block', 'unblock', 'release')),
+    host       TEXT NOT NULL,          -- ログのホスト名
+    target     TEXT NOT NULL,          -- 203.0.113.5/32 のように、いつも長さを付ける
+    seconds    INTEGER,                -- 遮断か、自動遮断から外しておく長さ。unblock では NULL
+    note       TEXT NOT NULL,
+    ordered_by TEXT NOT NULL,
+    ordered_at INTEGER NOT NULL,       -- UNIX 時刻のミリ秒
+    state      TEXT NOT NULL CHECK (state IN ('sending', 'done', 'not_found', 'failed', 'unknown')),
+    code       TEXT,                   -- うまくいかなかった理由の符号
+    done_at    INTEGER                 -- 答えを受けた時刻。UNIX 時刻のミリ秒
+);
+CREATE INDEX block_orders_ordered_at ON block_orders (ordered_at);
+"#,
 ];
 
 /// 事前集計の表と、区間の長さ (秒)

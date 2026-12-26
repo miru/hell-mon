@@ -1,7 +1,8 @@
 //! 画面と REST API (`/api/v1`)、MCP (`/mcp`) を配る HTTP サーバー。
 //!
-//! API は [`crate::query`] の薄い入口で、データを返すものはどれも GET だけ。データベースには
-//! 書かない。ユーザーが 1 人でもいれば、データを返す入口はすべて認証を求める
+//! API は [`crate::query`] の薄い入口で、データを返すものはどれも GET だけ。データベースに書くのは、
+//! ユーザーとトークン ([`account`])、手動の遮断と解除 ([`control`]) の入口だけで、どれも画面の
+//! ログインからだけ使える。ユーザーが 1 人でもいれば、データを返す入口はすべて認証を求める
 //! ([`crate::auth`])。ユーザーとトークンを扱う入口は [`account`] にある。API の文書は utoipa で作り、`/api/v1/openapi.json` と `/api/docs` で配る。
 //! 画面のファイルは `web/dist` をバイナリに埋め込んで配る。
 
@@ -12,7 +13,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{ConnectInfo, Extension, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
@@ -32,12 +33,15 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 
+use crate::arrival::{ArrivalStatus, ArrivalWatch};
 use crate::audit::{AuditStatus, AuditWatch};
 use crate::auth::{AccountError, Auth, Principal, Role, SESSION_COOKIE, SESSION_SECONDS};
 use crate::blocks::{BlockArgs, BlockPage, BlockSearch};
 use crate::config::Listen;
+use crate::control::Control;
 use crate::filter::{self, Column, Field, Filter};
-use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Place};
+use crate::findings::{AuditFindings, AuditReport, AuditReports, DateError};
+use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Network, Place};
 use crate::mcp::{self, HellMonMcp};
 use crate::query::{
     attr_name, auto_bucket, Aggregate, AggregateResult, Dim, EventPage, EventRow, HostInfo,
@@ -47,6 +51,7 @@ use crate::receive::{Limited, Slots};
 use crate::reputation::{IpReputation, Reputation};
 
 mod account;
+mod control;
 
 /// 同時につなげる数。ブラウザは 1 つの画面で 6 本まで使う
 const MAX_CONNECTIONS: usize = 128;
@@ -72,8 +77,14 @@ pub struct AppState {
     pub geo: Arc<Geo>,
     /// 送信元アドレスの評判 (VirusTotal)。API キーが無ければリンクだけを返す
     pub reputation: Arc<Reputation>,
+    /// ログが届いているかの見張り。設定で切っていれば無い
+    pub arrival: Option<ArrivalWatch>,
     /// 毎日の監査の見張り。設定に `[audit]` が無ければ見ない
     pub audit: Option<AuditWatch>,
+    /// 毎日の監査の結果。設定に `[audit] out` が無ければ見せない
+    pub findings: Option<AuditReports>,
+    /// 手動の遮断と解除。設定に `[manual_block]` が無ければ使えない
+    pub control: Option<Arc<Control>>,
     /// MCP の 1 つのツールの結果の長さの上限 (文字数)
     pub mcp_max_output_chars: usize,
     /// HTTPS で届いた要求に答えている。セッションのクッキーに `Secure` を付ける
@@ -86,8 +97,9 @@ pub struct AppState {
     info(title = "hell-mon API", description = "placeholder"),
     paths(
         summary, aggregate, blocks, geo_map, geo_lookup, reputations, events, event, ip_profile,
-        ip_reputation, sources, hosts, audit, stream,
+        ip_reputation, sources, hosts, arrival, audit, audit_findings, audit_report, stream,
         session, login, logout,
+        control::check, control::block, control::unblock, control::release,
         account::me, account::change_password, account::end_my_sessions,
         account::my_tokens, account::add_my_token, account::remove_my_token,
         account::users, account::add_user, account::update_user, account::remove_user,
@@ -98,6 +110,7 @@ pub struct AppState {
     tags(
         (name = "集計", description = "件数の要約と、切り口ごとの集計"),
         (name = "遮断", description = "遮断されたアドレス。個別か範囲か、解除の予定、理由"),
+        (name = "手動の遮断", description = "サーバーに命じて遮断し、解除する。管理者が画面のログインからだけ使える"),
         (name = "地図", description = "送信元アドレスの国と都市 (GeoIP)"),
         (name = "評判", description = "送信元アドレスの評判 (VirusTotal)。赤・黄・緑の 3 段"),
         (name = "イベント", description = "1 件ずつのイベント"),
@@ -114,7 +127,7 @@ struct ApiDocExtras;
 impl Modify for ApiDocExtras {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         openapi.info.description = Some(format!(
-            "ログを集計して可視化する hell-mon の REST API。データを返す入口はどれも読み取り専用。\n\n\
+            "ログを集計して可視化する hell-mon の REST API。トークンで使える入口はどれも読み取り専用。\n\n\
              ## 認証\n\n\
              トークンを `Authorization: Bearer <トークン>` で送る。トークンはユーザーごとに持ち、\
              画面の「アカウント」か `hell-mon token add <名前> --user <ユーザー>` で作る。\
@@ -158,12 +171,16 @@ pub fn router(state: AppState) -> Router {
         .route("/entities/ip/{ip}", get(ip_profile))
         .route("/sources", get(sources))
         .route("/hosts", get(hosts))
+        .route("/arrival", get(arrival))
         .route("/audit", get(audit))
+        .route("/audit/findings", get(audit_findings))
+        .route("/audit/report", get(audit_report))
         .route("/stream", get(stream))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
     let api = Router::new()
         .route("/session", get(session).post(login).delete(logout))
         .merge(data)
+        .merge(control::routes().layer(middleware::from_fn_with_state(state.clone(), require_auth)))
         .merge(account::routes().layer(middleware::from_fn_with_state(state.clone(), require_auth)))
         .fallback(|| async { ApiError::not_found("そのパスは無い") });
     // MCP (Streamable HTTP)。REST API と同じトークンで認証する
@@ -173,7 +190,10 @@ pub fn router(state: AppState) -> Router {
             mcp::http_service(
                 HellMonMcp::new(state.queries.clone(), state.parsers.clone())
                     .with_reputation(state.reputation.clone())
+                    .with_arrival(state.arrival.clone())
                     .with_audit(state.audit.clone())
+                    .with_findings(state.findings.clone())
+                    .over_http()
                     .with_max_output_chars(state.mcp_max_output_chars),
             ),
         )
@@ -526,6 +546,17 @@ impl Params {
             .transpose()
     }
 
+    /// 書いていなければ false
+    fn take_bool(&mut self, key: &str) -> Result<bool, ApiError> {
+        match self.take(key).as_deref() {
+            None | Some("false") => Ok(false),
+            Some("true") => Ok(true),
+            Some(_) => Err(ApiError::bad_request(format!(
+                "{key} は true か false にする"
+            ))),
+        }
+    }
+
     /// `from` と `to` (UNIX 時刻の秒)、または `range=24h` (今までの長さ。m / h / d)
     fn range(&mut self) -> Result<TimeRange, ApiError> {
         let (from, to) = (self.take_int("from")?, self.take_int("to")?);
@@ -544,7 +575,7 @@ impl Params {
         let mut filter = Filter::default();
         for name in [
             "host", "kind", "action", "src_ip", "dst_port", "proto", "severity", "dst_ip",
-            "country", "city",
+            "country", "city", "asn", "org",
         ] {
             if let Some(value) = self.take(name) {
                 filter = filter.and(Filter::eq(Field::parse(name)?, &value)?);
@@ -617,6 +648,10 @@ struct FilterParams {
     country: Option<String>,
     /// 送信元の都市の名前。GeoIP のデータベースが要る
     city: Option<String>,
+    /// 送信元の AS 番号 (`AS64500` か `64500`)。ASN のデータベースが要る
+    asn: Option<String>,
+    /// 送信元のアドレスを配っている組織の名前。ASN のデータベースが要る
+    org: Option<String>,
     /// 生の行に含まれる文字列。ほかに `attr.<名前>=値` (例: `attr.status=404`) も使える
     q: Option<String>,
 }
@@ -629,6 +664,7 @@ struct AggregateParams {
     metric: Option<String>,
     /// 切り口。カンマ区切りで 3 つまで: `host` `kind` `action` `src_ip` `dst_port` `proto` `severity`
     /// `dst_ip` `attr.<名前>` `country` `city` (国と都市は送信元を GeoIP で引く。国は 2 文字のコード)
+    /// `asn` `org` (送信元のアドレスを配っている組織の AS 番号と名前)
     group_by: Option<String>,
     /// 付けると時系列になる。`auto` か、区間の長さ (秒)
     bucket: Option<String>,
@@ -738,13 +774,13 @@ struct BlocksParams {
     /// 遮断した相手。アドレス (`203.0.113.5`。それを含む /24 や /64 の遮断も当たる)、
     /// 範囲 (`203.0.113.0/24`)、先頭の部分 (`203.0.113.`) のどれか
     ip: Option<String>,
-    /// `webscan` `portscan` `scanblock` `geoblock` (カンマ区切り)。`auto` (既定) は期限のある
-    /// 自動遮断 (webscan と portscan)、`all` はすべて
+    /// `webscan` `portscan` `scanblock` `geoblock` `manual` (カンマ区切り)。`auto` (既定) は期限の
+    /// ある自動遮断 (webscan と portscan)、`all` はすべて
     mechanism: Option<String>,
     /// `address` (個別)、`net` (/24 か /64)、`list` (一覧による遮断)
     scope: Option<String>,
     /// `active` (遮断中)、`expired` (期限切れ)、`lifted` (手で解除)、`replaced` (登録し直し)、
-    /// `listed` (期限の無い一覧)
+    /// `listed` (期限の無い一覧)、`failed` と `unknown` (手動の遮断が効いていない、分からない)
     status: Option<String>,
     /// 遮断したサーバー (`/hosts` の `host`)
     host: Option<String>,
@@ -754,6 +790,9 @@ struct BlocksParams {
     limit: Option<i64>,
     /// 先頭から飛ばす件数。続きは前の結果の `next_offset` を渡して読む
     offset: Option<i64>,
+    /// `true` なら、遮断の前に正常に使えていた相手 (誤検知かもしれない遮断) だけを返し、
+    /// `causes` に原因のルールとパスを数えて返す
+    prior_use: Option<bool>,
 }
 
 /// 遮断されたアドレスの検索
@@ -765,6 +804,12 @@ struct BlocksParams {
 /// (`hours`。設定の `[blocks]`) を足したもので、webscan は起動し直したときの残り時間の記録が
 /// あればそれに合わせる。sudo の `nft delete element` での解除は `lifted` になる。nftables の
 /// 読み直しや再起動で消えた portscan の登録と、sudo を通さない解除は分からない。
+///
+/// 手動の遮断 (`manual`) は、画面から命じた記録から作り、期間のどこかで効いていたものを返す。
+///
+/// `prior_use` は、遮断した相手が、その前の 7 日に正常に使えていた記録。Web の要求が 10 件以上成功し、
+/// 失敗より多く、最初の成功が遮断の 1 時間以上前のときか、SSH のログインに成功していたときに付く。
+/// 誤検知を探すための目安で、攻撃でないという意味ではない。
 #[utoipa::path(
     get, path = "/api/v1/blocks", tag = "遮断",
     params(RangeParams, BlocksParams),
@@ -777,6 +822,7 @@ struct BlocksParams {
 )]
 async fn blocks(
     State(state): State<AppState>,
+    who: Option<Extension<Principal>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<BlockPage> {
     let mut params = Params(params);
@@ -788,8 +834,10 @@ async fn blocks(
         status: params.take("status"),
         host: params.take("host"),
         country: params.take("country"),
+        prior_use: params.take_bool("prior_use")?,
         limit: params.take_int("limit")?,
         offset: params.take_int("offset")?,
+        show_orders: who.is_some_and(|Extension(who)| who.is_admin_on_screen()),
     })?;
     params.finish()?;
     let now = OffsetDateTime::now_utc().unix_timestamp();
@@ -919,11 +967,16 @@ struct GeoLookup {
     /// アドレスごとの場所。分からないものは null
     #[schema(value_type = HashMap<String, Place>)]
     places: HashMap<String, Option<Place>>,
+    /// ASN のデータベースを読めているか
+    networks_available: bool,
+    /// アドレスごとの、それを配っている組織。分からないものは null
+    #[schema(value_type = HashMap<String, Network>)]
+    networks: HashMap<String, Option<Network>>,
 }
 
-/// アドレスの場所
+/// アドレスの場所と組織
 ///
-/// アドレスを GeoIP で引く。内側のアドレスなど、データベースに無いものは null になる。
+/// アドレスを GeoIP と ASN のデータベースで引く。内側のアドレスなど、データベースに無いものは null になる。
 #[utoipa::path(
     get, path = "/api/v1/geo/lookup", tag = "地図",
     params(GeoLookupParams),
@@ -951,10 +1004,12 @@ async fn geo_lookup(
     if ips.len() > 200 {
         return Err(ApiError::bad_request("ips は 200 個まで"));
     }
-    let places = state.geo.lookup_many(&ips);
+    let names = || ips.iter().map(IpAddr::to_string);
     Ok(Json(GeoLookup {
         available: state.geo.info().is_some(),
-        places: ips.iter().map(IpAddr::to_string).zip(places).collect(),
+        places: names().zip(state.geo.lookup_many(&ips)).collect(),
+        networks_available: state.geo.asn_info().is_some(),
+        networks: names().zip(state.geo.networks(&ips)).collect(),
     }))
 }
 
@@ -1153,10 +1208,12 @@ pub(crate) struct Sources {
     columns: &'static [Column],
     /// 読んでいる GeoIP のデータベース。無ければ null で、`country` と `city` は使えない
     geoip: Option<DatabaseInfo>,
+    /// 読んでいる ASN のデータベース。無ければ null で、`asn` と `org` は使えない
+    asn: Option<DatabaseInfo>,
     parsers: Vec<ParserInfo>,
     pipelines: Vec<PipelineStatus>,
     /// ログを送ってきたホスト。絞り込みの `host` と切り口の `host` に使う
-    hosts: Vec<HostInfo>,
+    pub(crate) hosts: Vec<HostInfo>,
     parse_errors: ParseErrors,
 }
 
@@ -1177,6 +1234,28 @@ async fn hosts(State(state): State<AppState>) -> ApiResult<Vec<HostInfo>> {
     Ok(Json(state.queries.hosts().await?))
 }
 
+/// ログが届かなくなっていないか
+///
+/// ホストごとに、いちばん新しいイベントの時刻を見る。`state` が `ok` でなければ、`message` に
+/// 知らせる文が入る。設定の `[arrival]` で `max_silent_minutes = 0` にしていれば null。
+#[utoipa::path(
+    get, path = "/api/v1/arrival", tag = "状態",
+    responses(
+        (status = 200, body = Option<ArrivalStatus>),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+    ),
+    security(("bearer" = []))
+)]
+async fn arrival(State(state): State<AppState>) -> ApiResult<Option<ArrivalStatus>> {
+    let Some(watch) = &state.arrival else {
+        return Ok(Json(None));
+    };
+    let hosts = state.queries.hosts().await?;
+    Ok(Json(Some(
+        watch.status(&hosts, time::OffsetDateTime::now_utc()),
+    )))
+}
+
 /// 毎日の監査が止まっていないか
 ///
 /// hell-audit の毎日の流れが最後に終わった時刻を見る。`state` が `ok` でなければ、`message` に
@@ -1192,6 +1271,96 @@ async fn hosts(State(state): State<AppState>) -> ApiResult<Vec<HostInfo>> {
 async fn audit(State(state): State<AppState>) -> Json<Option<AuditStatus>> {
     let now = time::OffsetDateTime::now_utc();
     Json(state.audit.as_ref().map(|a| a.status(now)))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+struct FindingsParams {
+    /// 見る日 (UTC、`2026-12-02`)。省くと、いちばん新しい結果
+    date: Option<String>,
+}
+
+/// 毎日の監査の結果
+///
+/// hell-audit が見つけた問題を、サーバーごとに重い順で返す。サーバーの弱い所の一覧でもあるので、
+/// 管理者と、設定の `[audit] readers` に書いたユーザーだけが読める (トークンでもよい)。結果のファイルを
+/// 読めなければ、`message` に理由が入る。設定に `[audit] out` が無ければ null。`message`、`subject` などの文には、監査される
+/// サーバーから来た文字列が入る。
+#[utoipa::path(
+    get, path = "/api/v1/audit/findings", tag = "状態",
+    params(FindingsParams),
+    responses(
+        (status = 200, body = Option<AuditFindings>),
+        (status = 400, body = ErrorBody, description = "日付の形が違う"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+        (status = 403, body = ErrorBody, description = "読んでよいユーザーでない"),
+        (status = 404, body = ErrorBody, description = "その日の結果が無い"),
+    ),
+    security(("bearer" = []))
+)]
+async fn audit_findings(
+    State(state): State<AppState>,
+    who: Option<Extension<Principal>>,
+    params: Result<Query<FindingsParams>, QueryRejection>,
+) -> ApiResult<Option<AuditFindings>> {
+    read_audit(state, who.as_deref(), params, AuditReports::read).await
+}
+
+/// 毎日の監査の、AI の見立て
+///
+/// hell-audit のレポートのうち、AI が書いた見立て (`opinion`) と、ほかの部分 (`rest`) を、見出し、段落、
+/// 表などの並びで返す。読める人は `/api/v1/audit/findings` と同じ。見立てが無い日と、ファイルを
+/// 読めないときは、`message` に理由が入る。設定に `[audit] out` が無ければ null。文はもとの文字のままで、
+/// 監査されるサーバーや外から来た文字列が入る。HTML や Markdown として扱わないこと。
+#[utoipa::path(
+    get, path = "/api/v1/audit/report", tag = "状態",
+    params(FindingsParams),
+    responses(
+        (status = 200, body = Option<AuditReport>),
+        (status = 400, body = ErrorBody, description = "日付の形が違う"),
+        (status = 401, body = ErrorBody, description = "トークンが無いか、正しくない"),
+        (status = 403, body = ErrorBody, description = "読んでよいユーザーでない"),
+        (status = 404, body = ErrorBody, description = "その日の結果が無い"),
+    ),
+    security(("bearer" = []))
+)]
+async fn audit_report(
+    State(state): State<AppState>,
+    who: Option<Extension<Principal>>,
+    params: Result<Query<FindingsParams>, QueryRejection>,
+) -> ApiResult<Option<AuditReport>> {
+    read_audit(state, who.as_deref(), params, AuditReports::report).await
+}
+
+/// 監査の結果のファイルを、読んでよい相手にだけ `read` で読んで返す
+async fn read_audit<T: Send + 'static>(
+    state: AppState,
+    who: Option<&Principal>,
+    params: Result<Query<FindingsParams>, QueryRejection>,
+    read: fn(&AuditReports, Option<&str>) -> Result<T, DateError>,
+) -> ApiResult<Option<T>> {
+    // 設定に無いことを知らせるのも、管理者にだけ
+    let allowed = match &state.findings {
+        Some(reports) => reports.may_read(who),
+        None => who.is_none_or(Principal::is_admin),
+    };
+    if !allowed {
+        return Err(ApiError::forbidden(
+            "監査の結果は、管理者と、設定で決めたユーザーだけが読める",
+        ));
+    }
+    let Query(params) = params.map_err(|_| ApiError::bad_request("引数は date だけ"))?;
+    let Some(reports) = state.findings else {
+        return Ok(Json(None));
+    };
+    let found = tokio::task::spawn_blocking(move || read(&reports, params.date.as_deref()))
+        .await
+        .map_err(anyhow::Error::from)?;
+    found.map(|f| Json(Some(f))).map_err(|e| match e {
+        DateError::Malformed => ApiError::bad_request(e.to_string()),
+        DateError::NotFound => ApiError::not_found(e.to_string()),
+    })
 }
 
 /// リーダーと取り込みの状態
@@ -1237,6 +1406,7 @@ pub(crate) async fn describe_sources(
     Ok(Sources {
         columns: filter::COLUMNS,
         geoip: queries.geo().info(),
+        asn: queries.geo().asn_info(),
         parsers,
         pipelines: queries.pipelines().await?,
         hosts: queries.hosts().await?,
@@ -1298,6 +1468,10 @@ struct SessionStatus {
     authenticated: bool,
     /// ログインしているユーザー (トークンで呼んだときはその持ち主)
     user: Option<SessionUser>,
+    /// 毎日の監査の結果と AI の見立て (`/api/v1/audit/findings`、`/api/v1/audit/report`) を読めるか
+    audit_findings: bool,
+    /// 手動で遮断し、解除できるサーバー。画面にログインした管理者でなければ空
+    control_hosts: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1326,9 +1500,18 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
     } else {
         None
     };
+    let authenticated = !auth_required || who.is_some();
     Ok(Json(SessionStatus {
         auth_required,
-        authenticated: !auth_required || who.is_some(),
+        authenticated,
+        audit_findings: authenticated
+            && (state.findings.as_ref()).is_some_and(|f| f.may_read(who.as_ref())),
+        control_hosts: match (&state.control, &who) {
+            (Some(control), Some(who)) if who.is_admin_on_screen() => {
+                control.hosts().map(str::to_owned).collect()
+            }
+            _ => Vec::new(),
+        },
         user: who.map(|w| SessionUser {
             name: w.name,
             role: w.role,

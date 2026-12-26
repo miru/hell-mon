@@ -1,11 +1,12 @@
 //! 遮断されたアドレスの検索。どの範囲を、いつから、いつまで、なぜ遮断したかを 1 件ずつにまとめる。
 //!
 //! 遮断の表は持たず、問い合わせのたびに `events` から組み立てる。もとになるログは次のとおり。
+//! 画面からの手動の遮断と解除だけは、命じた記録 (`block_orders`、[`crate::control`]) から組み立てる。
 //!
 //! - webscan: `webscan-ban` の登録の記録 (`ban`、`net`、`restore`)
 //! - portscan: nftables の `[nft portscan ban]` と `[nft portscan net]`
 //! - scanblock / geoblock: 期限の無い一覧。登録の記録はログに無いので、実際に捨てた相手を出す
-//! - 手での解除: sudo の `nft delete element` と `nft flush set`
+//! - 手での解除: sudo の `nft delete element` と `nft flush set`、`hell-defense-manual`
 //!
 //! nftables の今の中身は見ていない。解除の予定は「登録の時刻 + 遮断の長さ」からの推定で、
 //! webscan は起動し直したときの記録 (`restore` の残り秒数) があればそれに合わせる。再起動で消えた
@@ -22,6 +23,8 @@ use serde_json::Value;
 use sqlx::{QueryBuilder, Row, Sqlite};
 use utoipa::ToSchema;
 
+use crate::control::{explain, BLOCK_HOURS};
+use crate::prior_use::PriorUse;
 use crate::query::{rfc3339_millis, Invalid, Queries, TimeRange, NO_GEOIP};
 
 macro_rules! invalid {
@@ -40,12 +43,19 @@ const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 /// これより短い間に同じ相手の登録が続いたら、同じ登録が重ねて書かれたとみなす
 const SAME_BAN: i64 = MINUTE;
+/// 自動遮断から外した相手がまた登録されてから、サーバーが外すまで (hell-defense-manual の見回りの間隔)
+const RELEASED_AFTER: i64 = 15 * SECOND;
 /// 理由を探すときに、登録のあとの記録をどこまで含めるか (ログの時刻は前後する)
 const AFTER: i64 = 5 * SECOND;
 /// 理由に出すパス、ルール、アドレスの数と、文字列の長さの上限
 const MAX_DETAILS: usize = 5;
 const MAX_PORTS: usize = 20;
 const MAX_TEXT: usize = 300;
+/// 誤検知かもしれない遮断の原因を数えるときに、理由を調べる遮断の数 (新しい順) と、返す原因の数
+const MAX_CAUSE_BLOCKS: usize = 200;
+const MAX_CAUSES: usize = 20;
+/// CRS の、点数の合計で止めるだけのルール。何に当たったかは、同じ要求のほかのルールで分かる
+const SCORE_RULES: [&str; 2] = ["949110", "959100"];
 
 /// 遮断した仕組み
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, ToSchema)]
@@ -59,26 +69,33 @@ pub enum Mechanism {
     Scanblock,
     /// 国ごとの割り当て範囲の一覧
     Geoblock,
+    /// 管理者が画面から遮断した
+    Manual,
 }
 
 impl Mechanism {
-    pub const ALL: [Mechanism; 4] = [
+    pub const ALL: [Mechanism; 5] = [
         Mechanism::Webscan,
         Mechanism::Portscan,
         Mechanism::Scanblock,
         Mechanism::Geoblock,
+        Mechanism::Manual,
     ];
     /// 振る舞いを見て自動で登録し、期限で外れるもの
     pub const AUTO: [Mechanism; 2] = [Mechanism::Webscan, Mechanism::Portscan];
 
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Mechanism::Webscan => "webscan",
+            Mechanism::Portscan => "portscan",
+            Mechanism::Scanblock => "scanblock",
+            Mechanism::Geoblock => "geoblock",
+            Mechanism::Manual => "manual",
+        }
+    }
+
     fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "webscan" => Mechanism::Webscan,
-            "portscan" => Mechanism::Portscan,
-            "scanblock" => Mechanism::Scanblock,
-            "geoblock" => Mechanism::Geoblock,
-            _ => return None,
-        })
+        Self::ALL.into_iter().find(|m| m.name() == name)
     }
 }
 
@@ -108,6 +125,10 @@ pub enum BlockStatus {
     Replaced,
     /// 期限の無い一覧にある
     Listed,
+    /// 手動の遮断を命じたが、サーバーが断ったか、送れなかった
+    Failed,
+    /// 手動の遮断を命じたが、答えが無く、効いたか分からない
+    Unknown,
 }
 
 impl BlockStatus {
@@ -118,6 +139,8 @@ impl BlockStatus {
             "lifted" => BlockStatus::Lifted,
             "replaced" => BlockStatus::Replaced,
             "listed" => BlockStatus::Listed,
+            "failed" => BlockStatus::Failed,
+            "unknown" => BlockStatus::Unknown,
             _ => return None,
         })
     }
@@ -136,7 +159,7 @@ pub struct RuleHit {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct BlockReason {
     /// `probe` `trap` `bad` `waf` `attack` (webscan の印)、`net` (同じ /24 から続いた)、
-    /// `portscan` `portscan_net` `scanblock` `geoblock`、分からなければ `unknown`
+    /// `portscan` `portscan_net` `scanblock` `geoblock` `manual`、分からなければ `unknown`
     pub code: String,
     /// 日本語の説明
     pub text: String,
@@ -165,6 +188,19 @@ pub struct Drops {
     pub last_seen: String,
 }
 
+/// 画面から命じた遮断と解除の、誰が、なぜ
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ManualDetail {
+    /// 遮断したユーザーと、そのメモ。自動遮断では null
+    pub by: Option<String>,
+    pub note: Option<String>,
+    /// 画面から解除したユーザーと、そのメモ
+    pub ended_by: Option<String>,
+    pub ended_note: Option<String>,
+    /// 効かなかった理由か、効いたか分からない理由
+    pub problem: Option<String>,
+}
+
 /// 遮断 1 件。時刻は UTC (RFC 3339)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Block {
@@ -181,7 +217,7 @@ pub struct Block {
     pub blocked_at: Option<String>,
     /// `blocked_at` が、起動し直したときの残り時間から逆算した推定か
     pub blocked_at_estimated: bool,
-    /// 解除の予定。一覧による遮断には期限が無いので null
+    /// 解除の予定。一覧による遮断には期限が無いので null。効いていない手動の遮断でも null
     pub expires_at: Option<String>,
     /// 期限の前に外れた時刻。手で外した時刻か、同じ相手がもう一度登録された時刻
     pub ended_at: Option<String>,
@@ -190,10 +226,34 @@ pub struct Block {
     pub country_code: Option<String>,
     pub country: Option<String>,
     pub city: Option<String>,
+    /// アドレスを配っている組織の AS 番号と名前。範囲では、先頭のアドレスのもの
+    pub asn: Option<u32>,
+    pub org: Option<String>,
     /// 一覧による遮断だけにある
     pub drops: Option<Drops>,
     /// 登録を書いたログのイベント。`/events/{id}` で読める
     pub event_id: Option<i64>,
+    /// 遮断の前に正常に使えていた記録。あれば誤検知かもしれない (目安で、攻撃者も正常な要求は送れる)。
+    /// 一覧による遮断では、いつも空
+    pub prior_use: Vec<PriorUse>,
+    /// 誰が、なぜ遮断し、解除したか。画面にログインした管理者にだけ返し、ほかでは null
+    pub manual: Option<ManualDetail>,
+}
+
+/// 遮断の原因と、それによる遮断の数。`msg` と `path` はログの文字列 (外から来たもの)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct BlockCause {
+    /// `reason` の `code` と同じ。いくつもあれば、いちばん新しい遮断のもの (`net` はほかがあれば使わない)
+    pub code: String,
+    /// 当たった ModSecurity のルール。ルールによる遮断でなければ null
+    pub rule_id: Option<String>,
+    pub msg: Option<String>,
+    /// 要求されたパス (クエリ文字列は除く)。Web の要求でなければ null
+    pub path: Option<String>,
+    /// この原因が理由にある遮断の数。1 つの遮断に原因がいくつもあれば、それぞれに数える
+    pub blocks: i64,
+    /// 遮断した相手。新しい順に 5 つまで
+    pub targets: Vec<String>,
 }
 
 /// 仕組みごとの件数
@@ -225,13 +285,17 @@ pub struct BlockPage {
     pub range: TimeRange,
     /// 条件に当てはまる件数 (返した数ではない)
     pub total: i64,
-    /// 仕組みごとの件数。`mechanism` 以外の条件で数えるので、選んでいない仕組みの件数も分かる
+    /// 仕組みごとの件数。`mechanism` 以外の条件で数えるので、選んでいない仕組みの件数も分かる。
+    /// `manual` は、手動の遮断があるときだけ入る
     pub counts: Vec<BlockCount>,
     /// 新しい順
     pub blocks: Vec<Block>,
     /// 続きがあるときだけ入る。次の呼び出しの `offset` に渡す
     pub next_offset: Option<i64>,
     pub hours: BlockHours,
+    /// 当てはまる遮断の原因 (多い順に 20 まで)。`prior_use` で絞ったときだけ入り、
+    /// 新しい順に 200 件の遮断から数える
+    pub causes: Option<Vec<BlockCause>>,
 }
 
 /// アドレスの条件
@@ -284,8 +348,12 @@ pub struct BlockArgs {
     pub status: Option<String>,
     pub host: Option<String>,
     pub country: Option<String>,
+    /// 遮断の前に正常に使えていた相手だけにする
+    pub prior_use: bool,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// 誰が、なぜ遮断したかも返す。画面にログインした管理者のときだけ
+    pub show_orders: bool,
 }
 
 /// 確かめたあとの条件
@@ -297,8 +365,10 @@ pub struct BlockSearch {
     status: Option<BlockStatus>,
     host: Option<String>,
     country: Option<String>,
+    prior_use: bool,
     limit: usize,
     offset: usize,
+    show_orders: bool,
 }
 
 impl BlockSearch {
@@ -314,7 +384,7 @@ impl BlockSearch {
                     match Mechanism::parse(name.trim()) {
                         Some(m) => out.push(m),
                         None => invalid!(
-                            "mechanism は webscan、portscan、scanblock、geoblock (カンマ区切り) か、\
+                            "mechanism は webscan、portscan、scanblock、geoblock、manual (カンマ区切り) か、\
                              auto、all"
                         ),
                     }
@@ -333,7 +403,9 @@ impl BlockSearch {
             None => None,
             Some(name) => match BlockStatus::parse(name) {
                 Some(status) => Some(status),
-                None => invalid!("status は active、expired、lifted、replaced、listed"),
+                None => {
+                    invalid!("status は active、expired、lifted、replaced、listed、failed、unknown")
+                }
             },
         };
         let country = match text(args.country) {
@@ -354,8 +426,10 @@ impl BlockSearch {
             status,
             host: text(args.host),
             country,
+            prior_use: args.prior_use,
             limit: args.limit.unwrap_or(100).clamp(1, MAX_LIMIT) as usize,
             offset: offset as usize,
+            show_orders: args.show_orders,
         })
     }
 }
@@ -367,6 +441,15 @@ enum Change {
     /// 起動し直して、残りの時間 (ミリ秒) で登録を戻した
     Restore(i64),
     Lift,
+    /// 画面から自動遮断を外した
+    Release(Person),
+}
+
+/// 画面から命じたユーザーとメモ
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Person {
+    name: String,
+    note: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -392,9 +475,32 @@ struct Timed {
     expires: i64,
     end: Option<End>,
     cause: Cause,
+    by: Option<Person>,
+    ended_by: Option<Person>,
+    trouble: Option<Trouble>,
+}
+
+/// 手動の遮断が、効いていないか、効いたか分からない。中身は理由の符号
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Trouble {
+    Failed(String),
+    Unknown(String),
 }
 
 impl Timed {
+    fn new(blocked: i64, expires: i64, cause: Cause) -> Self {
+        Timed {
+            blocked,
+            estimated: false,
+            expires,
+            end: None,
+            cause,
+            by: None,
+            ended_by: None,
+            trouble: None,
+        }
+    }
+
     fn active_at(&self, ts: i64) -> bool {
         self.end.is_none() && self.blocked <= ts && ts < self.expires
     }
@@ -414,34 +520,94 @@ fn timeline(changes: impl IntoIterator<Item = (i64, Change)>, ttl: i64) -> Vec<T
                     // 遮断中の相手は捨てられるので、もう一度は登録されない。登録が途中で消えていた
                     last.end = Some(End::Replaced(ts));
                 }
-                out.push(Timed {
-                    blocked: ts,
-                    estimated: false,
-                    expires: ts + ttl,
-                    end: None,
-                    cause,
-                });
+                out.push(Timed::new(ts, ts + ttl, cause));
             }
             Change::Restore(remaining) => match last {
                 // 手で外したあとでも、起動し直すと戻る
                 Some(last) => {
                     last.expires = ts + remaining;
                     last.end = None;
+                    last.ended_by = None;
                 }
-                None => out.push(Timed {
-                    blocked: (ts + remaining - ttl).min(ts),
-                    estimated: true,
-                    expires: ts + remaining,
-                    end: None,
-                    cause: Cause {
+                None => {
+                    let cause = Cause {
                         code: "unknown",
                         ..Cause::default()
-                    },
-                }),
+                    };
+                    let blocked = (ts + remaining - ttl).min(ts);
+                    out.push(Timed {
+                        estimated: true,
+                        ..Timed::new(blocked, ts + remaining, cause)
+                    });
+                }
             },
             Change::Lift => {
                 if let Some(last) = last.filter(|last| last.active_at(ts)) {
                     last.end = Some(End::Lifted(ts));
+                }
+            }
+            Change::Release(person) => {
+                if let Some(last) = last.filter(|last| last.active_at(ts)) {
+                    last.end = Some(End::Lifted(ts));
+                    last.ended_by = Some(person);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 画面から命じた記録 1 つ (`block_orders`)
+struct OrderRow {
+    action: String,
+    host: String,
+    net: IpNet,
+    seconds: i64,
+    person: Person,
+    /// 答えを受けた時刻。無ければ命じた時刻
+    ts: i64,
+    state: String,
+    code: String,
+}
+
+impl OrderRow {
+    /// 効いたと分かっているか。解除では、もう無かったものを含む
+    fn took(&self) -> bool {
+        matches!(self.state.as_str(), "done" | "not_found")
+    }
+}
+
+/// 同じサーバーの同じ相手の、手動の遮断と解除 (古い順) から、遮断を 1 件ずつに分ける。
+/// 期限は命じたときに決まり、もう一度遮断すると期限を付け替える。`None` はサーバーでの解除
+fn manual_timeline<'a>(
+    orders: impl IntoIterator<Item = (i64, Option<&'a OrderRow>)>,
+) -> Vec<Timed> {
+    let mut out: Vec<Timed> = Vec::new();
+    for (ts, order) in orders {
+        let failed = |t: &Timed| matches!(t.trouble, Some(Trouble::Failed(_)));
+        match order {
+            Some(order) if order.action == "block" => {
+                let cause = Cause {
+                    code: "manual",
+                    ..Cause::default()
+                };
+                let mut block = Timed::new(ts, ts + order.seconds * SECOND, cause);
+                block.by = Some(order.person.clone());
+                if order.took() {
+                    let open = out.iter_mut().filter(|t| t.active_at(ts) && !failed(t));
+                    open.for_each(|t| t.end = Some(End::Replaced(ts)));
+                } else if order.state == "failed" {
+                    block.trouble = Some(Trouble::Failed(order.code.clone()));
+                } else {
+                    block.trouble = Some(Trouble::Unknown(order.code.clone()));
+                }
+                out.push(block);
+            }
+            Some(order) if !order.took() => {}
+            order => {
+                for t in out.iter_mut().filter(|t| t.active_at(ts) && !failed(t)) {
+                    t.end = Some(End::Lifted(ts));
+                    t.ended_by = order.map(|o| o.person.clone());
                 }
             }
         }
@@ -456,6 +622,36 @@ enum Lifted {
     Targets(Mechanism, Vec<IpNet>),
     /// `flush set`: この集合のすべて (IPv4 か、範囲の長さ)
     Set(Mechanism, bool, u8),
+    /// `hell-defense-manual clear`: 手動の遮断のすべて
+    AllManual,
+}
+
+/// サーバーで直に動かした `hell-defense-manual` の解除を読む
+fn parse_manual_lift(command: &str) -> Vec<Lifted> {
+    let words: Vec<&str> = command.split_ascii_whitespace().collect();
+    let [program, rest @ ..] = &words[..] else {
+        return Vec::new();
+    };
+    if program.rsplit('/').next() != Some("hell-defense-manual") {
+        return Vec::new();
+    }
+    let net = |text: &str| {
+        let ip = text.parse::<IpAddr>().map(IpNet::from).ok();
+        ip.or_else(|| text.parse().ok())
+    };
+    match rest {
+        ["clear"] => vec![Lifted::AllManual],
+        ["unblock", target] => net(target)
+            .map(|n| Lifted::Targets(Mechanism::Manual, vec![n]))
+            .into_iter()
+            .collect(),
+        ["release", target] => net(target)
+            .map(|n| Mechanism::AUTO.map(|m| Lifted::Targets(m, vec![n])))
+            .into_iter()
+            .flatten()
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// `nft delete element inet webscan ban4 { 203.0.113.5, 203.0.113.6 }` を読む。
@@ -463,7 +659,7 @@ enum Lifted {
 fn parse_lift(command: &str) -> Vec<Lifted> {
     let mut out = Vec::new();
     if !command_is_nft(command) {
-        return out;
+        return parse_manual_lift(command);
     }
     for part in command.split(';') {
         let text = part.replace(['{', '}', ',', '\'', '"', '\\'], " ");
@@ -555,7 +751,7 @@ struct Item {
 }
 
 enum Body {
-    Timed(Timed),
+    Timed(Box<Timed>),
     Listed {
         direction: String,
         count: i64,
@@ -572,12 +768,22 @@ impl Item {
         }
     }
 
+    fn target(&self) -> String {
+        if is_address(&self.net) {
+            self.net.addr().to_string()
+        } else {
+            self.net.to_string()
+        }
+    }
+
     fn status(&self, now: i64) -> BlockStatus {
         match &self.body {
             Body::Listed { .. } => BlockStatus::Listed,
+            Body::Timed(t) if matches!(t.trouble, Some(Trouble::Failed(_))) => BlockStatus::Failed,
             Body::Timed(t) => match t.end {
                 Some(End::Lifted(_)) => BlockStatus::Lifted,
                 Some(End::Replaced(_)) => BlockStatus::Replaced,
+                None if t.expires > now && t.trouble.is_some() => BlockStatus::Unknown,
                 None if t.expires > now => BlockStatus::Active,
                 None => BlockStatus::Expired,
             },
@@ -603,13 +809,20 @@ impl Queries {
         let mut items: Vec<Item> = Vec::new();
         for ((host, mechanism, net), blocks) in &timed {
             for block in blocks {
-                if (from..to).contains(&block.blocked) {
+                // 手動の遮断は長く続くことがあるので、期間のどこかで効いていれば出す
+                let ended = match block.end {
+                    Some(End::Lifted(ts) | End::Replaced(ts)) => ts,
+                    None if matches!(block.trouble, Some(Trouble::Failed(_))) => block.blocked,
+                    None => block.expires,
+                };
+                let lasting = *mechanism == Mechanism::Manual && block.blocked < to && ended > from;
+                if lasting || (from..to).contains(&block.blocked) {
                     items.push(Item {
                         host: host.clone(),
                         mechanism: *mechanism,
                         net: *net,
                         at: block.blocked,
-                        body: Body::Timed(block.clone()),
+                        body: Body::Timed(Box::new(block.clone())),
                     });
                 }
             }
@@ -632,25 +845,41 @@ impl Queries {
                 place.and_then(|p| p.country_code).as_ref() == Some(country)
             });
         }
+        if search.prior_use {
+            let mut used = Vec::new();
+            for item in items {
+                if !self.item_prior_use(&item).await?.is_empty() {
+                    used.push(item);
+                }
+            }
+            items = used;
+        }
         let counts = Mechanism::ALL
             .into_iter()
             .map(|mechanism| BlockCount {
                 mechanism,
                 count: items.iter().filter(|i| i.mechanism == mechanism).count() as i64,
             })
+            // 手動の遮断を使っていなければ、答えの形は前と同じ
+            .filter(|c| c.mechanism != Mechanism::Manual || c.count > 0)
             .collect();
         items.retain(|item| search.mechanisms.contains(&item.mechanism));
         items.sort_by(|a, b| {
             (b.at, a.net, &a.host, a.mechanism).cmp(&(a.at, b.net, &b.host, b.mechanism))
         });
 
+        let causes = if search.prior_use {
+            Some(self.causes(&items, &timed).await?)
+        } else {
+            None
+        };
         let total = items.len();
         let end = search.offset.saturating_add(search.limit).min(total);
         let page = items.get(search.offset..end).unwrap_or_default();
         let ips: Vec<IpAddr> = page.iter().map(|item| item.net.addr()).collect();
-        let places = self.geo().lookup_many(&ips);
+        let origins = self.geo().origins(&ips);
         let mut blocks = Vec::with_capacity(page.len());
-        for (item, place) in page.iter().zip(places) {
+        for (item, origin) in page.iter().zip(origins) {
             let scope = item.scope();
             let (reason, drops) = match &item.body {
                 Body::Timed(block) => (self.reason(item, block, &timed).await?, None),
@@ -669,26 +898,27 @@ impl Queries {
                 ),
             };
             let timed = match &item.body {
-                Body::Timed(block) => Some(block),
+                Body::Timed(block) => Some(&**block),
                 Body::Listed { .. } => None,
             };
-            let (country_code, country, city) = place
+            let status = item.status(now);
+            let (asn, org) = origin.network.map(|n| (n.asn, n.org)).unzip();
+            let (country_code, country, city) = origin
+                .place
                 .map(|p| (p.country_code, p.country, p.city))
                 .unwrap_or_default();
             blocks.push(Block {
                 mechanism: item.mechanism,
                 scope,
-                target: if is_address(&item.net) {
-                    item.net.addr().to_string()
-                } else {
-                    item.net.to_string()
-                },
+                target: item.target(),
                 prefix: (scope == BlockScope::Net).then(|| item.net.prefix_len()),
                 host: item.host.clone(),
-                status: item.status(now),
+                status,
                 blocked_at: timed.map(|t| rfc3339_millis(t.blocked)),
                 blocked_at_estimated: timed.is_some_and(|t| t.estimated),
-                expires_at: timed.map(|t| rfc3339_millis(t.expires)),
+                expires_at: timed
+                    .filter(|_| status != BlockStatus::Failed)
+                    .map(|t| rfc3339_millis(t.expires)),
                 ended_at: timed.and_then(|t| t.end).map(|end| match end {
                     End::Lifted(ts) | End::Replaced(ts) => rfc3339_millis(ts),
                 }),
@@ -697,8 +927,12 @@ impl Queries {
                 country,
                 // 範囲の都市は、先頭のアドレスのものでしかない
                 city: city.filter(|_| scope != BlockScope::Net),
+                asn,
+                org: org.flatten(),
                 drops,
                 event_id: timed.and_then(|t| t.cause.event_id),
+                prior_use: self.item_prior_use(item).await?,
+                manual: timed.filter(|_| search.show_orders).and_then(manual_detail),
             });
         }
         Ok(BlockPage {
@@ -708,7 +942,100 @@ impl Queries {
             blocks,
             next_offset: (end < total).then_some(end as i64),
             hours: self.block_hours,
+            causes,
         })
+    }
+
+    async fn item_prior_use(&self, item: &Item) -> Result<Vec<PriorUse>> {
+        match &item.body {
+            Body::Timed(block) => {
+                let by_waf = matches!(block.cause.code, "waf" | "attack");
+                self.prior_use(item.host.as_deref(), item.net, block.blocked, by_waf)
+                    .await
+            }
+            Body::Listed { .. } => Ok(Vec::new()),
+        }
+    }
+
+    /// 遮断の理由を、ルールとパスごとに数える
+    async fn causes(
+        &self,
+        items: &[Item],
+        all: &BTreeMap<Key, Vec<Timed>>,
+    ) -> Result<Vec<BlockCause>> {
+        let mut found: BTreeMap<_, BlockCause> = BTreeMap::new();
+        for item in items.iter().take(MAX_CAUSE_BLOCKS) {
+            let Body::Timed(block) = &item.body else {
+                continue;
+            };
+            let reason = self.reason(item, block, all).await?;
+            // 同じ遮断の中で同じ原因を 2 度数えない
+            let mut seen = Vec::new();
+            for (rule_id, msg, path) in causes_of(&reason) {
+                // 1 つずつの遮断と、それが続いたための /24 の遮断は、同じ原因にまとめる
+                let known = rule_id.is_some() || path.is_some();
+                let code = (!known).then(|| reason.code.clone());
+                let key = (rule_id.clone(), path.clone(), code);
+                if seen.contains(&key) {
+                    continue;
+                }
+                let cause = found.entry(key.clone()).or_insert_with(|| BlockCause {
+                    code: reason.code.clone(),
+                    rule_id,
+                    msg,
+                    path,
+                    blocks: 0,
+                    targets: Vec::new(),
+                });
+                if cause.code == "net" {
+                    cause.code.clone_from(&reason.code);
+                }
+                cause.blocks += 1;
+                push_new(&mut cause.targets, Some(item.target()), MAX_DETAILS);
+                seen.push(key);
+            }
+        }
+        let mut causes: Vec<BlockCause> = found.into_values().collect();
+        // 同じ数なら、ルールやパスの分かるものを先に
+        causes.sort_by_key(|c| {
+            (
+                std::cmp::Reverse(c.blocks),
+                c.rule_id.is_none(),
+                c.path.is_none(),
+            )
+        });
+        causes.truncate(MAX_CAUSES);
+        Ok(causes)
+    }
+
+    /// 画面から命じた遮断と解除 (古い順)。`since` より後のもの
+    async fn orders(&self, since: i64) -> Result<Vec<OrderRow>> {
+        let rows = sqlx::query(
+            "SELECT action, host, target, COALESCE(seconds, 0) AS seconds, note, ordered_by, \
+             COALESCE(done_at, ordered_at) AS ts, state, COALESCE(code, '') AS code \
+             FROM block_orders WHERE ordered_at >= ? ORDER BY ts, id",
+        )
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let target: String = row.try_get("target")?;
+            out.push(OrderRow {
+                action: row.try_get("action")?,
+                host: row.try_get("host")?,
+                net: target.parse()?,
+                seconds: row.try_get("seconds")?,
+                person: Person {
+                    name: row.try_get("ordered_by")?,
+                    note: row.try_get("note")?,
+                },
+                ts: row.try_get("ts")?,
+                state: row.try_get("state")?,
+                code: row.try_get("code")?,
+            });
+        }
+        Ok(out)
     }
 
     fn ttl(&self, mechanism: Mechanism) -> i64 {
@@ -719,16 +1046,36 @@ impl Queries {
         i64::from(hours) * HOUR
     }
 
-    /// 期限のある遮断 (webscan と portscan)。期間より前の登録や、あとの復元と解除も読む
+    /// 期限のある遮断 (webscan、portscan、手動)。期間より前の登録や、あとの復元と解除も読む
     async fn timed_blocks(&self, from: i64, to: i64) -> Result<BTreeMap<Key, Vec<Timed>>> {
         let ttl = Mechanism::AUTO.map(|m| self.ttl(m)).into_iter().max();
         let ttl = ttl.unwrap_or_default();
+        let longest = i64::from(*BLOCK_HOURS.end()) * HOUR;
+        let orders = self.orders(from - longest.max(ttl)).await?;
+        let mut manual: BTreeMap<Key, Vec<(i64, Option<&OrderRow>)>> = BTreeMap::new();
+        for order in orders.iter().filter(|o| o.action != "release") {
+            let key = (Some(order.host.clone()), Mechanism::Manual, order.net);
+            manual.entry(key).or_default().push((order.ts, Some(order)));
+        }
+        // 手動の遮断は自動遮断より長く続くので、あるときだけ、サーバーでの解除も長くさかのぼって読む
+        let lifts_from = if manual.is_empty() {
+            from - ttl
+        } else {
+            from - longest.max(ttl)
+        };
         let (from, to) = (from - ttl, to.saturating_add(ttl));
         let mut qb = QueryBuilder::<Sqlite>::new("");
-        for (i, condition) in [
-            "kind = 'webscan_ban' AND action IN ('ban', 'ban_net', 'restore')",
-            "kind = 'firewall' AND action = 'ban'",
-            "kind = 'sudo' AND action = 'sudo' AND instr(attrs, 'nft') > 0",
+        for (i, (condition, from)) in [
+            (
+                "kind = 'webscan_ban' AND action IN ('ban', 'ban_net', 'restore')",
+                from,
+            ),
+            ("kind = 'firewall' AND action = 'ban'", from),
+            (
+                "kind = 'sudo' AND action = 'sudo' AND \
+                 (instr(attrs, 'nft') > 0 OR instr(attrs, 'hell-defense-manual') > 0)",
+                lifts_from,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -757,6 +1104,19 @@ impl Queries {
             if kind == "sudo" {
                 for lifted in parse_lift(attrs["command"].as_str().unwrap_or_default()) {
                     match lifted {
+                        Lifted::Targets(Mechanism::Manual, nets) => {
+                            for net in nets {
+                                let key = (host.clone(), Mechanism::Manual, net);
+                                if let Some(list) = manual.get_mut(&key) {
+                                    list.push((ts, None));
+                                }
+                            }
+                        }
+                        Lifted::AllManual => {
+                            for (_, list) in manual.iter_mut().filter(|((h, ..), _)| *h == host) {
+                                list.push((ts, None));
+                            }
+                        }
                         Lifted::Targets(mechanism, nets) => {
                             for net in nets {
                                 if let Some(list) = changes.get_mut(&(host.clone(), mechanism, net))
@@ -827,12 +1187,20 @@ impl Queries {
                 .or_default()
                 .push((ts, change));
         }
+        for order in orders.iter().filter(|o| o.action == "release" && o.took()) {
+            release(&mut changes, order, &orders);
+        }
+        let manual = manual.into_iter().map(|(key, mut list)| {
+            list.sort_by_key(|(ts, _)| *ts);
+            (key, manual_timeline(list))
+        });
         Ok(changes
             .into_iter()
             .map(|(key, list)| {
                 let ttl = self.ttl(key.1);
                 (key, timeline(list, ttl))
             })
+            .chain(manual)
             .collect())
     }
 
@@ -885,8 +1253,9 @@ impl Queries {
             sources: cause.sources,
             ..BlockReason::default()
         };
-        // 復元の記録しか無いときの遮断の時刻は推定なので、直前の記録は探さない
-        if block.estimated {
+        // 復元の記録しか無いときの遮断の時刻は推定なので、直前の記録は探さない。手動の遮断の理由は
+        // ログではなく、押した人のメモにある
+        if block.estimated || item.mechanism == Mechanism::Manual {
             return Ok(reason);
         }
         let webscan = item.mechanism == Mechanism::Webscan;
@@ -992,6 +1361,91 @@ impl Queries {
     }
 }
 
+/// 画面から自動遮断を外した記録を、その相手の記録に入れる。外しているあいだは、また登録されても
+/// サーバーが少し後に外す。同じ相手を手動で遮断すると、そこで終わる
+fn release(changes: &mut BTreeMap<Key, Vec<(i64, Change)>>, order: &OrderRow, all: &[OrderRow]) {
+    let until = if order.state == "done" {
+        let blocked = all.iter().find(|o| {
+            let overlaps = o.net.contains(&order.net) || order.net.contains(&o.net);
+            o.action == "block" && o.took() && o.host == order.host && o.ts > order.ts && overlaps
+        });
+        let end = order.ts + order.seconds * SECOND;
+        blocked.map_or(end, |o| o.ts.min(end))
+    } else {
+        order.ts
+    };
+    for mechanism in Mechanism::AUTO {
+        let key = (Some(order.host.clone()), mechanism, order.net);
+        let Some(list) = changes.get_mut(&key) else {
+            continue;
+        };
+        let lift = || Change::Release(order.person.clone());
+        let again: Vec<i64> = list
+            .iter()
+            .filter(|(ts, change)| {
+                (order.ts..until).contains(ts)
+                    && matches!(change, Change::Ban(_) | Change::Restore(_))
+            })
+            .map(|(ts, _)| *ts)
+            .collect();
+        list.push((order.ts, lift()));
+        list.extend(again.into_iter().map(|ts| (ts + RELEASED_AFTER, lift())));
+        list.sort_by_key(|(ts, _)| *ts);
+    }
+}
+
+/// 誰が、なぜ。画面から命じたものでなければ `None`
+fn manual_detail(block: &Timed) -> Option<ManualDetail> {
+    if block.by.is_none() && block.ended_by.is_none() {
+        return None;
+    }
+    let split = |person: &Option<Person>| {
+        let person = person.clone();
+        person.map(|p| (p.name, p.note)).unzip()
+    };
+    let (by, note) = split(&block.by);
+    let (ended_by, ended_note) = split(&block.ended_by);
+    let problem = block.trouble.as_ref().map(|t| match t {
+        Trouble::Failed(code) | Trouble::Unknown(code) => explain(code).to_owned(),
+    });
+    Some(ManualDetail {
+        by,
+        note: note.filter(|n| !n.is_empty()),
+        ended_by,
+        ended_note: ended_note.filter(|n| !n.is_empty()),
+        problem,
+    })
+}
+
+/// 理由から、ルールの番号、その説明、パスの組を取り出す。何も分からなければ、空の組を 1 つ返す
+fn causes_of(reason: &BlockReason) -> Vec<(Option<String>, Option<String>, Option<String>)> {
+    let path = |text: &str| text.split('?').next().unwrap_or_default().to_owned();
+    let is_score = |rule: &RuleHit| {
+        let id = rule.rule_id.as_deref();
+        id.is_some_and(|id| SCORE_RULES.contains(&id))
+    };
+    let only_score = reason.rules.iter().all(is_score);
+    let mut out: Vec<_> = reason
+        .rules
+        .iter()
+        .filter(|rule| only_score || !is_score(rule))
+        .map(|rule| {
+            (
+                rule.rule_id.clone(),
+                rule.msg.clone(),
+                rule.uri.as_deref().map(path),
+            )
+        })
+        .collect();
+    if out.is_empty() {
+        out.extend(reason.paths.iter().map(|p| (None, None, Some(path(p)))));
+    }
+    if out.is_empty() {
+        out.push((None, None, None));
+    }
+    out
+}
+
 /// まだ無ければ、`max` 個まで足す
 fn push_new<T: PartialEq>(list: &mut Vec<T>, value: Option<T>, max: usize) {
     if let Some(value) = value {
@@ -1014,6 +1468,7 @@ fn reason_text(item: &Item, cause: &Cause) -> String {
             "同じ /{prefix} の送信元を{}遮断したので、/{prefix} ごと遮断した",
             cause.sources.map_or(String::new(), |n| format!(" {n} 個"))
         ),
+        "manual" => "管理者が画面から命じた遮断".into(),
         "portscan" => "短い時間に、閉じたポートをいくつも試した".into(),
         "portscan_net" => {
             format!("同じ /{prefix} から、時間をかけて閉じたポートをいくつも試した")
@@ -1162,10 +1617,23 @@ mod tests {
             "nft delete element inet other ban4 { 203.0.113.5 }",
             "nft delete element",
             "/usr/bin/echo nft delete element inet webscan ban4 { 203.0.113.5 }",
+            "/usr/local/sbin/hell-defense-manual list",
+            "/usr/bin/echo hell-defense-manual clear",
+            "hell-defense-manual unblock x",
             "",
         ] {
             assert_eq!(lift(command), [], "{command}");
         }
+        let manual = "/usr/local/sbin/hell-defense-manual";
+        assert_eq!(lift(&format!("{manual} clear")), [Lifted::AllManual]);
+        assert_eq!(
+            lift(&format!("{manual} unblock 203.0.113.5")),
+            [Lifted::Targets(Manual, vec![net("203.0.113.5/32")])]
+        );
+        assert_eq!(
+            lift(&format!("{manual} release 203.0.113.0/24")),
+            [Webscan, Portscan].map(|m| Lifted::Targets(m, vec![net("203.0.113.0/24")]))
+        );
     }
 
     #[test]

@@ -1,7 +1,8 @@
-//! 送信元アドレスから国と都市を引く (GeoIP)。
+//! 送信元アドレスから国と都市 (GeoIP)、組織 (AS 番号と名前) を引く。
 //!
-//! データベースは MaxMind DB 形式 (`.mmdb`) のファイルで、GeoLite2 City でも DB-IP の
-//! City Lite でも読める。引くのは集計を返すときで、保存するイベントには書き込まない。
+//! データベースは MaxMind DB 形式 (`.mmdb`) のファイルで、国と都市は GeoLite2 City でも DB-IP の
+//! City Lite でも、組織は GeoLite2 ASN でも DB-IP の ASN Lite でも読める。2 つは別のファイルで、
+//! 片方だけでも動く。引くのは集計を返すときで、保存するイベントには書き込まない。
 //! データベースを入れ替えれば、過去のイベントも新しい内容で引き直される。
 
 use std::collections::HashMap;
@@ -24,6 +25,8 @@ use crate::query::{AggregateRow, TimeRange};
 const HOME_TTL: Duration = Duration::from_secs(3600);
 /// ファイルが入れ替わっていないかを確かめる間隔
 const RECHECK: Duration = Duration::from_secs(60);
+/// 組織の名前の長さの上限 (文字)
+const MAX_ORG_CHARS: usize = 200;
 
 /// アドレスから引いた場所
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -36,6 +39,23 @@ pub struct Place {
     pub city: Option<String>,
     pub lat: f64,
     pub lon: f64,
+}
+
+/// アドレスを配っているネットワーク (AS) と、それを持つ組織。通信事業者やクラウドのことが多く、
+/// 攻撃した人の名前ではない
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Network {
+    /// AS 番号
+    pub asn: u32,
+    /// 組織の名前。分からなければ null
+    pub org: Option<String>,
+}
+
+/// 1 つのアドレスから引けたもの
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Origin {
+    pub place: Option<Place>,
+    pub network: Option<Network>,
 }
 
 /// 線が集まる先 (ログを出しているサーバーの場所)
@@ -64,24 +84,31 @@ struct Mmdb {
     info: DatabaseInfo,
 }
 
-enum Source {
+enum Source<T> {
     None,
     Mmdb(Box<Mmdb>),
     /// 試験用の決まった表
-    Table(HashMap<IpAddr, Place>),
+    Table(HashMap<IpAddr, T>),
 }
 
-struct State {
-    source: Source,
+struct State<T> {
+    source: Source<T>,
     checked: Instant,
 }
 
-pub struct Geo {
+/// 1 つのデータベース。`T` は 1 つのアドレスから引けるもの。ファイルが入れ替わったら読み直す
+struct Database<T> {
     path: Option<PathBuf>,
+    decode: fn(&maxminddb::Reader<Vec<u8>>, IpAddr) -> Option<T>,
+    state: RwLock<State<T>>,
+}
+
+pub struct Geo {
+    places: Database<Place>,
+    networks: Database<Network>,
     home: Option<Home>,
     /// ホストごとに設定ファイルに書いた場所
     homes: HashMap<String, Home>,
-    state: RwLock<State>,
     /// ホストごとに宛先アドレスから引いた場所 (設定に無いとき)。見つかったものだけ覚える。
     /// キーはホスト名 (ホストの無いログは空の文字列)
     detected: Mutex<HashMap<String, (Instant, Home)>>,
@@ -89,51 +116,53 @@ pub struct Geo {
 
 impl std::fmt::Debug for Geo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Geo").field("path", &self.path).finish()
+        f.debug_struct("Geo")
+            .field("places", &self.places.path)
+            .field("networks", &self.networks.path)
+            .finish()
     }
 }
 
 impl Geo {
     /// データベース無し。何を引いても「分からない」になる
     pub fn disabled() -> Self {
-        Self::with(None, None, Source::None)
+        Self::with(Database::new(None, Source::None, lookup_place), None)
     }
 
     /// 設定のファイルを開く。ファイルが無い、壊れているときは警告を出して、無しで動く
     /// (あとからファイルを置けば、再起動しなくても読む)
     pub fn open(path: Option<PathBuf>, home: Option<Home>) -> Self {
-        let source = match &path {
-            Some(p) => match load(p) {
-                Ok(db) => {
-                    tracing::info!("GeoIP: {} ({})", p.display(), db.info.kind);
-                    Source::Mmdb(Box::new(db))
-                }
-                Err(e) => {
-                    tracing::warn!("GeoIP のデータベースを読めないので、地図は出ない: {e:#}");
-                    Source::None
-                }
-            },
-            None => Source::None,
-        };
-        Self::with(path, home, source)
+        Self::with(Database::open(path, lookup_place, "地図は出ない"), home)
     }
 
     /// 決まった表で引く (試験用)
     pub fn table(places: impl IntoIterator<Item = (IpAddr, Place)>, home: Option<Home>) -> Self {
-        Self::with(None, home, Source::Table(places.into_iter().collect()))
+        let table = Source::Table(places.into_iter().collect());
+        Self::with(Database::new(None, table, lookup_place), home)
     }
 
-    fn with(path: Option<PathBuf>, home: Option<Home>, source: Source) -> Self {
+    fn with(places: Database<Place>, home: Option<Home>) -> Self {
         Geo {
-            path,
+            places,
+            networks: Database::new(None, Source::None, lookup_network),
             home,
             homes: HashMap::new(),
-            state: RwLock::new(State {
-                source,
-                checked: Instant::now(),
-            }),
             detected: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// 組織を引くデータベースも開く。読めないときの扱いは [`Geo::open`] と同じ
+    pub fn with_asn(mut self, path: Option<PathBuf>) -> Self {
+        let without = "送信元の組織は出ない (tools/fetch-geoip.sh で取れる)";
+        self.networks = Database::open(path, lookup_network, without);
+        self
+    }
+
+    /// 組織を決まった表で引く (試験用)
+    pub fn with_networks(mut self, networks: impl IntoIterator<Item = (IpAddr, Network)>) -> Self {
+        let table = Source::Table(networks.into_iter().collect());
+        self.networks = Database::new(None, table, lookup_network);
+        self
     }
 
     /// ホストごとの場所 (設定ファイルの `[geoip.homes]`) を持たせる
@@ -168,6 +197,82 @@ impl Geo {
         host.and_then(|h| self.homes.get(h)).or(self.home.as_ref())
     }
 
+    /// 国と都市のデータベース
+    pub fn info(&self) -> Option<DatabaseInfo> {
+        self.places.info()
+    }
+
+    pub fn lookup(&self, ip: IpAddr) -> Option<Place> {
+        self.lookup_many(&[ip]).pop().flatten()
+    }
+
+    /// まとめて引く。結果は渡した順
+    pub fn lookup_many(&self, ips: &[IpAddr]) -> Vec<Option<Place>> {
+        self.places.lookup_many(ips)
+    }
+
+    /// 組織のデータベース
+    pub fn asn_info(&self) -> Option<DatabaseInfo> {
+        self.networks.info()
+    }
+
+    pub fn network(&self, ip: IpAddr) -> Option<Network> {
+        self.networks(&[ip]).pop().flatten()
+    }
+
+    /// 組織をまとめて引く。結果は渡した順
+    pub fn networks(&self, ips: &[IpAddr]) -> Vec<Option<Network>> {
+        self.networks.lookup_many(ips)
+    }
+
+    /// 国と都市、組織を両方引く。結果は渡した順
+    pub fn origins(&self, ips: &[IpAddr]) -> Vec<Origin> {
+        let places = self.lookup_many(ips).into_iter();
+        places
+            .zip(self.networks(ips))
+            .map(|(place, network)| Origin { place, network })
+            .collect()
+    }
+}
+
+impl<T: Clone> Database<T> {
+    fn new(
+        path: Option<PathBuf>,
+        source: Source<T>,
+        decode: fn(&maxminddb::Reader<Vec<u8>>, IpAddr) -> Option<T>,
+    ) -> Self {
+        Database {
+            path,
+            decode,
+            state: RwLock::new(State {
+                source,
+                checked: Instant::now(),
+            }),
+        }
+    }
+
+    /// ファイルを開く。読めなければ警告 (`without` は、無いと何ができないか) を出して、無しで動く
+    fn open(
+        path: Option<PathBuf>,
+        decode: fn(&maxminddb::Reader<Vec<u8>>, IpAddr) -> Option<T>,
+        without: &str,
+    ) -> Self {
+        let source = match &path {
+            Some(p) => match load(p) {
+                Ok(db) => {
+                    tracing::info!("GeoIP: {} ({})", p.display(), db.info.kind);
+                    Source::Mmdb(Box::new(db))
+                }
+                Err(e) => {
+                    tracing::warn!("GeoIP のデータベースを読めないので、{without}: {e:#}");
+                    Source::None
+                }
+            },
+            None => Source::None,
+        };
+        Self::new(path, source, decode)
+    }
+
     /// ファイルが入れ替わっていたら読み直す。確かめるのは 1 分に 1 回まで
     fn refresh(&self) {
         let Some(path) = &self.path else { return };
@@ -200,7 +305,7 @@ impl Geo {
         }
     }
 
-    pub fn info(&self) -> Option<DatabaseInfo> {
+    fn info(&self) -> Option<DatabaseInfo> {
         self.refresh();
         match &self.state.read().unwrap().source {
             Source::None => None,
@@ -212,19 +317,14 @@ impl Geo {
         }
     }
 
-    pub fn lookup(&self, ip: IpAddr) -> Option<Place> {
-        self.lookup_many(&[ip]).pop().flatten()
-    }
-
-    /// まとめて引く。結果は渡した順
-    pub fn lookup_many(&self, ips: &[IpAddr]) -> Vec<Option<Place>> {
+    fn lookup_many(&self, ips: &[IpAddr]) -> Vec<Option<T>> {
         self.refresh();
         let state = self.state.read().unwrap();
         ips.iter()
             .map(|&ip| match &state.source {
                 Source::None => None,
                 Source::Table(table) => table.get(&ip).cloned(),
-                Source::Mmdb(db) => lookup_mmdb(&db.reader, ip),
+                Source::Mmdb(db) => (self.decode)(&db.reader, ip),
             })
             .collect()
     }
@@ -249,7 +349,7 @@ fn load(path: &Path) -> Result<Mmdb> {
     })
 }
 
-fn lookup_mmdb(reader: &maxminddb::Reader<Vec<u8>>, ip: IpAddr) -> Option<Place> {
+fn lookup_place(reader: &maxminddb::Reader<Vec<u8>>, ip: IpAddr) -> Option<Place> {
     // 載っていないアドレス (内側のアドレスなど) と、読めない記録は「分からない」にする
     let city: geoip2::City = reader.lookup(ip).ok()?.decode().ok()??;
     let (lat, lon) = (city.location.latitude?, city.location.longitude?);
@@ -261,6 +361,26 @@ fn lookup_mmdb(reader: &maxminddb::Reader<Vec<u8>>, ip: IpAddr) -> Option<Place>
         lat,
         lon,
     })
+}
+
+fn lookup_network(reader: &maxminddb::Reader<Vec<u8>>, ip: IpAddr) -> Option<Network> {
+    let asn: geoip2::Asn = reader.lookup(ip).ok()?.decode().ok()??;
+    Some(Network {
+        asn: asn.autonomous_system_number?,
+        org: asn.autonomous_system_organization.and_then(org_name),
+    })
+}
+
+/// 組織の名前を 1 行の読める文字列にする。名前は番号を持つ人が登録したもので、何でも書ける
+fn org_name(name: &str) -> Option<String> {
+    let shown: String = name
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !crate::mcp::is_hidden(*c))
+        .take(MAX_ORG_CHARS)
+        .collect();
+    let shown = shown.trim();
+    (!shown.is_empty()).then(|| shown.to_owned())
 }
 
 /// 種類と動きごとの件数
@@ -597,5 +717,155 @@ mod tests {
         let missing = Geo::open(Some("/nonexistent/geo.mmdb".into()), None);
         assert!(missing.info().is_none());
         assert_eq!(missing.lookup("203.0.113.5".parse().unwrap()), None);
+    }
+
+    /// MaxMind DB 形式の小さなファイル (IPv4 のアドレスごとに AS 番号と組織名) を作る
+    fn asn_mmdb(rows: &[(&str, u32, Option<&str>)]) -> Vec<u8> {
+        fn text(out: &mut Vec<u8>, s: &str) {
+            match s.len() {
+                n if n < 29 => out.push(2 << 5 | n as u8),
+                n if n < 285 => out.extend([2 << 5 | 29, (n - 29) as u8]),
+                n => {
+                    out.push(2 << 5 | 30);
+                    out.extend(((n - 285) as u16).to_be_bytes());
+                }
+            }
+            out.extend(s.as_bytes());
+        }
+        fn u16_(out: &mut Vec<u8>, n: u16) {
+            out.push(5 << 5 | 2);
+            out.extend(n.to_be_bytes());
+        }
+        fn u32_(out: &mut Vec<u8>, n: u32) {
+            out.push(6 << 5 | 4);
+            out.extend(n.to_be_bytes());
+        }
+
+        // 先にデータを並べ、木の葉にはその位置を入れる
+        let mut data = Vec::new();
+        let mut nodes: Vec<[Option<(bool, u32)>; 2]> = vec![[None; 2]];
+        for (ip, asn, org) in rows {
+            let at = data.len() as u32;
+            data.push(7 << 5 | (1 + u8::from(org.is_some())));
+            text(&mut data, "autonomous_system_number");
+            u32_(&mut data, *asn);
+            if let Some(org) = org {
+                text(&mut data, "autonomous_system_organization");
+                text(&mut data, org);
+            }
+            let bits = u32::from(ip.parse::<std::net::Ipv4Addr>().unwrap());
+            let mut node = 0;
+            for i in (0..32).rev() {
+                let side = (bits >> i & 1) as usize;
+                if i == 0 {
+                    nodes[node][side] = Some((true, at));
+                } else {
+                    let next = match nodes[node][side] {
+                        Some((_, next)) => next,
+                        None => {
+                            nodes.push([None; 2]);
+                            nodes.len() as u32 - 1
+                        }
+                    };
+                    nodes[node][side] = Some((false, next));
+                    node = next as usize;
+                }
+            }
+        }
+        let count = nodes.len() as u32;
+        let mut out = Vec::new();
+        for record in nodes.iter().flatten() {
+            let value = match record {
+                None => count,
+                Some((false, next)) => *next,
+                Some((true, at)) => count + 16 + at,
+            };
+            out.extend(&value.to_be_bytes()[1..]);
+        }
+        out.extend([0; 16]);
+        out.extend(data);
+        out.extend(b"\xab\xcd\xefMaxMind.com");
+        out.push(7 << 5 | 9);
+        text(&mut out, "binary_format_major_version");
+        u16_(&mut out, 2);
+        text(&mut out, "binary_format_minor_version");
+        u16_(&mut out, 0);
+        text(&mut out, "build_epoch");
+        out.extend([8, 2]);
+        out.extend(1_796_000_000u64.to_be_bytes());
+        text(&mut out, "database_type");
+        text(&mut out, "DBIP-ASN-Lite");
+        text(&mut out, "description");
+        out.push(7 << 5);
+        text(&mut out, "ip_version");
+        u16_(&mut out, 4);
+        text(&mut out, "languages");
+        out.extend([0, 4]);
+        text(&mut out, "node_count");
+        u32_(&mut out, count);
+        text(&mut out, "record_size");
+        u16_(&mut out, 24);
+        out
+    }
+
+    #[test]
+    fn reads_networks_from_an_asn_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("asn.mmdb");
+        let long = "x".repeat(500);
+        std::fs::write(
+            &path,
+            asn_mmdb(&[
+                ("203.0.113.5", 64500, Some("Example Hosting B.V.")),
+                ("203.0.113.6", 64501, None),
+                // 登録された名前は外から来た文字列。見えない文字と、長すぎる名前を通さない
+                (
+                    "203.0.113.7",
+                    64502,
+                    Some("Evil\u{1b}[31m\u{202e}Org\nnext\u{200b}"),
+                ),
+                ("203.0.113.8", 64503, Some(&long)),
+                ("203.0.113.9", 64504, Some(" \n ")),
+            ]),
+        )
+        .unwrap();
+        let geo = Geo::disabled().with_asn(Some(path));
+        let info = geo.asn_info().unwrap();
+        assert_eq!(info.kind, "DBIP-ASN-Lite");
+        assert_eq!(info.built.as_deref(), Some("2026-11-30T00:53:20Z"));
+        // 国と都市のデータベースとは別。片方だけでも動く
+        assert!(geo.info().is_none());
+
+        let get = |ip: &str| geo.network(ip.parse().unwrap());
+        let network = |asn, org: Option<&str>| {
+            Some(Network {
+                asn,
+                org: org.map(str::to_owned),
+            })
+        };
+        assert_eq!(
+            get("203.0.113.5"),
+            network(64500, Some("Example Hosting B.V."))
+        );
+        assert_eq!(get("203.0.113.6"), network(64501, None));
+        assert_eq!(get("203.0.113.7"), network(64502, Some("Evil[31mOrg next")));
+        assert_eq!(
+            get("203.0.113.8").unwrap().org.unwrap().chars().count(),
+            MAX_ORG_CHARS
+        );
+        assert_eq!(get("203.0.113.9"), network(64504, None));
+        assert_eq!(get("10.0.0.1"), None);
+        assert_eq!(get("2001:db8::1"), None);
+    }
+
+    #[test]
+    fn a_missing_or_broken_asn_database_does_not_stop_the_rest() {
+        let missing = Geo::disabled().with_asn(Some("/nonexistent/asn.mmdb".into()));
+        assert!(missing.asn_info().is_none());
+        assert_eq!(missing.network("203.0.113.5".parse().unwrap()), None);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("asn.mmdb");
+        std::fs::write(&path, "<html>not a database</html>").unwrap();
+        assert!(Geo::disabled().with_asn(Some(path)).asn_info().is_none());
     }
 }

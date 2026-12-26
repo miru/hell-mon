@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 660" width="960" height="660" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 744" width="960" height="744" role="img" aria-labelledby="t d">
   <title id="t">hell-mon のソフトウェアの構成</title>
-  <desc id="d">ログを送るサーバーの rsyslog から受け口の rsyslog が日ごとのフォルダにログを書く。取り込み（hell-mon ingest）は、source.rs がファイルを見つけて続きから読み、core の envelope が行を時刻・タグ・本文に分け、core の redact が秘密らしい文字列をマスクし、readers（firewall・auth・nginx と Apache・ModSecurity・SELinux・webscan）が本文を正規化イベントにし、store.rs がイベント・集計・読んだ位置を 1 回で SQLite に書く。問い合わせ（hell-mon serve と hell-mon mcp）は、query.rs と blocks.rs が SQLite を読んで集計、検索、遮断の検索を行い、filter.rs の絞り込みの式、geo.rs の GeoIP、reputation.rs の VirusTotal の評判を使う。web.rs は画面、REST API、/mcp を配り、mcp.rs は MCP のツールを出し、auth.rs がトークンで認証する。使うのはブラウザ、スクリプト、AI。ansible がインストールと常駐、送る側の設定を行う。</desc>
+  <desc id="d">ログを送るサーバーの rsyslog から受け口の rsyslog が日ごとのフォルダにログを書く。取り込み（hell-mon ingest）は、source.rs がファイルを見つけて続きから読み、core の envelope が行を時刻・タグ・本文に分け、core の redact が秘密らしい文字列をマスクし、readers（firewall・auth・nginx と Apache・ModSecurity・SELinux・AppArmor・webscan）が本文を正規化イベントにし、store.rs がイベント・集計・読んだ位置を 1 回で SQLite に書く。問い合わせ（hell-mon serve と hell-mon mcp）は、query.rs と blocks.rs が SQLite を読んで集計、検索、遮断の検索を行い、filter.rs の絞り込みの式、geo.rs の GeoIP、reputation.rs の VirusTotal の評判を使う。control.rs は、管理者が画面で押したときだけ、サーバーに SSH で遮断と解除を命じ、その記録を SQLite に書く。web.rs は画面、REST API、/mcp を配り、mcp.rs は MCP のツールを出し、auth.rs がトークンで認証する。使うのはブラウザ、スクリプト、AI。ansible がインストールと常駐、送る側の設定を行う。</desc>
   <style>
     svg { --fg:#1f2328; --muted:#59636e; --line:#59636e; --group:#f6f8fa; --groupline:#d1d9e0; --node:#ffffff; --accent:#0969da; }
     @media (prefers-color-scheme: dark) {
@@ -73,10 +73,10 @@
   <!-- SQLite -->
   <rect class="node key" x="40" y="262" width="880" height="58" rx="8"/>
   <text class="main" x="480" y="285" text-anchor="middle">SQLite（1 つのファイル）</text>
-  <text class="sub mono" x="480" y="306" text-anchor="middle">events ・ rollup_1m / 1h / 1d ・ parse_errors ・ checkpoints ・ ip_reputation</text>
+  <text class="sub mono" x="480" y="306" text-anchor="middle">events ・ rollup_1m / 1h / 1d ・ parse_errors ・ checkpoints ・ ip_reputation ・ block_orders</text>
 
   <!-- query -->
-  <rect class="group" x="20" y="344" width="920" height="222" rx="12"/>
+  <rect class="group" x="20" y="344" width="920" height="306" rx="12"/>
   <text class="gtitle" x="36" y="369">問い合わせ: hell-mon serve と hell-mon mcp</text>
   <text class="gnote" x="416" y="369">画面も API も MCP も query.rs を通るので、同じ条件なら同じ数字になる</text>
 
@@ -103,7 +103,7 @@
   <rect class="node" x="60" y="482" width="380" height="66" rx="8"/>
   <text class="main mono" x="250" y="504" text-anchor="middle">web.rs</text>
   <text class="sub" x="250" y="523" text-anchor="middle">画面（web/ を埋め込む） ・ REST API ・ /mcp</text>
-  <text class="sub" x="250" y="539" text-anchor="middle">axum。データを返すのは GET だけ</text>
+  <text class="sub" x="250" y="539" text-anchor="middle">axum。トークンで使えるのは GET だけ</text>
 
   <rect class="node" x="470" y="482" width="140" height="66" rx="8"/>
   <text class="main mono" x="540" y="504" text-anchor="middle">auth.rs</text>
@@ -115,13 +115,18 @@
   <text class="sub" x="770" y="523" text-anchor="middle">ツール ・ リソース ・ プロンプト</text>
   <text class="sub" x="770" y="539" text-anchor="middle">rmcp。標準入出力と /mcp</text>
 
+  <rect class="node" x="440" y="572" width="200" height="66" rx="8"/>
+  <text class="main mono" x="540" y="594" text-anchor="middle">control.rs</text>
+  <text class="sub" x="540" y="613" text-anchor="middle">管理者が押したときだけ、SSH で</text>
+  <text class="sub" x="540" y="629" text-anchor="middle">サーバーに遮断と解除を命じる</text>
+
   <!-- who uses it -->
-  <rect class="node" x="60" y="594" width="170" height="44" rx="22"/>
-  <text class="main" x="145" y="621" text-anchor="middle">ブラウザ</text>
-  <rect class="node" x="270" y="594" width="170" height="44" rx="22"/>
-  <text class="main" x="355" y="621" text-anchor="middle">スクリプト</text>
-  <rect class="node" x="640" y="594" width="260" height="44" rx="22"/>
-  <text class="main" x="770" y="621" text-anchor="middle">AI（Claude など）</text>
+  <rect class="node" x="60" y="678" width="170" height="44" rx="22"/>
+  <text class="main" x="145" y="705" text-anchor="middle">ブラウザ</text>
+  <rect class="node" x="270" y="678" width="170" height="44" rx="22"/>
+  <text class="main" x="355" y="705" text-anchor="middle">スクリプト</text>
+  <rect class="node" x="640" y="678" width="260" height="44" rx="22"/>
+  <text class="main" x="770" y="705" text-anchor="middle">AI（Claude など）</text>
 
   <!-- edges: in -->
   <path class="edge" d="M290,49 L328,49" marker-end="url(#a)"/>
@@ -144,8 +149,10 @@
   <path class="edge dash" d="M470,515 L442,515" marker-end="url(#a)"/>
   <path class="edge dash" d="M610,515 L638,515" marker-end="url(#a)"/>
 
+  <path class="edge dash" d="M420,548 C420,566 500,552 500,570" marker-end="url(#a)"/>
+
   <!-- edges: out -->
-  <path class="edge accent" d="M145,548 L145,592" marker-end="url(#aa)"/>
-  <path class="edge accent" d="M355,548 L355,592" marker-end="url(#aa)"/>
-  <path class="edge accent" d="M770,548 L770,592" marker-end="url(#aa)"/>
+  <path class="edge accent" d="M145,548 L145,676" marker-end="url(#aa)"/>
+  <path class="edge accent" d="M355,548 L355,676" marker-end="url(#aa)"/>
+  <path class="edge accent" d="M770,548 L770,676" marker-end="url(#aa)"/>
 </svg>

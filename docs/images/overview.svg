@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 700" width="960" height="700" role="img" aria-labelledby="t d">
   <title id="t">hell-mon の全体像</title>
-  <desc id="d">Linux のサーバー（Ubuntu か RHEL 系）の rsyslog が、閉じた経路（Tailscale や VPN）で hell-mon のマシン（macOS か Linux）の受け口へ送り、受け口がホストごとのフォルダ（hell-mon-sources/&lt;ホスト&gt;/YYYY/MM/DD）にログを書く。hell-mon ingest がそれを読み取り専用で開き、行を分け、秘密をマスクし、リーダー（ufw・firewalld・nft の遮断、SSH と sudo、nginx と Apache のアクセス、ModSecurity、SELinux、webscan）で正規化して、ホストごとに SQLite に保存する。hell-mon serve は SQLite のイベントを読んで、ブラウザの画面、スクリプトからの REST API、ほかのマシンの AI からの MCP（HTTP の /mcp）に答える。hell-mon mcp は同じマシンの AI（Claude Code や Claude Desktop）と標準入出力でつながる。国と都市は GeoIP のデータベース（tools/fetch-geoip.sh で取ってくる .mmdb）から集計のときに引く。serve と mcp は、送信元アドレスの評判を VirusTotal に問い合わせ（送るのはアドレスだけ）、結果を SQLite に覚える。</desc>
+  <desc id="d">Linux のサーバー（Ubuntu か RHEL 系）の rsyslog が、閉じた経路（Tailscale や VPN）で hell-mon のマシン（macOS か Linux）の受け口へ送り、受け口がホストごとのフォルダ（hell-mon-sources/&lt;ホスト&gt;/YYYY/MM/DD）にログを書く。hell-mon ingest がそれを読み取り専用で開き、行を分け、秘密をマスクし、リーダー（ufw・firewalld・nft の遮断、SSH と sudo、nginx と Apache のアクセス、ModSecurity、SELinux、AppArmor、webscan）で正規化して、ホストごとに SQLite に保存する。hell-mon serve は SQLite のイベントを読んで、ブラウザの画面、スクリプトからの REST API、ほかのマシンの AI からの MCP（HTTP の /mcp）に答える。hell-mon mcp は同じマシンの AI（Claude Code や Claude Desktop）と標準入出力でつながる。国と都市は GeoIP のデータベース（tools/fetch-geoip.sh で取ってくる .mmdb）から集計のときに引く。serve と mcp は、送信元アドレスの評判を VirusTotal に問い合わせ（送るのはアドレスだけ）、結果を SQLite に覚える。管理者が画面で遮断か解除を押したときだけ、hell-mon serve が監視するサーバーに SSH で命じ、その記録を SQLite に書く。</desc>
   <style>
     svg { --fg:#1f2328; --muted:#59636e; --line:#59636e; --group:#f6f8fa; --groupline:#d1d9e0; --node:#ffffff; --accent:#0969da; }
     @media (prefers-color-scheme: dark) {
@@ -64,7 +64,7 @@
   <text class="sub" x="410" y="513" text-anchor="middle">国と都市を、集計のときに引く</text>
 
   <text class="label" x="425" y="556" text-anchor="middle">ingest と serve は別々のプロセス。</text>
-  <text class="label" x="425" y="574" text-anchor="middle">serve と mcp が書くのは評判の控えだけ</text>
+  <text class="label" x="425" y="574" text-anchor="middle">書くのは評判の控えと、命じた遮断の記録</text>
 
   <!-- outside: VirusTotal -->
   <rect class="node" x="455" y="622" width="250" height="56" rx="8"/>
@@ -87,7 +87,7 @@
 
   <rect class="node" x="20" y="470" width="210" height="56" rx="8"/>
   <text class="main mono small" x="125" y="493" text-anchor="middle">tools/fetch-geoip.sh</text>
-  <text class="sub" x="125" y="513" text-anchor="middle">DB-IP City Lite を取ってくる</text>
+  <text class="sub" x="125" y="513" text-anchor="middle">DB-IP の Lite を取ってくる</text>
 
   <!-- right: who uses it -->
   <rect class="node" x="700" y="252" width="240" height="62" rx="8"/>
@@ -102,8 +102,8 @@
   <text class="main" x="820" y="478" text-anchor="middle">ほかのマシンの AI</text>
   <text class="sub" x="820" y="499" text-anchor="middle">MCP（HTTP の <tspan class="mono">/mcp</tspan>）</text>
 
-  <text class="label" x="820" y="540" text-anchor="middle">どれも読み取り専用。</text>
-  <text class="label" x="820" y="558" text-anchor="middle">トークンで認証する</text>
+  <text class="label" x="820" y="540" text-anchor="middle">トークンで使えるものは読み取り専用。</text>
+  <text class="label" x="820" y="558" text-anchor="middle">遮断と解除は、画面の管理者だけ</text>
 
   <!-- edges: logs in -->
   <path class="edge" d="M125,128 L125,180" marker-end="url(#a)"/>
@@ -135,6 +135,11 @@
   <path class="edge" d="M580,416 L580,620" marker-start="url(#a)" marker-end="url(#a)"/>
   <text class="label" x="590" y="610">アドレスだけを送る</text>
   <path class="edge" d="M230,498 L288,498" marker-end="url(#a)"/>
+
+  <!-- manual block: only when an admin presses the button -->
+  <path class="edge dash" d="M470,414 L470,444 L8,444 L8,100 L18,100" marker-end="url(#a)"/>
+  <text class="label" x="125" y="433" text-anchor="middle">押したときだけ、SSH で</text>
+  <text class="label" x="125" y="460" text-anchor="middle">遮断と解除を命じる</text>
 
   <!-- edges: out -->
   <path class="edge accent" d="M290,383 L232,383" marker-end="url(#aa)"/>

@@ -377,6 +377,13 @@ button {
   margin: 0 auto;
   padding: 16px 24px 48px;
 }
+.credit {
+  max-width: 1480px;
+  margin: -32px auto 0;
+  padding: 0 24px 24px;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
 .panel {
   min-width: 0;
   padding: 14px 16px 16px;
@@ -412,6 +419,15 @@ button {
 }
 .cols-2 {
   grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+}
+/* 4 枚の枠。4 列か 2 列に並べ、1 枚だけ次の段に残らないようにする */
+.cols-even {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 1160px) {
+  .cols-even {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .state {
   display: grid;
@@ -685,10 +701,10 @@ button {
   border-bottom: 1px solid var(--grid);
   vertical-align: top;
 }
-.events tbody tr:not(.detail-row) {
+.events tbody tr:not(.detail-row, .is-static) {
   cursor: pointer;
 }
-.events tbody tr:not(.detail-row):hover,
+.events tbody tr:not(.detail-row, .is-static):hover,
 .events tr.is-open {
   background: var(--grid);
 }
@@ -788,6 +804,17 @@ button {
 .block-clear {
   padding: 7px 0;
 }
+.block-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  cursor: pointer;
+}
+.block-path {
+  min-width: 160px;
+  overflow-wrap: anywhere;
+}
 .block-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -812,6 +839,11 @@ button {
   color: var(--text);
   font-weight: 500;
 }
+.block-prior {
+  margin-right: 8px;
+  border-color: var(--rep-yellow-lo);
+  color: var(--text);
+}
 .block-listed {
   color: var(--text);
 }
@@ -819,6 +851,11 @@ button {
   display: block;
   color: var(--muted);
   font-size: 0.87rem;
+}
+.block-org {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .block-cancelled {
   color: var(--muted);
@@ -840,6 +877,159 @@ button {
 .block-note {
   margin-top: 12px;
 }
+.block-failed,
+.block-unknown {
+  border-color: var(--rep-yellow-lo);
+  color: var(--text);
+}
+.block-control .facts {
+  margin: 14px 0 0;
+}
+.block-control > .panel-note {
+  margin: 12px 0 0;
+}
+.block-control input[maxlength] {
+  width: 340px;
+  max-width: 100%;
+}
+.block-warning {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--rep-yellow-lo);
+  border-radius: 8px;
+}
+.block-warning p,
+.block-warning ul {
+  margin: 0;
+}
+.detail > .btn {
+  margin-top: 10px;
+}
+
+/* ---- 監査の結果のページ ---- */
+.audit-critical {
+  border-color: var(--series-8);
+  background: color-mix(in srgb, var(--series-8) 14%, transparent);
+  color: var(--text);
+  font-weight: 500;
+}
+.audit-warning {
+  border-color: var(--rep-yellow-lo);
+  color: var(--text);
+}
+.audit-new {
+  margin-right: 8px;
+  border-color: var(--focus);
+  color: var(--text);
+}
+.audit-message {
+  min-width: 260px;
+  width: 60%;
+  overflow-wrap: anywhere;
+}
+.audit-resolved {
+  margin-top: 12px;
+}
+.audit-resolved summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.audit-notice {
+  margin: 0;
+}
+/* レポートの本文。長い文を読むので、行を長くしすぎない */
+.report {
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.report p,
+.report ul {
+  max-width: 48em;
+  margin: 0 0 10px;
+}
+.report ul {
+  padding-left: 1.4em;
+}
+.report h3,
+.report h4 {
+  margin: 22px 0 8px;
+  font-size: 1.07rem;
+  font-weight: 600;
+}
+.report > :first-child {
+  margin-top: 0;
+}
+.report .report-host {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 1.2rem;
+}
+.report code {
+  font-size: 0.93em;
+}
+.report .table-wrap {
+  margin-bottom: 14px;
+}
+.report summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.audit-resolved > .report {
+  margin-top: 12px;
+}
+.report-table td {
+  min-width: 3.5em;
+  line-height: 1.55;
+}
+@media (max-width: 720px) {
+  /* 狭い幅では、1 つの問題を縦に積み、文を横に送らずに読めるようにする */
+  .audit-table thead {
+    display: none;
+  }
+  .audit-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--grid);
+  }
+  .audit-table tbody td {
+    padding: 0;
+    border: 0;
+  }
+  .audit-table .audit-message,
+  .audit-table .block-path {
+    width: 100%;
+    min-width: 0;
+  }
+  .audit-table .block-path {
+    color: var(--muted);
+  }
+  .report-table thead {
+    display: none;
+  }
+  .report-table tbody tr {
+    display: block;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--grid);
+  }
+  .report-table tbody td {
+    display: flex;
+    gap: 10px;
+    padding: 1px 0;
+    border: 0;
+  }
+  .report-table tbody td::before {
+    content: attr(data-label);
+    flex: 0 0 7em;
+    color: var(--muted);
+    font-size: 0.87rem;
+  }
+  .report-table tbody td.is-blank {
+    display: none;
+  }
+}
 
 @media (max-width: 720px) {
   .bar,
@@ -848,7 +1038,8 @@ button {
     padding-right: 16px;
   }
   .cols,
-  .cols-2 {
+  .cols-2,
+  .cols-even {
     grid-template-columns: 1fr;
   }
   .lane {
@@ -947,14 +1138,14 @@ button {
   font-size: 0.8125rem;
 }
 
-/* ---- 毎日の監査が止まっている知らせ ---- */
-.audit-notice {
+/* ---- ログが届いていない、毎日の監査が止まっている、の知らせ ---- */
+.notice {
   margin: 12px 24px 0;
   padding: 8px 12px;
   border: 1px solid var(--series-8);
   border-radius: 6px;
 }
-.audit-notice::before {
+.notice::before {
   content: "⚠ ";
   color: var(--series-8);
 }

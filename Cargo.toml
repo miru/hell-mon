@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/formats", "crates/hell-mon", "readers/firewall", "readers/auth", "readers/nginx", "readers/webscan", "readers/modsecurity", "readers/selinux"]
+members = ["crates/core", "crates/formats", "crates/hell-mon", "readers/firewall", "readers/auth", "readers/nginx", "readers/webscan", "readers/modsecurity", "readers/selinux", "readers/apparmor"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.88"
 publish = false
@@ -19,6 +19,7 @@ hell-mon-reader-nginx = { path = "readers/nginx" }
 hell-mon-reader-webscan = { path = "readers/webscan" }
 hell-mon-reader-modsecurity = { path = "readers/modsecurity" }
 hell-mon-reader-selinux = { path = "readers/selinux" }
+hell-mon-reader-apparmor = { path = "readers/apparmor" }
 anyhow = "1"
 ipnet = { version = "2", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
@@ -29,7 +30,7 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "serde"] }
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = "0.3"

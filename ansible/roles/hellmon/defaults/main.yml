@@ -114,7 +114,7 @@ hellmon_reports: false
 #   hellmon_reports_listen: ["https://100.64.0.1:8318"]
 hellmon_reports_listen: ["127.0.0.1:8318"]
 
-# GeoIP のデータベース (地図と国別の集計) を取ってきて、月に 1 回新しくする
+# GeoIP と ASN のデータベース (地図、国別と組織別の集計) を取ってきて、月に 1 回新しくする
 hellmon_geoip: true
 
 # ---- 常駐 (macOS は launchd、Linux は systemd)

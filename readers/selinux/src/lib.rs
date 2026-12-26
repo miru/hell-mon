@@ -2,6 +2,8 @@
 //! 許されていないファイルやポートに触ると書かれる。
 //!
 //! auditd が動いていれば、その syslog のプラグイン (`audisp-syslog`) が auditd の形で書く。
+//! このときのプログラム名は、facility を既定の user から変えていれば `audispd` になる (Ansible の
+//! `logsource_auditd` は local6 にする)。変えていなければ `audisp-syslog`。
 //! auditd が無ければカーネルが書く (`kernel: audit: type=1400 …`):
 //!
 //! ```text
@@ -85,7 +87,7 @@ impl Parser for SelinuxParser {
     }
 
     fn programs(&self) -> &'static [&'static str] {
-        &["audisp-syslog", "kernel"]
+        &["audispd", "audisp-syslog", "kernel"]
     }
 
     fn matches(&self, rec: &Record<'_>) -> bool {

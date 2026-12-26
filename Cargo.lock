@@ -979,7 +979,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hell-mon"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -990,6 +990,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hell-mon-core",
  "hell-mon-formats",
+ "hell-mon-reader-apparmor",
  "hell-mon-reader-auth",
  "hell-mon-reader-firewall",
  "hell-mon-reader-modsecurity",
@@ -1026,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "hell-mon-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "regex",
  "serde",
@@ -1037,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "hell-mon-formats"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hell-mon-core",
  "regex",
@@ -1050,8 +1051,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hell-mon-reader-apparmor"
+version = "0.4.0"
+dependencies = [
+ "hell-mon-core",
+ "regex",
+]
+
+[[package]]
 name = "hell-mon-reader-auth"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hell-mon-core",
  "ipnet",
@@ -1062,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "hell-mon-reader-firewall"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hell-mon-core",
  "regex",
@@ -1072,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "hell-mon-reader-modsecurity"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hell-mon-core",
  "regex",
@@ -1081,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "hell-mon-reader-nginx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hell-mon-core",
  "regex",
@@ -1091,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "hell-mon-reader-selinux"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hell-mon-core",
  "regex",
@@ -1100,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "hell-mon-reader-webscan"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hell-mon-core",
  "regex",

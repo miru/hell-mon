@@ -20,11 +20,13 @@
 | 複数のサーバーを見る | いくつものサーバーや機器のログをまとめて読み、ホストごとに分けて数える。上の帯でホストを切り替え、概観にホストごとの件数を出し、地図は送信元からそれぞれのサーバーの場所へ線を引く。REST API と MCP もホストで絞り、ホストごとに集計できる |
 | 掘り下げる | 種類、ポート、送信元を押して絞り込み、1 つの送信元の横顔、1 件のイベントの生の行まで進める |
 | どこから来たかを見る | 送信元の国と都市を GeoIP で引き、世界地図にサーバーへ飛ぶ光で出す。アドレスの横にも国が出る（[地図](#地図)） |
-| 遮断された IP を探す | 自動で遮断されたアドレスを検索し、個別か /24 か、いつ遮断されていつ解除される予定か、今の状態、遮断した理由を出す（[遮断された IP](#遮断された-ip)） |
+| どの組織のネットワークかを見る | 送信元のアドレスを配っている組織（通信事業者やクラウド）の名前と AS 番号。多い順に並べ、組織で絞り込める（[送信元の組織](#送信元の組織)） |
+| 遮断された IP を探す | 自動で遮断されたアドレスを検索し、個別か /24 か、いつ遮断されていつ解除される予定か、今の状態、遮断した理由を出す。前から正常に使えていた相手の遮断には印を付け、誤検知を探せる（[遮断された IP](#遮断された-ip)） |
+| 手動で遮断し、解除する | 管理者が画面から、送信元を期限つきで遮断し、手動と自動の遮断を 1 つずつ外す。押したときだけ、サーバーに SSH で命じる。設定したときだけ使える（[手動で遮断し、解除する](#手動で遮断し解除する)） |
 | 送信元の評判を見る | アドレスの横に VirusTotal の評判を赤・黄・緑で出し、押すと VirusTotal のページが開く（[送信元の評判](#送信元の評判virustotal)） |
-| スクリプトから使う | 読み取り専用の REST API。絞り込みの式（`kind:sshd AND country:!JP` など）と、OpenAPI の文書つき（[REST API](#rest-api)） |
+| スクリプトから使う | 読み取り専用の REST API（トークンで使える範囲）。絞り込みの式（`kind:sshd AND country:!JP` など）と、OpenAPI の文書つき（[REST API](#rest-api)） |
 | AI に聞く | MCP サーバー。「今日は何が起きた?」「この IP は何をした?」「どこの国から来ている?」と聞くと、AI が自分で集計して答える（[MCP サーバー](#mcp-サーバー)） |
-| いろいろなログを読む | 今読めるのは、ファイアウォール（ufw、firewalld、nftables・iptables の LOG）、SSH のログインと sudo、nginx と Apache のアクセスログ、ModSecurity（nginx・Apache のエラーログに出る WAF の検知と遮断）、SELinux の拒否（AVC）、[helium-audit](#helium-audit-との関係) の Web 探査の自動遮断（webscan）。Ubuntu 系と RHEL 系（Rocky、Alma など）のどちらのログも読む。読み込みはリーダーに分けてあり、新しい形式はリーダーを足して対応する（[リーダーを足す](#リーダーを足す)） |
+| いろいろなログを読む | 今読めるのは、ファイアウォール（ufw、firewalld、nftables・iptables の LOG）、SSH のログインと sudo、nginx と Apache のアクセスログ、ModSecurity（nginx・Apache のエラーログに出る WAF の検知と遮断）、SELinux の拒否（AVC）、AppArmor の拒否、[helium-audit](#helium-audit-との関係) の Web 探査の自動遮断（webscan）。Ubuntu 系と RHEL 系（Rocky、Alma など）のどちらのログも読む。読み込みはリーダーに分けてあり、新しい形式はリーダーを足して対応する（[リーダーを足す](#リーダーを足す)） |
 | 秘密を残さない | ログに混じったパスワード、トークン、API キーらしい文字列は、取り込むときに `***` に置き換える（[秘密のマスク](#秘密のマスク)） |
 | 簡単に入れる | Ansible の playbook で、本体のビルドから常駐まで、ログを送るサーバーの側の設定までを入れる（[インストール](#インストール)、[ログを送るサーバー](#ログを送るサーバー)） |
 | 閉じた経路で外から開く | 待ち受けるアドレスを選べ（いくつでも）、トークンで認証する。既定はそのマシンの中からだけ（[外から開くとき](#外から開くとき)、[認証](#認証)） |
@@ -33,7 +35,7 @@
 
 ## 全体像
 
-![サーバーの rsyslog が送ったログを受け口がホストごとのフォルダに書き、そのログを hell-mon ingest が読み取り専用で開き、リーダーで正規化して SQLite に保存する。hell-mon serve はそれを読んで画面、REST API、MCP (/mcp) に答え、hell-mon mcp は同じマシンの AI と標準入出力でつながる。国と都市は GeoIP のデータベースから集計のときに引く。送信元の評判は serve と mcp が VirusTotal に問い合わせ、結果を SQLite に覚える](docs/images/overview.svg)
+![サーバーの rsyslog が送ったログを受け口がホストごとのフォルダに書き、そのログを hell-mon ingest が読み取り専用で開き、リーダーで正規化して SQLite に保存する。hell-mon serve はそれを読んで画面、REST API、MCP (/mcp) に答え、hell-mon mcp は同じマシンの AI と標準入出力でつながる。国と都市は GeoIP のデータベースから集計のときに引く。送信元の評判は serve と mcp が VirusTotal に問い合わせ、結果を SQLite に覚える。管理者が画面で遮断か解除を押したときだけ、serve が監視するサーバーに SSH で命じる](docs/images/overview.svg)
 
 図の元は [docs/images/overview.svg](docs/images/overview.svg)（手書きの SVG。ダークモードの色も中に書いてある）。構成が変わったら合わせて直す。
 
@@ -58,7 +60,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 2. `source.rs` が新しいファイルと、前に読んだ続きを見つける。どこまで読んだかはファイルごとに SQLite に覚えている
 3. `crates/core` の `envelope` が、行を「時刻、facility.severity、タグ、本文」に分ける。この外枠はどのログも同じ
 4. 同じく `redact` が、パスワードやトークンらしい部分を `***` に置き換える。これより後ろは、置き換えたあとの行しか見ない
-5. プログラム名に合うリーダー（`readers/firewall`、`auth`、`nginx`、`modsecurity`、`selinux`、`webscan`）が、本文を正規化イベント `LogEvent` にする。どのログにもある項目（種類、動き、送信元、宛先、ポートなど）は列に、そのログだけの項目（SSH のユーザー名、nginx のパスなど）は `attrs`（JSON）に入れる
+5. プログラム名に合うリーダー（`readers/firewall`、`auth`、`nginx`、`modsecurity`、`selinux`、`apparmor`、`webscan`）が、本文を正規化イベント `LogEvent` にする。どのログにもある項目（種類、動き、送信元、宛先、ポートなど）は列に、そのログだけの項目（SSH のユーザー名、nginx のパスなど）は `attrs`（JSON）に入れる
 6. `store.rs` が、イベント、事前集計（1 分・1 時間・1 日ごとの件数）、読んだ位置を、1 つのトランザクションで SQLite に書く。途中で止めても、二重に入ったり抜けたりしない
 
 **問い合わせの側**
@@ -66,8 +68,9 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 - 画面も REST API も MCP も、`query.rs` の同じ問い合わせを通る。入口が違うだけなので、同じ条件なら同じ数字になる
 - 件数は事前集計の表から読むので、期間が長くても速い。`events` を読むのは、1 件ずつの一覧と、事前集計に無い項目で絞るときだけ
 - 絞り込みの式（`kind:sshd AND country:!JP`）は `filter.rs` が SQL の条件にする。値はすべてバインドして渡す
-- 遮断の検索（`blocks.rs`）は、遮断の登録、復元、手での解除のログを時刻順にたどって、問い合わせのたびに組み立てる。遮断のための表は持たない
-- 国と都市（`geo.rs`）はイベントに保存せず、問い合わせのたびに GeoIP のデータベースから引く。データベースを入れ替えれば、過去のイベントも引き直される
+- 遮断の検索（`blocks.rs`）は、遮断の登録、復元、手での解除のログを時刻順にたどって、問い合わせのたびに組み立てる。その前に正常に使えていたか（`prior_use.rs`）も、そのとき調べる。自動の遮断のための表は持たない。手動の遮断だけは、命じた記録（`block_orders`）から作る
+- 手動の遮断と解除（`control.rs`）は、命じる前に記録を書き、`/usr/bin/ssh` をシェルを通さずに動かして、答えで記録を書き直す。答えが無ければ「効いたか分からない」として残す
+- 国と都市、組織（`geo.rs`）はイベントに保存せず、問い合わせのたびに GeoIP と ASN のデータベースから引く。データベースを入れ替えれば、過去のイベントも引き直される
 - 送信元の評判（`reputation.rs`）は VirusTotal に聞いた結果を SQLite に覚え、回数の上限を守りながら少しずつ引く
 - 画面（`web/`、React + Vite + ECharts、地図は d3-geo）はビルドした結果をバイナリに埋め込むので、動かすときに Node.js は要らない
 
@@ -92,31 +95,32 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 | `readers/auth` | SSH のログイン（`sshd-session`、`sshd`）と sudo。信頼するネットワーク（[`[sshd]`](docs/config.md#sshd)、既定はプライベートアドレスと Tailscale の範囲）の外からのログイン成功は `alert` にする |
 | `readers/nginx` | nginx のアクセスログと Apache httpd のアクセスログ（どちらも combined 形式。Apache の `\"` のエスケープも読む） |
 | `readers/modsecurity` | nginx・Apache のエラーログのうち `ModSecurity:` の行。遮断（`Access denied`）は `block`、検知だけ（`Warning.`）は `detect`。ルールの番号、メッセージ、URI、タグを `attrs` に |
-| `readers/selinux` | SELinux の拒否（`avc: denied`）。auditd の syslog プラグイン（`audisp-syslog`）かカーネルのログから。許可、プロセス、対象のパス、型を `attrs` に。permissive のときは記録だけ |
+| `readers/selinux` | SELinux の拒否（`avc: denied`）。auditd の syslog プラグインかカーネルのログから。許可、プロセス、対象のパス、型を `attrs` に。permissive のときは記録だけ |
+| `readers/apparmor` | AppArmor の拒否（`apparmor="DENIED"` と、complain のプロファイルの `"ALLOWED"`）。同じく auditd の syslog プラグインかカーネルのログから。プロファイル、操作、権限、プロセス、対象を `attrs` に。D-Bus の拒否も読む |
 | `readers/webscan` | helium-audit の Web 探査の自動遮断（`server/webscan`）。nginx が印を付けた要求（`webscan.log`）と、`webscan-ban` の遮断の登録（`webscan-ban.log`）。この遮断はカーネルのログに出ないので、ここからだけ数えられる |
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
-| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、遮断の検索（`blocks.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、監査の報告の受け口（`receive.rs`）、コマンド |
+| `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、遮断の検索（`blocks.rs`、`prior_use.rs`）、手動の遮断と解除（`control.rs`）、毎日の監査の結果（`findings.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、監査の報告の受け口（`receive.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
 | `ansible` | インストールの playbook。hell-mon 本体（ビルド、配置、設定、GeoIP、launchd か systemd への登録、ログの受け口）と、ログを送ってくるサーバーの側（rsyslog の転送）。`inventories/example-mac` は Mac 版の例（自分の inventory は git に入らない `inventories/local` などに置く）。下の「インストール」と「ログを送るサーバー」 |
-| `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）を取ってくるスクリプト |
+| `tools/fetch-geoip.sh` | 地図と国別の集計のための GeoIP データベース（DB-IP の City Lite）と、送信元の組織を引く ASN のデータベース（ASN Lite）を取ってくるスクリプト |
 | `tools/gen-demo-logs.py` | 画面を試すための、作りもののログを書き出すスクリプト |
 | `config.example.toml` | 設定の例。`config.toml` にコピーして使う |
 | `docs/config.md` | 設定ファイルの説明書。項目ごとの意味、既定の値、変えたあとに起動し直すもの |
-| `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログと例示用のアドレスで撮ってあり、評判のアイコンも作りものの値（VirusTotal は呼んでいない）。`blocks.jpg` は GeoIP のデータベースを入れずに撮ったので、国の列が空になっている |
+| `docs/images`、`docs/screenshots` | この README の図（SVG）と画面の写真。画面の写真は作りもののログと例示用のアドレスで撮ってあり、評判のアイコンも作りものの値（VirusTotal は呼んでいない）。`blocks.jpg` は GeoIP のデータベースを入れずに撮ったので、国の列が空になっている。`manual-block.jpg` も同じ理由で、国と組織が「分からない」になっている |
 
 読むログは `<フォルダ>/YYYY/MM/DD/<プログラム名>.log` の形で置かれたもの。1 行は `時刻 facility.severity タグ 本文` の形で、外枠を `crates/core` が分け、本文をプログラム名に合うリーダーが読む。この形のフォルダは、下の「ログを送るサーバー」の rsyslog の転送と受け口で作れる。hell-mon はこのフォルダを読むだけで、書き換えない。
 
-どのリーダーがどのファイルを読むかは、プログラム名（ファイル名）で決まる。Web サーバーのログはファイルに書かれるだけなので、転送するときにこの名前のタグを付ける（Ansible の `sources` は、決まった場所の nginx と Apache のログにはこのタグを自分で付ける。ほかのファイルは `logsource_files` の `tag` に書く）。SELinux の拒否は、auditd が動いているサーバーではカーネルのログに出ず `audit.log` に入るので、`logsource_auditd: true` で auditd の syslog プラグインから送る。
+どのリーダーがどのファイルを読むかは、プログラム名（ファイル名）で決まる。Web サーバーのログはファイルに書かれるだけなので、転送するときにこの名前のタグを付ける（Ansible の `sources` は、決まった場所の nginx と Apache のログにはこのタグを自分で付ける。ほかのファイルは `logsource_files` の `tag` に書く）。SELinux と AppArmor の拒否は、auditd が動いているサーバーではカーネルのログに出ず `audit.log` に入るので、`logsource_auditd: true` で auditd の syslog プラグインから送る。
 
 | プログラム名 | 読むリーダー |
 |---|---|
-| `kernel` | ファイアウォール、SELinux（カーネルに出た AVC） |
+| `kernel` | ファイアウォール、SELinux と AppArmor（カーネルに出た拒否） |
 | `sshd-session`、`sshd` | SSH のログイン（Ubuntu は `sshd-session`、RHEL 系は `sshd`） |
 | `sudo` | sudo |
 | `nginx-access` | nginx のアクセスログ |
 | `apache-access`、`httpd-access` | Apache のアクセスログ（Ubuntu の `/var/log/apache2/access.log`、RHEL 系の `/var/log/httpd/access_log`） |
 | `nginx-error`、`apache-error`、`httpd-error` | ModSecurity（エラーログの `ModSecurity:` の行だけ。ほかの行は数えない） |
-| `audisp-syslog` | SELinux（auditd の syslog プラグイン経由の AVC） |
+| `audispd`、`audisp-syslog` | SELinux と AppArmor（auditd の syslog プラグイン経由の拒否）。プラグインの facility を変えていれば `audispd`（`logsource_auditd: true` はこちら）、既定のままなら `audisp-syslog` になる。拒否でない記録は数えない |
 | `webscan`、`webscan-ban` | helium-audit の Web 探査の自動遮断 |
 
 nginx は、エラーログに書くパスの改行（URL の `%0A`）を逃がさない。このため、`nginx-error` から読む ModSecurity のイベントは、URL に改行を入れて行ごと偽れる。hell-mon は行の形を確かめるが、行ごと偽ったものは見分けられない。ルールの番号や説明も、`[unique_id "…"]` まで似せた文を要求に入れられると、偽のほうを読むことがある。遮断の根拠にするときは、同じ時刻のアクセスログ（`nginx-access`。改行は逃がされる）か、ModSecurity の監査ログと突き合わせる。
@@ -144,7 +148,7 @@ ansible-playbook install.yml -e hellmon_log_root=/path/to/logs -K     # Linux（
 
 1. 画面とバイナリをビルドして置く（Linux では、足りないビルドのパッケージも入れる）
 2. 設定ファイルを用意する。すでにあれば書き換えない。無ければ、リポジトリの `config.toml`（手で動かしていたときのもの）を写し、それも無ければ新しく作る
-3. GeoIP のデータベースを取ってきて、設定に `[geoip]` が無ければ足す
+3. GeoIP（国と都市）と ASN（組織）のデータベースを取ってきて、設定に `[geoip]` が無ければ足す
 4. 常駐させる（macOS は launchd、Linux は systemd）。`ingest --follow` と `serve` は落ちても起動し直される。GeoIP は月に 1 回（3 日の 4:20）新しくする
 5. `serve` が待ち受けるのを確かめて、画面の URL、トークンの作り方、Claude Code に登録するコマンドを表示する
 
@@ -284,7 +288,7 @@ hell-mon の受け口が使う名前は、ほかと重ならないものにし�
 1. rsyslog が無ければ入れる
 2. SELinux が有効なサーバー（RHEL 系）では、送り先のポートに `syslogd_port_t` の型を付ける（受け口と同じ）
 3. Web サーバーのログを探す（`logsource_web_logs: auto`）。nginx の `/var/log/nginx/access.log`・`error.log`、Apache の `/var/log/apache2/access.log`・`error.log`（Ubuntu 系）と `/var/log/httpd/access_log`・`error_log`（RHEL 系）のうち、あるものを送るファイルに足す。タグは [プログラム名の表](#フォルダの構成) のもの（`nginx-access`、`apache-error`、`httpd-access` など）。`logsource_files` に同じパスがあればそちらを使う。バーチャルホストごとのファイルなど、ほかの場所は `logsource_files` に同じタグで書く
-4. 転送の設定を `/etc/rsyslog.d/` に置く。journal とカーネルのログ（ufw・firewalld・nft の遮断、SELinux の拒否）のすべてと、送るファイルを、受け口へ TCP で送る。受け口が止まっているあいだはサーバーのディスクにためて、戻ったら順に送る
+4. 転送の設定を `/etc/rsyslog.d/` に置く。journal とカーネルのログ（ufw・firewalld・nft の遮断、SELinux と AppArmor の拒否）のすべてと、送るファイルを、受け口へ TCP で送る。受け口が止まっているあいだはサーバーのディスクにためて、戻ったら順に送る
 5. 置いた設定を `rsyslogd -N1` で確かめてから、rsyslog を起動し直す。誤りがあれば元に戻して止まり、起動し直さない
 6. `logsource_auditd: true` のサーバーでは、auditd の syslog プラグインを有効にする（元の設定は控えておく。RHEL 系では `audispd-plugins` が要る）
 7. ファイアウォールが拒否を記録しているかを見る。firewalld は既定で記録しない（`LogDenied=off`）ので、`logsource_firewalld_log_denied: unicast` を書くと `firewall-cmd --set-log-denied=unicast` で記録させる。書かなければ知らせるだけで変えない
@@ -354,6 +358,17 @@ hell-mon receive export <フォルダ>    # 監査ツールが読む形で書き
 
 hell-mon は同じマシンで動くので、マシンごと止まったときは知らせられない。Slack などへは送らない。
 
+### 毎日の監査の結果
+
+[`[audit]`](docs/config.md#audit) に `out` も書くと、毎日の流れが日ごとに書く結果（`<日付>/summary.json`）を、画面の「監査」、`/api/v1/audit/findings`、MCP の `get_audit_findings` で読める。同じフォルダに AI の見立ての入ったレポート（`<日付>/report-ai.md`）があれば、その本文も読める。書かなければ、どこにも出ない。
+
+- サーバーの弱い所の一覧なので、何も書かなければ管理者だけが読める。ほかの人にも見せるなら、`readers` にユーザー名を書く（`readers = ["guest"]`）。結果の一覧と AI の見立ての両方に、画面、API、MCP で同じように効く。読めない人の画面には入口が出ず、API と MCP は断る。ユーザーを 1 人も作っていないとき（このマシンの中からだけ使える）は、そのまま読める
+- 画面では、サーバーごとに重い順に並ぶ。既定は警告以上で、情報も見るなら「すべて」を押す。前の日に無かった問題には「新しい」の印が付き、無くなった問題は下に畳んである。日付は UTC
+- 見るたびに結果のファイルを読むだけで、データベースには入れず、書き換えない。パスワードやトークンらしい文字列は、もう 1 度隠してから出す
+- 「AI の見立て」を押すと、AI がその日の結果について書いた本文を読める。結論、前の回の申し送りの結果、起きたことの原因と判断、勧める対処、次の回への申し送りの順に並び、サーバーごとの表はその下に畳んである。AI の意見で推測を含み、問題の重さは決まった規則で判定したもの。`/api/v1/audit/report` と MCP の `get_audit_report` でも読める
+- 見立ては監査のあとに AI が書くので、朝のうちは「まだ無い」と出ることがある。レポートの中の文は文字としてだけ出し、リンクや画像、HTML にはしない。推移の図（`dashboard.svg`）は出さない
+- 見立てを書かせる操作と、問題を受け入れる（承認する）操作は、hell-mon には無い。hell-audit で扱う
+
 ### 受け口をやめる
 
 `uninstall.yml` で常駐を外してから、`hellmon_reports` を消して `install.yml` で入れ直す。
@@ -382,10 +397,10 @@ cd web && npm ci && npm run build && cd ..
 cargo build --release        # web/dist をバイナリに埋め込む
 ```
 
-`ingest --follow` と `serve` は別々のプロセスで動かす。`serve` はイベントと集計を読むだけで、データベースに書くのは VirusTotal で引いた評判の控えだけ（下の「送信元の評判」。API キーが無ければ何も書かない）。
+`ingest --follow` と `serve` は別々のプロセスで動かす。`serve` はイベントと集計を読むだけで、データベースに書くのは、VirusTotal で引いた評判の控え（下の「送信元の評判」。API キーがあるときだけ）、ユーザーとトークン、手動の遮断と解除の記録だけ。
 
 - どこまで読んだかはファイルごとに SQLite に覚えていて、次は続きから読む。イベント、集計、読んだ位置は 1 つのトランザクションで書くので、途中で止めても二重に入らない
-- リーダーが無いファイル（`audispd.log` など）は開かない。リーダーを足したあとで読ませれば、過去の分も先頭から取り込まれる
+- リーダーが無いファイル（`cron.log` など）は開かない。リーダーを足したあとで読ませれば、過去の分も先頭から取り込まれる
 - 読めなかった行は `parse_errors` に残し、取り込みは止めない
 - 元のログファイルは読み取り専用で開く。書き込みも、名前の変更も、削除もしない
 - rsyslog は同じ行が続くと `message repeated N times: [ … ]` の 1 行にまとめる。この行は中身を読み、同じイベントを N 件として保存する（時刻はまとめの行の時刻になる）
@@ -399,7 +414,8 @@ cargo build --release        # web/dist をバイナリに埋め込む
 | 概観 | `/` | いま届いているログの流れ、種類ごとの件数と前の期間との比較、件数の移り変わり、多い送信元、狙われた宛先ポート、曜日と時刻の傾向、遮断の流れ、新しいイベント |
 | 切り口 | `/?kind=sshd` など | 概観と同じ画面を、押した種類・ポート・項目で絞ったもの。種類を絞ると、その種類の項目（SSH のユーザー名、nginx のパスなど）の一覧が増える |
 | 地図 | `/map` | どこの国・都市から、どんな攻撃が来ているか。サーバーへ飛ぶ光で見せる（下の「地図」） |
-| 遮断 | `/blocks` | 遮断された IP アドレスの検索。個別か範囲か、遮断した日時、解除の予定、状態、理由（下の「遮断された IP」） |
+| 遮断 | `/blocks` | 遮断された IP アドレスの検索。個別か範囲か、遮断した日時、解除の予定、状態、理由（下の「遮断された IP」）。設定したときは、管理者がここと送信元のページから手動で遮断し、解除できる |
+| 監査 | `/audit` | 毎日の監査で見つかった、サーバーの問題と、AI の見立ての本文。設定したときに、管理者と、設定で決めたユーザーにだけ出る（上の「[毎日の監査の結果](#毎日の監査の結果)」） |
 | 送信元 | `/ip/<アドレス>` | 1 つの送信元の横顔。初めて見た時刻、種類ごとの件数、触ったポート、SSH で試したユーザー名、nginx で要求したパス |
 | イベント | `/events` | 条件に当てはまるイベントを 1 件ずつ。行を押すと項目と生の行を開く。「前後 5 分のすべてのログを見る」で、同じ時刻のほかのログと並べられる |
 
@@ -408,6 +424,8 @@ cargo build --release        # web/dist をバイナリに埋め込む
 ![1 つの送信元のページ](docs/screenshots/ip.png)
 
 - 送信元のアドレスの横には、国旗と国の名前が出る（多い送信元、イベントの一覧と詳細、遮断の流れ、いま届いているログ）。幅の狭い表では 2 文字の国コードになり、イベントの詳細には都市も出る。GeoIP のデータベースが無いとき（下の「地図」）は、国の欄が空になるだけでほかはそのまま動く
+- 送信元のページ、イベントの詳細、遮断の一覧には、アドレスを配っている組織の名前も出る。概観には「多い送信元の組織」が並び、押すとその組織から来たものだけに絞れる（下の「送信元の組織」）
+- 国や組織を引いたデータベースの出どころ（DB-IP なら `IP Geolocation by DB-IP` のリンク）を、どのページでもいちばん下に出す
 - イベントの一覧は 1 回に 500 件読み、下の「さらに古いイベントを読む」で続きを足す。送信元のページのイベントは 50 件ずつ
 - ログが 2 つ以上のホスト（サーバーや機器）から届いていると、上の帯に「すべてのホスト」の切り替えが出る。1 台を選ぶと、どの画面もそのホストだけになる（URL の `host=`）。すべてのときは、概観にホストごとの件数と移り変わりが、イベントの一覧にホストの列が出る
 
@@ -419,6 +437,12 @@ cargo build --release        # web/dist をバイナリに埋め込む
 - OS の「視差効果を減らす」が有効なら、動きを止める。明るいテーマと暗いテーマは OS の設定に従う
 - ログの中の文字列（ユーザー名、パス、User-Agent など）は外から来るので、画面は必ず文字として出し、HTML として解釈させない
 
+### ログが届かなくなったら知らせる
+
+ログを送る側、受け口、`hell-mon ingest` のどれかが止まると、画面の数字は動かなくなり、攻撃が無いのと見分けにくい。あるホストのログが 30 分（変えられる）届かなければ、画面の上（どのページでも）と `/api/v1/arrival`、MCP の `list_sources` で知らせる。届き始めれば消える。ログの少ないホストでは時間を延ばすか、見ないホストに足す（[`[arrival]`](docs/config.md#arrival)）。
+
+`serve` そのものやマシンごと止まったときは知らせられない。Slack などへは送らない。
+
 ### 遮断された IP
 
 ![遮断された IP の検索。行を押すと理由のもとになったログの中身が開く](docs/screenshots/blocks.jpg)
@@ -427,7 +451,7 @@ cargo build --release        # web/dist をバイナリに埋め込む
 
 | 項目 | 中身 |
 |---|---|
-| 状態 | 遮断中、期限切れ、手動で解除、登録し直し（期限の前にもう一度登録されたので、前の登録は途中で消えていた）、一覧で遮断 |
+| 状態 | 遮断中、期限切れ、手動で解除、登録し直し（期限の前にもう一度登録されたので、前の登録は途中で消えていた）、一覧で遮断。手動の遮断には、効いていない（サーバーが断った）と、効いたか分からない（答えが無かった）もある |
 | 範囲 | 個別（1 つのアドレス）、`/24`（IPv6 は `/64`）、一覧 |
 | 遮断日時、解除予定 | 解除予定は、遮断した時刻に遮断の長さを足したもの。手で解除していれば、その時刻も出す |
 | 理由 | Web の探査なら何回のどんな要求か、ポートの走査なら 1 つの送信元か範囲ごとか。行を押すと、要求されたパス、ModSecurity のルール、狙われたポート、もとになった送信元が開く |
@@ -438,10 +462,54 @@ cargo build --release        # web/dist をバイナリに埋め込む
 | ポートの走査（`portscan`） | 閉じたポートをいくつも試した送信元 | ある（既定 24 時間） |
 | スキャナーの一覧（`scanblock`） | 既知のスキャナーの一覧にあるアドレス | 無い |
 | 国の一覧（`geoblock`） | 一覧にある国のアドレス | 無い |
+| 手動（`manual`） | 管理者が画面から命じたもの（[手動で遮断し、解除する](#手動で遮断し解除する)） | ある（既定 24 時間、最長 7 日） |
 
 はじめは期限のある 2 つ（自動遮断）だけを出す。一覧による 2 つは登録の時刻がログに無いので、期間の中で通信を捨てた相手と、その件数、最初と最後の時刻を出す。
 
-この画面はログからの推定で、サーバーの nftables の今の中身は見ていない。
+#### 誤検知かもしれない遮断を探す
+
+遮断した相手が、その前の 7 日に正常に使えていたときは、理由の欄に印を付ける。検索の「誤検知かもしれないもの」を選ぶと、印の付いた遮断だけになり、「原因」に、WAF のルールとパスごとの遮断の数が多い順に出る。WAF の除外を決めるときは、ここから、どのルールがどのパスで正規の相手を止めたかを調べる。
+
+| 印 | 付くとき |
+|---|---|
+| 前から使えていた（`web`） | nginx か Apache への要求が 10 件以上成功していて（ステータス 200〜299）、失敗（400 以上）より多く、最初の成功が遮断の 1 時間以上前 |
+| 同じ /24 が使えていた（`web_net`） | ModSecurity が止めた要求で遮断した IPv4 のアドレスのうち、そのアドレスには上の記録が無く、同じ /24 の全体では上に当てはまる。いくつものアドレスから来るサービスのため |
+| SSH でログインできていた（`login`） | SSH のログインに成功していた |
+
+- 印は目安で、攻撃でないという意味ではない。攻撃者も正常な要求を送れるし、乗っ取られた正規の相手のこともある。hell-mon は、印だけを見て自分で遮断を外すことはしない（外すのは、管理者が押したときだけ）
+- 印が無くても誤検知のことはある（来たばかりの正規の相手や、アクセスログを hell-mon に送っていないサーバーなど）
+- ModSecurity のルールは、エラーログに書かれたものだけが分かる。点数の合計で止めるだけのルール（`949110`、`959100`）しか出ていないときは、サーバーの ModSecurity の監査ログで、もとのルールを確かめる
+- 「原因」は、新しい順に 200 件の遮断から数える。1 つの遮断に原因がいくつもあれば、それぞれに数える。要求が 1 万件より多い相手では、新しい 1 万件までを数える
+- 一覧による遮断（`scanblock`、`geoblock`）には付かない
+
+#### 手動で遮断し、解除する
+
+![手動で遮断する画面。前から正常に使えていた相手なので、確かめた印を付けるまで押せない](docs/screenshots/manual-block.jpg)
+
+管理者は、「遮断」と送信元のページの「手動で遮断する」から、相手を期限つきで遮断できる。遮断の行を開くと、手動の遮断は「この遮断を外す」、自動の遮断（`webscan`、`portscan`）は「自動遮断から外す」で外せる。設定に [`[manual_block]`](docs/config.md#manual_block) を書き、サーバーに hell-audit の role `hell_defense_manual` を入れたときだけ、ボタンが出る。
+
+| | |
+|---|---|
+| 使える人 | 画面にログインした管理者だけ。API のトークンと MCP（AI）からは、遮断も解除もできない |
+| 相手 | 1 つのアドレスか、`/24`（IPv6 は `/64`）。止めるのはサーバーに入ってくる通信だけ |
+| 長さ | 1 時間から 7 日。既定は 24 時間。過ぎるとサーバーが自分で外すので、hell-mon が止まっていても外れる |
+| 押す前に出すもの | 国、組織、いま効いている遮断、この 7 日に正常に使えていた記録。記録があれば、確かめた印を付けるまで押せない |
+| 遮断できない相手 | プライベートなアドレスや Tailscale などの特別な範囲、サーバーの「遮断しない相手」の一覧（`allow.txt`）にあるもの、命じている hell-mon 自身。サーバーの側でも必ず確かめる |
+| 自動遮断から外す | その相手を、選んだ長さ（1 から 24 時間）だけ自動遮断から外し続ける。そのあいだは攻撃されても自動では遮断されないので、誤検知だと確かめてから外す |
+| 外せないもの | 一覧による遮断（`scanblock`、`geoblock`）。サーバーの設定で変える。外したあとも一覧などが止めていれば、画面で知らせる |
+| 残る記録 | 誰が、いつ、なぜ遮断し、外したか。hell-mon のデータベース（消さない）と、サーバーのログの両方に残る。名前とメモは、画面にログインした管理者にだけ出す |
+
+仕組みは次のとおり。
+
+- 押したときだけ、`serve` がサーバーに SSH でつなぐ。ふだんはつながず、サーバーの側から聞きに来ることもないので、サーバーが増えても負荷は変わらない
+- SSH の鍵は、このためだけに作る。サーバーの側で鍵に強制コマンドを付けるので、この鍵でできるのは、期限つきの遮断、その解除、自動遮断から期限つきで外すことの 3 つだけ。シェル、ファイルの転送、ポートの転送はできず、つなげる接続元も決める
+- サーバーの答えを待って、効いたかどうかを出す。答えが無ければ「効いたか分からない」と出す。もう一度押してよい
+
+鍵か、hell-mon の管理者の画面を他人に使われると、上の上限の中で、勝手に遮断されたり、自動遮断から外されたりする。サーバーの側の上限（同時に 200 件、7 日、外すのは 20 件まで）が、その範囲を決めている。
+
+#### 推定で分からないこと
+
+この画面は、手動の遮断を除いてログからの推定で、サーバーの nftables の今の中身は見ていない。手動の遮断は、画面から命じた記録とサーバーの答えから出す。
 
 - 遮断の長さはログに書かれない。サーバーで 24 時間から変えているなら、設定ファイルの [`[blocks]`](docs/config.md#blocks) に同じ値を書く。Web の探査は、`webscan-ban` が起動し直したときに書く残り時間があれば、それに合わせる
 - 手での解除は、sudo のログに残った `nft delete element`（と `nft flush set`）から読む。root のシェルの中など、sudo のログに残らない解除は分からない
@@ -461,7 +529,7 @@ cargo build --release        # web/dist をバイナリに埋め込む
 地図と、国・都市を使う集計（下の「国と都市」）には GeoIP のデータベース（MaxMind DB 形式の `.mmdb`）が要る。無くてもほかの画面はそのまま動き、地図のページには入れ方の案内が出る。
 
 ```
-tools/fetch-geoip.sh        # DB-IP の City Lite を ~/Library/Application Support/hell-mon/geoip/（Linux は ~/.local/share/hell-mon/geoip/）に置く（リポジトリのフォルダで実行する。インストールの playbook を使ったなら要らない）
+tools/fetch-geoip.sh        # DB-IP の City Lite と ASN Lite を ~/Library/Application Support/hell-mon/geoip/（Linux は ~/.local/share/hell-mon/geoip/）に置く（リポジトリのフォルダで実行する。インストールの playbook を使ったなら要らない）
 ```
 
 ```toml
@@ -470,11 +538,20 @@ database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"
 # home = { lat = 35.68, lon = 139.76, label = "web1" }
 ```
 
-- [DB-IP の City Lite](https://db-ip.com/db/download/ip-to-city-lite) は登録もキーも要らず、月に 1 回新しくなる（CC BY 4.0。出どころを地図の下に出している）。MaxMind の GeoLite2 City も同じ形式なので、`GeoLite2-City.mmdb` を置いて `database` に書けば使える（こちらは都市の名前が日本語で出る。アカウントとライセンスキーが要る）
+- [DB-IP の City Lite](https://db-ip.com/db/download/ip-to-city-lite) は登録もキーも要らず、月に 1 回新しくなる（CC BY 4.0。出どころを画面の下に出している）。MaxMind の GeoLite2 City も同じ形式なので、`GeoLite2-City.mmdb` を置いて `database` に書けば使える（こちらは都市の名前が日本語で出る。アカウントとライセンスキーが要る）
 - ファイルを入れ替えると、動いている `serve` が 1 分ほどで読み直す。場所を引くのは集計のときなので、過去のイベントも新しいデータで引き直される
 - `home` は線が集まる先（サーバーの場所）。書かなければ、ファイアウォールのログでいちばん多い宛先アドレスから引く。ホストが複数あれば、ホストごとに宛先アドレスから引き、`[geoip.homes]` でホストごとに決められる。地図は送信元から、届いた先のホストの場所へそれぞれ線を引く
 - 場所はアドレスからの推定で、国はおおむね合うが、都市はずれることがある。VPN やクラウドを経由した攻撃は、その出口の場所になる
 - データベースは `serve` がメモリに読み込む（City Lite で 100 MB あまり）
+
+### 送信元の組織
+
+送信元のアドレスを配っているネットワーク（AS）の番号と、それを持つ組織の名前を出す。同じ事業者のアドレスを変えながら続く攻撃を 1 つにまとめて見たり、遮断した相手が自分の使っているサービスではないかを確かめたりするのに使う。
+
+- 名前はアドレスを配っている通信事業者やクラウドのもので、攻撃した人の名前ではない。借りたサーバーや乗っ取られた機器から来ていれば、その事業者の名前になる
+- [DB-IP の ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite)（CC BY 4.0、月に 1 回新しくなる）か MaxMind の GeoLite2 ASN で引く。`tools/fetch-geoip.sh` は `dbip-asn-lite.mmdb` を City と同じフォルダに置き、hell-mon は `[geoip] database` と同じフォルダのその名前のファイルを自分で見つけるので、設定は要らない。ほかの場所に置くときだけ `asn_database` に書く
+- ファイルが無ければ組織が出ないだけで、国も地図もそのまま動く。国のデータベースが無くても、組織だけで動く
+- 名前は登録した人が自由に書ける文字列なので、見えない文字を除き、200 文字までにして、文字としてだけ出す
 
 本物のログが無い場所で画面を試すには、作りもののログを使う:
 
@@ -613,8 +690,8 @@ hell-mon user add miru                  # 最初のユーザーは管理者 (adm
 
 | 役割 | できること |
 |---|---|
-| 管理者 (admin) | データを読む。自分のトークンとパスワード。ユーザーの管理 |
-| 閲覧者 (viewer) | データを読む。自分のトークンとパスワード |
+| 管理者 (admin) | データを読む。毎日の監査の結果を読む。手動の遮断と解除（画面のログインからだけ）。自分のトークンとパスワード。ユーザーの管理 |
+| 閲覧者 (viewer) | データを読む（毎日の監査の結果は、設定の `[audit] readers` に名前があるときだけ）。自分のトークンとパスワード |
 
 コマンドでも同じことができる（画面を使わないとき、パスワードを忘れたとき）:
 
@@ -639,7 +716,7 @@ hell-mon token remove claude --user miru
 - ユーザー、パスワード（Argon2id のハッシュ）、トークン（SHA-256）、セッション（id の SHA-256）は `database` の SQLite に入る。パスワードとトークンそのものはどこにも残らず、ログにも出ない
 - 画面のセッションは、最後に使ってから 30 日か、ログインから 90 日の早いほうで切れる。`serve` を再起動してもログインしたまま
 - コマンドで変えたこと（ユーザー、トークン）は、動いている `serve` にもすぐに効く。再起動は要らない
-- アカウントとユーザーの管理は、画面のログインからだけできる。MCP に渡したトークンが漏れても、パスワードやほかのトークンは変えられない
+- アカウントとユーザーの管理、手動の遮断と解除は、画面のログインからだけできる。MCP に渡したトークンが漏れても、パスワードやほかのトークンは変えられず、遮断も解除もできない
 
 ### パスワードの決まり
 
@@ -666,9 +743,9 @@ hell-mon token remove claude --user miru
 
 ## REST API
 
-`/api/v1` の下にある。データを返すものはどれも GET だけで、読み取り専用。画面も同じ API を使っている。
+`/api/v1` の下にある。データを返すものはどれも GET だけで、トークンで使える入口はどれも読み取り専用。画面も同じ API を使っている。
 
-地図のデータは `/api/v1/geo/map`（場所ごとの件数。期間と絞り込みはほかと同じ）と `/api/v1/geo/lookup?ips=…`（アドレスの場所）で読める。国別の数字は `/aggregate` でも取れる（`group_by=country` や `filter=country:CN`。下の「国と都市」）。
+地図のデータは `/api/v1/geo/map`（場所ごとの件数。期間と絞り込みはほかと同じ）と `/api/v1/geo/lookup?ips=…`（アドレスの場所 `places` と組織 `networks`）で読める。国別の数字は `/aggregate` でも取れる（`group_by=country` や `filter=country:CN`。下の「国と都市」）。
 
 文書は `serve` を動かして `http://127.0.0.1:8317/api/docs/` を開くと読め、その場で試せる（右上の「Authorize」にトークンを入れる）。OpenAPI の定義は `/api/v1/openapi.json`。どちらも認証なしで読める。
 
@@ -678,20 +755,24 @@ hell-mon token remove claude --user miru
 |---|---|
 | `/summary` | 件数の合計、送信元アドレスの数、種類と動きごとの件数、ホストごとの件数。それぞれ直前の同じ長さの期間の値も返す |
 | `/aggregate` | 汎用の集計。`group_by`（3 つまで、カンマ区切り）、`bucket`（`auto` か秒数。付けると時系列）、`metric`（`count` か `unique_src_ips`）、`limit` |
-| `/blocks` | 遮断された IP アドレスの検索（新しい順）。`ip`（アドレス、範囲、先頭の部分）、`mechanism`（`auto`、`all` か、仕組みをカンマ区切り。既定は `auto`）、`scope`（`address` / `net` / `list`）、`status`（`active` / `expired` / `lifted` / `replaced` / `listed`）、`host`、`country`、`limit`（最大 1000）、`offset`（前の結果の `next_offset`）。`filter` は使えない。意味は上の「[遮断された IP](#遮断された-ip)」 |
+| `/blocks` | 遮断された IP アドレスの検索（新しい順）。`ip`（アドレス、範囲、先頭の部分）、`mechanism`（`auto`、`all` か、仕組みをカンマ区切り。既定は `auto`）、`scope`（`address` / `net` / `list`）、`status`（`active` / `expired` / `lifted` / `replaced` / `listed` / `failed` / `unknown`）、`host`、`country`、`prior_use`（`true` なら、[誤検知かもしれない遮断](#誤検知かもしれない遮断を探す)だけ。`causes` に原因を数えて返す）、`limit`（最大 1000）、`offset`（前の結果の `next_offset`）。`filter` は使えない。意味は上の「[遮断された IP](#遮断された-ip)」 |
+| `/blocks/control` | 手動で遮断する前に相手を確かめる（GET、`target`）。`/block`、`/unblock`、`/release`（POST）で、遮断、手動の遮断の解除、自動遮断から外すことを命じる。[`[manual_block]`](docs/config.md#manual_block) を書いたときだけ（無ければ 404）。画面にログインした管理者だけが使え、トークンでは 403 |
 | `/events` | イベントの一覧（新しい順）。`limit`（最大 1000）と `cursor`（前の結果の `next_cursor`） |
 | `/events/{id}` | 1 件のイベント |
 | `/entities/ip/{ip}` | 送信元の横顔 |
 | `/sources` | 絞り込みに使える列、リーダーと `attrs` の項目の宣言、取り込みの進み具合、ホストの一覧、読めなかった行 |
 | `/hosts` | ログを送ってきたホストの一覧。ホストごとの件数と、いちばん古いイベントと新しいイベントの時刻（新しい時刻が古いホストは、ログが届かなくなっているかもしれない） |
+| `/arrival` | ログが届かなくなっていないか。届いていないホストと、知らせる文（[`[arrival]`](docs/config.md#arrival) で見張りを切っていれば `null`） |
 | `/audit` | 毎日の監査が止まっていないか（[`[audit]`](docs/config.md#audit) を書いたときだけ。無ければ `null`） |
+| `/audit/findings` | 毎日の監査の結果（[`[audit]`](docs/config.md#audit) の `out` を書いたときだけ。無ければ `null`）。サーバーごとの問題を重い順に返す。`date`（`2026-12-02`。省くといちばん新しい日）。管理者と、`[audit] readers` のユーザーだけが読め、ほかの人には 403 を返す。絞り込みと期間は使えない |
+| `/audit/report` | 毎日の監査の、AI の見立ての本文。見立て（`opinion`）と、レポートのほかの部分（`rest`）を、見出し、段落、表、一覧の並びで返す。見立てが無い日は `message` に理由が入る。`date` と読める人は `/audit/findings` と同じ |
 | `/stream` | 新しく保存されたイベント（Server-Sent Events）。1 秒に 1 回まで、1 回に 200 件まで |
 | `/session` | 画面のログイン（GET で状態、POST でログイン、DELETE でログアウト） |
 
 - 期間: `range=24h`（`m` / `h` / `d`。今までの長さ）か、`from` と `to`（UNIX 時刻の秒）。既定は `range=24h`
 - 絞り込み: `filter` に式を書く（下）。画面が使っている項目ごとの指定（`kind=sshd`、`attr.status=404`、`q=文字列` など）も使え、両方あればすべてを満たすものが残る
 - ホスト: `host=web1` で 1 台に絞る。`group_by=host` でホストごとに分ける。ホストは事前集計の表にあるので速い
-- 切り口（`group_by`）: `host`、`kind`、`action`、`src_ip`、`dst_port`、`proto`、`severity`、`dst_ip`、`attr.<項目>`、`country`、`city`
+- 切り口（`group_by`）: `host`、`kind`、`action`、`src_ip`、`dst_port`、`proto`、`severity`、`dst_ip`、`attr.<項目>`、`country`、`city`、`asn`、`org`
 - 件数は事前集計の表から読む。期間が 48 時間以内なら `rollup_1m`、90 日以内なら `rollup_1h`、それより長ければ `rollup_1d`。`attrs` の項目や `severity` などを使ったときだけ `events` を読む（応答の `table` に読んだ表が入る）
 - 1 時間や 1 日の表は、期間にまるごと入る区間だけを読み、端の半端は細かい表から足す。期間が時や日の境目にそろっていなくても、件数は `events` を数えたものと合う（1 分より細かい端だけは、1 分の境目に切り下げる）
 - 知らない項目や形の違う値は 400、トークンが無いか違えば 401 で断り、`{"error": {"status": 400, "message": "…"}}` を返す
@@ -716,10 +797,11 @@ curl -G -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8317/api/v1/aggregate
 | `raw:"Failed password"` | 生の行に含まれる文字列 |
 | `attr.status:404`、`attr.user:root` | リーダーごとの項目（`/sources` の `fields`） |
 | `country:CN`、`country:!JP` | 送信元の国（ISO 3166-1 の 2 文字。大文字でも小文字でもよい） |
+| `org:"Example Hosting"`、`org:example*`、`asn:AS64500` | 送信元のアドレスを配っている組織の名前（大文字と小文字は区別しない）と、AS 番号 |
 | `city:Amsterdam`、`city:Ams*` | 送信元の都市の名前（大文字と小文字は区別しない） |
 | `kind:sshd (action:login_fail OR action:invalid_user)` | 並べて書くと AND。強さは NOT、AND、OR の順 |
 
-- 項目: `source`、`kind`、`action`、`severity`、`host`、`src_ip`、`src_port`、`dst_ip`、`dst_port`、`proto`、`raw`、`attr.<名前>`、`country`、`city`
+- 項目: `source`、`kind`、`action`、`severity`、`host`、`src_ip`、`src_port`、`dst_ip`、`dst_port`、`proto`、`raw`、`attr.<名前>`、`country`、`city`、`asn`、`org`
 - 空白や `(` `)` を含む値は `"…"` で囲む。中の `"` と `\` は `\` を前に置く
 - `kind`、`action`、`src_ip`、`dst_port`、`proto` だけの式は事前集計の表から読むので速い。ほかの項目が入ると `events` を読む
 - 値はすべて SQL にバインドして渡すので、式から SQL は組み立てられない
@@ -744,6 +826,20 @@ curl -G http://127.0.0.1:8317/api/v1/aggregate --data-urlencode 'range=7d' \
 - 国や都市にまとめ直すときに読む行は 200,000 行まで（送信元と、ほかの切り口、時系列なら区間の組）。超えたら数字を返さずに 400 で断るので、期間を短くするか `bucket` を長くする
 - 場所はアドレスからの推定（上の「地図」の注意と同じ）
 
+送信元の組織の `org`（名前）と `asn`（AS 番号）も、同じように絞り込みの式と切り口に使える。
+
+```
+# 組織ごとの遮断の件数 (AS 番号つき)
+curl -G http://127.0.0.1:8317/api/v1/aggregate --data-urlencode 'range=7d' \
+  --data-urlencode 'group_by=org,asn' --data-urlencode 'filter=action:drop'
+# ある組織のネットワークから来た SSH
+curl -G http://127.0.0.1:8317/api/v1/events --data-urlencode 'range=7d' \
+  --data-urlencode 'filter=kind:sshd AND org:"Example Hosting"'
+```
+
+- `asn` は `AS64500` でも `64500` でも書け、切り口の値は数になる。`org` は大文字と小文字を区別せず、末尾の `*` で先の部分だけを比べられる。同じ名前で番号が違うネットワークは、`org` でまとめると 1 つになる
+- ASN のデータベースが無いと 400 になる（`/sources` の `asn` が null なら無い）。数え方と行の上限は国と都市と同じ
+
 ## MCP サーバー
 
 AI（Claude など）が、画面や REST API と同じ集計を自分で問い合わせるための入口。「今日は何が起きた?」「この IP は何をした?」のように聞くと、AI がツールを呼んで調べる。ツールはどれも読むだけで、ログにもイベントにも書かない（データベースに書くのは、`lookup_ip` などが VirusTotal で引いた評判の控えだけ）。
@@ -761,17 +857,22 @@ AI（Claude など）が、画面や REST API と同じ集計を自分で問い�
 | `aggregate` | 自由な集計。`group_by` で多い順の上位、`bucket` を付けると時系列（`t` は区間の始まりを UTC の時刻で返す）。`metric` は `count` か `unique_src_ips`。`limit` で切って続きがあるときは、結果の `truncated` に書く |
 | `search_events` | 条件に当てはまるイベントを新しい順に 1 件ずつ。既定 50 件、最大 1000 件（結果の長さの上限に収まる分まで）。続きは `next_cursor` で読む。`include_raw=false` で生の行を省ける |
 | `search_blocks` | 遮断された IP アドレスの検索。個別か範囲か、遮断した時刻、解除の予定、状態、理由。既定 50 件、最大 1000 件。引数は REST API の `/blocks` と同じで、続きは `next_offset` で読む |
-| `lookup_ip` | 1 つの送信元の横顔。初めて見た時刻と最後に見た時刻、種類と動きごとの件数、触った宛先ポート、時間ごとの件数、新しいイベント 10 件、国と都市 |
+| `get_audit_findings` | 毎日の監査の結果。サーバーごとの状態と、見つかった問題を重い順に。`severity`（既定は `warning` 以上）、`host`、`date` で絞る。既定 50 件、最大 1000 件で、続きは `next_offset` で読む。管理者と、`[audit] readers` のユーザーのトークンだけが使える（標準入出力の `hell-mon mcp` は、そのマシンで設定と結果のファイルを読める人が使える） |
+| `get_audit_report` | 毎日の監査の、AI の見立ての本文。上から 1 行ずつの並び（`lines`）で返す。`date` で日を選び、長いときの続きは `next_offset` で読む。使える人は `get_audit_findings` と同じ |
+| `lookup_ip` | 1 つの送信元の横顔。初めて見た時刻と最後に見た時刻、種類と動きごとの件数、触った宛先ポート、時間ごとの件数、新しいイベント 10 件、国と都市、組織 |
 | `geo_summary` | 国別の集計。国ごとの件数、送信元アドレスの数、種類と動きの内訳を多い順に。`country` に国コードを付けると、その国の都市ごとの件数、件数の多い送信元、狙われた宛先ポート |
-| `list_sources` | ログの種類と項目、絞り込みに使える列、式の書き方、取り込みの進み具合、ホストの一覧（`hosts`）、毎日の監査が止まっていないか（`audit`。設定したときだけ）。AI が最初に呼ぶ |
+| `list_sources` | ログの種類と項目、絞り込みに使える列、式の書き方、取り込みの進み具合、ホストの一覧（`hosts`）、ログが届かなくなっていないか（`arrival`）、毎日の監査が止まっていないか（`audit`。設定したときだけ）。AI が最初に呼ぶ |
 
 - 期間は `range`（`24h`、`7d` など）か、`from` と `to`（RFC 3339 か UNIX 時刻の秒）。`to` を省くと今まで。既定は `24h`
 - 引数の型のゆれは受ける。秒数や UNIX 時刻、`limit` は数でも文字列でもよく、`group_by` は並びでも `"kind,action"` のような 1 つの文字列でもよい（AI はどちらの形でも渡してくる）
 - `filter` は REST API と同じ式（上の「絞り込みの式」）。同じ条件なら、画面、REST API、MCP は同じ数字を返す
 - 送信元の評判が付く。`lookup_ip` の `reputation` に、画面と同じ赤・黄・緑の 3 段（`level`: `red` / `yellow` / `green`）と VirusTotal のページへの `link` が入る（覚えていなければそのときに VirusTotal へ問い合わせる）。`get_summary` の上位の送信元には `reputation`、`search_events` のイベントには `src_reputation` が、覚えているものにだけ付く。設定は上の「送信元の評判」と同じで、`hell-mon mcp` も同じ設定を読む
-- 遮断について聞ける（「この IP は遮断されている?」「いつ解除される?」「なぜ遮断された?」）。`search_blocks` が、画面の「遮断」と同じ検索をする
+- 手動の遮断も `search_blocks` で見えるが、遮断と解除はできない。命じた人の名前とメモも渡さない
+- 遮断について聞ける（「この IP は遮断されている?」「いつ解除される?」「なぜ遮断された?」「誤検知で遮断したものは無い?」）。`search_blocks` が、画面の「遮断」と同じ検索をする
+- 毎日の監査の結果について聞ける（「直すべき問題は?」「昨日から増えた問題は?」）。`get_audit_findings` が、画面の「監査」と同じ結果を読む。「AI は何を勧めている?」には、`get_audit_report` が見立ての本文を読む
 - サーバーごとに聞ける（「web1 には何が来ている?」）。`filter` に `host:web1` を書くと 1 台に絞り、`aggregate` の `group_by` に `host` を使うとホストごとに分かれる。`get_summary` の `hosts` はホストごとの件数
 - 国別に聞ける（「どこの国から来ている?」「中国からは何を狙われている?」）。`geo_summary` のほか、どのツールでも `filter` に `country:CN` や `city:Amsterdam` を書け、`aggregate` の `group_by` に `country` と `city` を使える。`get_summary` には上位の国、`search_events` のイベントには `src_country` と `src_city` が付く。設定ファイルの `[geoip] database` が要り（上の「地図」）、`hell-mon mcp` も同じ設定を読む。無いときは `geo_summary` が「データベースが無い」と答える
+- 組織でも聞ける（「どの事業者のネットワークから多く来ている?」）。`filter` に `org:"Example Hosting"` や `asn:AS64500`、`aggregate` の `group_by` に `org` と `asn` を使える。`get_summary` には上位の組織（`top_orgs`）、`lookup_ip` には `network`、`search_events` のイベントには `src_asn` と `src_org` が付く
 - リソース: `hellmon://sources`（`list_sources` と同じ中身）と `hellmon://filter-syntax`（式の書き方）
 - プロンプト: `daily_report`（期間の日報を書かせる。引数は `range`）と `investigate_ip`（1 つの送信元を調べさせる。引数は `ip`）
 - 1 回の結果は既定で 50,000 文字まで（ファイアウォールのイベントで約 75 件、`include_raw=false` なら約 140 件）。それを超える分は切り、切ったことと続きの読み方を結果に書く。生の行は 1 行 2,000 文字まで、`aggregate` の切り口の値は 1 つ 1,000 文字まで（`\u` の形で書く文字は、書いた長さで数える）
@@ -856,6 +957,7 @@ curl -s http://127.0.0.1:8317/mcp \
 | `parse_errors` | 読めなかった行と理由 |
 | `checkpoints` | ファイルごとの読み終えた位置 |
 | `ip_reputation` | VirusTotal で引いた送信元アドレスの評判（`red` / `yellow` / `green` か、記録なし）と、引いた時刻 |
+| `block_orders` | 画面から命じた遮断と解除。いつ、誰が、どのサーバーの、どの相手に、何時間、なぜ、と、サーバーの答え。消さない |
 | `vt_requests` | VirusTotal に問い合わせた時刻。1 分と 1 日の回数の上限を守るために数える |
 
 `kind` と `action`:
@@ -869,6 +971,7 @@ curl -s http://127.0.0.1:8317/mcp \
 | `apache_access` | `request` |
 | `modsecurity` | `block`（遮断）、`detect`（検知だけ） |
 | `selinux` | `denied` |
+| `apparmor` | `denied`（止めた）、`allowed`（complain のプロファイルなので、記録だけして通した） |
 | `webscan` | 印そのまま: `probe`（無いものを探すパス）、`trap`（そのサーバーに無い機器やアプリのパス）、`bad`（壊れた要求）、`waf`（ModSecurity が止めた）、`attack`（ModSecurity が重大な攻撃として止めた） |
 | `webscan_ban` | `ban`（送信元の登録。IPv6 は /64）、`ban_net`（/24 ごと）、`restore`（起動し直して戻した登録）、`skip`（Tailscale・許可リストなどで登録しない）、`start`、`error` |
 | `fortigate` | traffic は `drop`（deny）か `allow`。ほかの種類は FortiGate の action の値そのまま |
@@ -944,4 +1047,4 @@ MIT か Apache-2.0 の、使う人が選んだ方（[LICENSE-MIT](LICENSE-MIT)�
 ほかから取り込んでいるもの:
 
 - 画面に入れている国旗のフォント（[country-flag-emoji-polyfill](https://github.com/talkjs/country-flag-emoji-polyfill) の Twemoji Country Flags）（MIT）は、Mozilla の [Twemoji Mozilla](https://github.com/mozilla/twemoji-colr) の一部で、絵は Twemoji（Copyright Twitter, Inc. and other contributors、CC BY 4.0）
-- GeoIP のデータベースはリポジトリにもバイナリにも入れていない。`tools/fetch-geoip.sh` が取ってくる DB-IP の City Lite は CC BY 4.0 で、地図の下に出どころを出している
+- GeoIP のデータベースはリポジトリにもバイナリにも入れていない。`tools/fetch-geoip.sh` が取ってくる DB-IP の City Lite と ASN Lite は CC BY 4.0 で、画面の下に出どころを出している

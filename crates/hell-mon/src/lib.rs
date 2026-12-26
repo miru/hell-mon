@@ -7,7 +7,10 @@
 //! - [`filter`] — 絞り込みの式 (`action:drop AND dst_port:22`)
 //! - [`geo`] — 送信元アドレスから国と都市を引く (GeoIP)
 //! - [`blocks`] — 遮断されたアドレスの検索 (個別か範囲か、解除の予定、理由)
+//! - [`control`] — 画面からの手動の遮断と解除 (押したときだけ SSH で命じる)
+//! - [`arrival`] — ログが届かなくなっていないかを見る
 //! - [`audit`] — 毎日の監査 (hell-audit) が止まっていないかを見る
+//! - [`findings`] — 毎日の監査の結果を読む (管理者だけに見せる)
 //! - [`auth`] — API のトークンと、画面のログイン
 //! - [`query`] — 集計と検索の問い合わせ (画面、API、MCP が共通で使う)
 //! - [`receive`] — 監査されるサーバーの報告の受け口 (別のプロセス、別のデータベース)
@@ -16,17 +19,22 @@
 //! - [`web`] — 画面と REST API を配る HTTP サーバー
 //! - [`mcp`] — AI が問い合わせる MCP サーバー (stdio と `/mcp`)
 
+pub mod arrival;
 pub mod attempts;
 pub mod audit;
 pub mod auth;
 pub mod blocks;
 pub mod config;
+pub mod control;
 pub mod filter;
+pub mod findings;
 pub mod geo;
 pub mod ingest;
 pub mod mcp;
+pub mod prior_use;
 pub mod query;
 pub mod receive;
+pub mod report;
 pub mod reputation;
 pub mod source;
 pub mod store;
@@ -82,6 +90,7 @@ fn with_definitions(
         .with(hell_mon_reader_nginx::ApacheAccessParser)
         .with(hell_mon_reader_modsecurity::ModSecurityParser)
         .with(hell_mon_reader_selinux::SelinuxParser)
+        .with(hell_mon_reader_apparmor::AppArmorParser)
         .with(hell_mon_reader_webscan::WebscanParser)
         .with(hell_mon_reader_webscan::WebscanBanParser);
     // 自分で書いた定義を先に。同じ id の組み込みの定義は入れない

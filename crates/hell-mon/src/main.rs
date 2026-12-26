@@ -275,6 +275,8 @@ async fn main() -> Result<()> {
             let config = Config::load(&Config::locate(config))?;
             let parsers = hell_mon::parsers(&config)?;
             let audit = config.audit_watch();
+            let findings = config.audit_reports();
+            let arrival = config.arrival_watch();
             let listen = if listen.is_empty() {
                 config.server.listen.clone()
             } else {
@@ -294,6 +296,10 @@ async fn main() -> Result<()> {
             } else {
                 let users = auth.users().await?;
                 tracing::info!("ユーザー {} 人で認証する", users.len());
+                let readers = findings.iter().flat_map(|f| &f.readers);
+                for name in readers.filter(|name| !users.iter().any(|u| u.name == **name)) {
+                    tracing::warn!("[audit] readers の {name} という名前のユーザーはいない");
+                }
                 if users.iter().all(|u| !u.has_password || u.disabled) {
                     tracing::warn!(
                         "パスワードのあるユーザーがいないので、画面にはログインできない。\
@@ -335,8 +341,11 @@ async fn main() -> Result<()> {
                 .into_iter()
                 .map(|(host, h)| (host, to_home(h)))
                 .collect();
-            let geo =
-                Arc::new(hell_mon::geo::Geo::open(config.geoip.database, home).with_homes(homes));
+            let geo = Arc::new(
+                hell_mon::geo::Geo::open(config.geoip.database, home)
+                    .with_asn(config.geoip.asn_database)
+                    .with_homes(homes),
+            );
             let queries = hell_mon::query::Queries::new(store.pool().clone())
                 .with_geo(geo.clone())
                 .with_block_hours(config.blocks.hours());
@@ -348,8 +357,19 @@ async fn main() -> Result<()> {
                 tracing::info!("VirusTotal で送信元の評判を引く");
                 tokio::spawn(reputation.clone().run_auto(queries.clone()));
             }
+            let control = match config.manual_block {
+                Some(settings) => {
+                    let control = hell_mon::control::Control::new(store.pool().clone(), settings);
+                    control.recover().await?;
+                    Some(Arc::new(control))
+                }
+                None => None,
+            };
             let state = hell_mon::web::AppState {
+                control,
+                arrival,
                 audit,
+                findings,
                 queries,
                 reputation,
                 parsers: Arc::new(parsers),
@@ -367,8 +387,13 @@ async fn main() -> Result<()> {
             let parsers = hell_mon::parsers(&config)?;
             let store = SqliteStore::open(&config.database).await?;
             let audit = config.audit_watch();
-            // 国と都市を答えるために、画面と同じ GeoIP のデータベースを読む
-            let geo = Arc::new(hell_mon::geo::Geo::open(config.geoip.database, None));
+            let findings = config.audit_reports();
+            let arrival = config.arrival_watch();
+            // 国と都市、組織を答えるために、画面と同じデータベースを読む
+            let geo = Arc::new(
+                hell_mon::geo::Geo::open(config.geoip.database, None)
+                    .with_asn(config.geoip.asn_database),
+            );
             let server = hell_mon::mcp::HellMonMcp::new(
                 hell_mon::query::Queries::new(store.pool().clone())
                     .with_geo(geo)
@@ -379,7 +404,9 @@ async fn main() -> Result<()> {
                 store.pool().clone(),
                 config.virustotal.settings(),
             )))
+            .with_arrival(arrival)
             .with_audit(audit)
+            .with_findings(findings)
             .with_max_output_chars(config.mcp.max_output_chars);
             hell_mon::mcp::serve_stdio(server).await?;
         }

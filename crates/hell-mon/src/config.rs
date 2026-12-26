@@ -8,8 +8,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
+use crate::arrival::{ArrivalWatch, MINUTES_RANGE};
 use crate::audit::AuditWatch;
+use crate::auth::valid_name;
 use crate::blocks::{BlockHours, HOURS_RANGE};
+use crate::findings::AuditReports;
 use crate::reputation::{Secret, Settings, API_KEY_ENV};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -37,6 +40,98 @@ pub struct Config {
     pub receive: Option<Receive>,
     /// 書いたときだけ、毎日の監査が止まっていないかを見る
     pub audit: Option<Audit>,
+    #[serde(default)]
+    pub arrival: Arrival,
+    /// 書いたときだけ、画面から手動で遮断し、解除できる
+    pub manual_block: Option<ManualBlock>,
+}
+
+/// 画面からの手動の遮断と解除。押したときだけ、サーバーに SSH で命じる。
+/// サーバーの側は hell-audit の `hell_defense_manual`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManualBlock {
+    /// 命じるためだけに作った秘密鍵。持ち主だけが読めるようにしておく (chmod 600)。
+    /// 先頭の `~/` はホームに置き換える
+    pub key: PathBuf,
+    /// サーバーのホスト鍵を書いたファイル。ここに無い鍵のサーバーにはつながない。
+    /// 先頭の `~/` はホームに置き換える
+    pub known_hosts: PathBuf,
+    /// 命じられるサーバー。キーはログのホスト名 (`[manual_block.hosts.web1]`)
+    pub hosts: BTreeMap<String, ControlHost>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlHost {
+    /// つなぐ先のアドレスか名前
+    pub address: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default = "default_ssh_user")]
+    pub user: String,
+}
+
+fn default_ssh_port() -> u16 {
+    22
+}
+
+fn default_ssh_user() -> String {
+    "hell-block".into()
+}
+
+impl ManualBlock {
+    /// ssh の引数にするので、別の意味に読まれるものを断る
+    fn check(&self) -> Result<()> {
+        for (name, path) in [("key", &self.key), ("known_hosts", &self.known_hosts)] {
+            let text = path.to_str().unwrap_or_default();
+            // ssh は % と $ を置き換え、引用符と \ を特別に読む
+            let special = |c: char| matches!(c, '"' | '\'' | '\\' | '%' | '$') || c.is_control();
+            if !path.is_absolute() || text.is_empty() || text.contains(special) {
+                bail!("[manual_block] {name} は / か ~/ で始まる場所にする (引用符、\\、%、$ は使えない)");
+            }
+        }
+        if self.hosts.is_empty() {
+            bail!("[manual_block.hosts] に、命じるサーバーを 1 つは書く");
+        }
+        for (name, host) in &self.hosts {
+            let plain = |text: &str, more: &str| {
+                text.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && text.len() <= 253
+                    && text
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+            };
+            let address = &host.address;
+            if address.parse::<std::net::IpAddr>().is_err() && !plain(address, ".-") {
+                bail!("[manual_block.hosts.{name}] address はアドレスか名前で書く");
+            }
+            if !plain(&host.user, "._-") || host.port == 0 {
+                bail!("[manual_block.hosts.{name}] user は英数字と . _ -、port は 1 から 65535");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// ログが届かなくなっていないかを見る。書かなくても、既定の値で見る
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Arrival {
+    /// あるホストのログがこの分数を過ぎても届かなければ、画面と MCP で知らせる。
+    /// 0 なら見張らない。43200 (30 日) まで
+    pub max_silent_minutes: u32,
+    /// 見なくてよいホスト (やめたサーバーや、めったにログを出さない機器)
+    pub ignore_hosts: Vec<String>,
+}
+
+impl Default for Arrival {
+    fn default() -> Self {
+        Arrival {
+            max_silent_minutes: 30,
+            ignore_hosts: Vec::new(),
+        }
+    }
 }
 
 /// 毎日の監査 (hell-audit の `tools/daily-audit.sh`) が止まっていないかを見る
@@ -48,6 +143,12 @@ pub struct Audit {
     /// 最後に終わってからこの時間を過ぎたら、止まったとみなす。1 から 8760
     #[serde(default = "default_audit_hours")]
     pub max_age_hours: u32,
+    /// 監査の結果が日ごとに入る `<HELL_AUDIT_HOME>/out`。書けば、管理者と `readers` のユーザーが
+    /// 画面、REST API、MCP で結果を読める。先頭の `~/` はホームに置き換える
+    pub out: Option<PathBuf>,
+    /// 監査の結果を、管理者のほかに読めるユーザーの名前。書かなければ管理者だけ
+    #[serde(default)]
+    pub readers: Vec<String>,
 }
 
 /// 1 日 1 回に、半日の余裕
@@ -193,13 +294,16 @@ impl Blocks {
     }
 }
 
-/// 送信元アドレスから国と都市を引くためのデータベース (地図に使う)
+/// 送信元アドレスから国と都市 (地図に使う)、組織を引くためのデータベース
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct GeoIp {
     /// MaxMind DB 形式 (`.mmdb`) の City データベース。GeoLite2 City か DB-IP City Lite。
     /// 書かなければ地図は出ない。先頭の `~/` はホームに置き換える
     pub database: Option<PathBuf>,
+    /// 組織 (AS 番号と名前) を引く ASN のデータベース。GeoLite2 ASN か DB-IP ASN Lite。
+    /// 書かなければ `database` と同じフォルダの `dbip-asn-lite.mmdb`
+    pub asn_database: Option<PathBuf>,
     /// 地図で線が集まる先 (サーバーのある場所)。`homes` に書いていないホストはここに集まる。
     /// どちらにも書かなければ、そのホストでいちばん多い宛先アドレスから引く
     pub home: Option<HomeConfig>,
@@ -366,11 +470,28 @@ pub struct Pipeline {
 }
 
 impl Config {
+    /// ログが届いているかの見張り。`max_silent_minutes = 0` なら見ない
+    pub fn arrival_watch(&self) -> Option<ArrivalWatch> {
+        (self.arrival.max_silent_minutes > 0).then(|| ArrivalWatch {
+            max_silent_minutes: self.arrival.max_silent_minutes,
+            ignore_hosts: self.arrival.ignore_hosts.clone(),
+        })
+    }
+
     /// 毎日の監査の見張り。`[audit]` が無ければ見ない
     pub fn audit_watch(&self) -> Option<AuditWatch> {
         self.audit.as_ref().map(|a| AuditWatch {
             last_run: a.last_run.clone(),
             max_age_hours: a.max_age_hours,
+        })
+    }
+
+    /// 監査の結果。`[audit] out` が無ければ見せない
+    pub fn audit_reports(&self) -> Option<AuditReports> {
+        let audit = self.audit.as_ref()?;
+        Some(AuditReports {
+            out: audit.out.clone()?,
+            readers: audit.readers.clone(),
         })
     }
 
@@ -427,8 +548,17 @@ impl Config {
             tls.cert = expand_home(&tls.cert);
             tls.key = expand_home(&tls.key);
         }
-        if let Some(path) = &mut config.geoip.database {
+        let geoip = &mut config.geoip;
+        for path in [&mut geoip.database, &mut geoip.asn_database]
+            .into_iter()
+            .flatten()
+        {
             *path = expand_home(path);
+        }
+        if geoip.asn_database.is_none() {
+            // 取得のスクリプトが置く場所。前からある設定のままでも、ファイルを置けば使える
+            let beside = geoip.database.as_ref();
+            geoip.asn_database = beside.map(|p| p.with_file_name("dbip-asn-lite.mmdb"));
         }
         let homes = config.geoip.home.iter().map(|h| ("home".to_owned(), h));
         let homes = homes.chain(
@@ -478,9 +608,24 @@ impl Config {
         }
         if let Some(audit) = &mut config.audit {
             audit.last_run = expand_home(&audit.last_run);
+            audit.out = audit.out.as_deref().map(expand_home);
             if !(1..=8760).contains(&audit.max_age_hours) {
                 bail!("[audit] max_age_hours は 1 から 8760");
             }
+            if !audit.readers.iter().all(|name| valid_name(name)) {
+                bail!("[audit] readers にはユーザー名を書く (英小文字、数字、- と _)");
+            }
+            if !audit.readers.is_empty() && audit.out.is_none() {
+                bail!("[audit] readers は out と一緒に書く。out が無ければ、見せる結果が無い");
+            }
+        }
+        if !MINUTES_RANGE.contains(&config.arrival.max_silent_minutes) {
+            bail!("[arrival] max_silent_minutes は 0 から 43200 (0 なら見張らない)");
+        }
+        if let Some(manual) = &mut config.manual_block {
+            manual.key = expand_home(&manual.key);
+            manual.known_hosts = expand_home(&manual.known_hosts);
+            manual.check()?;
         }
         for p in &mut config.pipelines {
             p.root = expand_home(&p.root);
@@ -557,6 +702,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manual_block_refuses_what_ssh_would_read_differently() {
+        let parse = |key: &str, address: &str, more: &str| {
+            Config::parse(&format!(
+                "database = \"x.db\"\n[[pipeline]]\nname = \"a\"\nhost = \"h\"\nroot = \"/x\"\n\
+                 [manual_block]\nkey = '{key}'\nknown_hosts = \"/etc/known\"\n\
+                 [manual_block.hosts.web1]\naddress = '{address}'\n{more}"
+            ))
+        };
+        let config = parse("/Application Support/key", "100.64.0.7", "").unwrap();
+        let host = &config.manual_block.unwrap().hosts["web1"];
+        assert_eq!((host.port, host.user.as_str()), (22, "hell-block"));
+        assert!(parse("~/key", "server.example", "port = 2222").is_ok());
+        assert!(parse("/k", "2a00:1::1", "").is_ok());
+        for key in ["key", "", "/a\"b", "/%d", "/$HOME", "/a\\b"] {
+            assert!(parse(key, "server.example", "").is_err(), "{key}");
+        }
+        for address in [
+            "",
+            "-oProxyCommand=id",
+            "root@server",
+            "a b",
+            "server;id",
+            "ssh://x",
+        ] {
+            assert!(parse("/k", address, "").is_err(), "{address}");
+        }
+        for more in [
+            "user = \"-l\"",
+            "user = \"a b\"",
+            "port = 0",
+            "command = \"id\"",
+        ] {
+            assert!(parse("/k", "server.example", more).is_err(), "{more}");
+        }
+        let none = "database = \"x.db\"\n[[pipeline]]\nname = \"a\"\nhost = \"h\"\nroot = \"/x\"\n\
+                    [manual_block]\nkey = \"/k\"\nknown_hosts = \"/h\"\nhosts = {}\n";
+        assert!(Config::parse(none).is_err());
+    }
+
+    #[test]
     fn locate_prefers_the_given_path() {
         let given = PathBuf::from("/etc/hell-mon/other.toml");
         assert_eq!(Config::locate(Some(given.clone())), given);
@@ -598,6 +783,26 @@ mod tests {
     }
 
     #[test]
+    fn arrival_is_watched_unless_turned_off() {
+        let base = "database = 'a.db'\n[[pipeline]]\nname = 'x'\nroot = '/tmp'\n";
+        let watch = Config::parse(base).unwrap().arrival_watch().unwrap();
+        assert_eq!(watch.max_silent_minutes, 30);
+        assert!(watch.ignore_hosts.is_empty());
+        let with = |text: &str| Config::parse(&format!("{base}[arrival]\n{text}\n"));
+        let set = with("max_silent_minutes = 120\nignore_hosts = ['old1']")
+            .unwrap()
+            .arrival_watch()
+            .unwrap();
+        assert_eq!(set.max_silent_minutes, 120);
+        assert_eq!(set.ignore_hosts, ["old1"]);
+        let off = with("max_silent_minutes = 0").unwrap();
+        assert!(off.arrival_watch().is_none());
+        assert!(with("max_silent_minutes = 43200").is_ok());
+        assert!(with("max_silent_minutes = 43201").is_err());
+        assert!(with("max_minutes = 5").is_err());
+    }
+
+    #[test]
     fn audit_watch_needs_a_path_and_a_sane_age() {
         let base = "database = '/d.db'\n[[pipeline]]\nname = 'x'\nroot = '/a'\n";
         assert!(Config::parse(base).unwrap().audit_watch().is_none());
@@ -608,10 +813,28 @@ mod tests {
             .unwrap();
         assert!(watch.last_run.is_absolute() && watch.last_run.ends_with("a/last-run.json"));
         assert_eq!(watch.max_age_hours, 36);
+        // 結果は、場所を書いたときだけ見せる
+        let reports = |text: &str| with(text).unwrap().audit_reports();
+        assert!(reports("last_run = '/a'").is_none());
+        let out = reports("last_run = '/a'\nout = '~/a/out'").unwrap().out;
+        assert!(out.is_absolute() && out.ends_with("a/out"));
+        // 読める人は、書かなければ管理者だけ
+        let readers = |text: &str| {
+            reports(&format!("last_run = '/a'\nout = '/o'\n{text}"))
+                .unwrap()
+                .readers
+        };
+        assert!(readers("").is_empty());
+        assert_eq!(readers("readers = ['guest', 'ops-1']"), ["guest", "ops-1"]);
         for bad in [
             "",
             "last_run = '/a'\nmax_age_hours = 0",
             "last_run = '/a'\nmax_age = 1",
+            // ユーザー名になれない文字と、見せるものが無いときの指定は、書き間違い
+            "last_run = '/a'\nout = '/o'\nreaders = ['*']",
+            "last_run = '/a'\nout = '/o'\nreaders = ['Guest']",
+            "last_run = '/a'\nout = '/o'\nreaders = 'guest'",
+            "last_run = '/a'\nreaders = ['guest']",
         ] {
             assert!(with(bad).is_err(), "{bad}");
         }
@@ -659,6 +882,31 @@ mod tests {
         )
         .is_err());
         assert!(Config::parse("database = 'a.db'\n").is_err());
+    }
+
+    #[test]
+    fn asn_database_defaults_to_the_same_folder() {
+        let base = "database = 'a.db'\n[[pipeline]]\nname = 'x'\nroot = '/a'\n";
+        let asn = |geoip: &str| {
+            let config = Config::parse(&format!("{base}[geoip]\n{geoip}")).unwrap();
+            config.geoip.asn_database
+        };
+        // 取得のスクリプトが置く名前。設定を書き換えなくても、ファイルがあれば使える
+        assert_eq!(
+            asn("database = '/geo/dbip-city-lite.mmdb'"),
+            Some(PathBuf::from("/geo/dbip-asn-lite.mmdb"))
+        );
+        assert_eq!(
+            asn("database = '/geo/city.mmdb'\nasn_database = '/other/asn.mmdb'"),
+            Some(PathBuf::from("/other/asn.mmdb"))
+        );
+        assert_eq!(
+            asn("asn_database = '/other/asn.mmdb'"),
+            Some(PathBuf::from("/other/asn.mmdb"))
+        );
+        assert_eq!(asn(""), None);
+        let home = asn("asn_database = '~/asn.mmdb'").unwrap();
+        assert!(!home.starts_with("~"), "{home:?}");
     }
 
     #[test]

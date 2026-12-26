@@ -67,15 +67,24 @@ root = "/var/log/hell-mon-sources/web1"
 #                             # (証明書は上の [server.tls])
 # retention_days = 90         # 報告を残す日数 (受け取った時刻から)
 
+# ログが届かなくなっていないかを見る。書かなくても、この値で見る。届いていなければ画面の上で知らせる
+# [arrival]
+# max_silent_minutes = 30     # あるホストのログがこの分数を過ぎても届かなければ知らせる。0 なら見張らない
+# ignore_hosts = []           # 見なくてよいホスト (やめたサーバーや、めったにログを出さない機器)
+
 # 監査ツール (hell-audit) の毎日の流れが止まっていないかを見る。止まったら画面の上で知らせる。書かなければ見ない
 # [audit]
 # last_run = "~/hell-audit/last-run.json"   # 毎日の流れが最後まで動くたびに書くファイル (HELL_AUDIT_HOME の下)
 # max_age_hours = 36                        # 最後に終わってからこの時間を過ぎたら知らせる
+# out = "~/hell-audit/out"                  # 日ごとの結果のフォルダ。書くと、管理者が画面の「監査」で結果と AI の見立てを読める
+# readers = ["guest"]                       # 管理者のほかに読めるユーザーの名前。書かなければ管理者だけ
 
 # 地図のための GeoIP データベース。書かなければ地図は出ない (ほかの画面はそのまま動く)
 # [geoip]
 # database = "~/Library/Application Support/hell-mon/geoip/dbip-city-lite.mmdb"   # tools/fetch-geoip.sh で取ってくる。
 #                                                                                 # GeoLite2-City.mmdb も同じ形式なので使える
+# asn_database = "/path/to/asn.mmdb"                       # 送信元の組織を引く ASN のデータベース。書かなければ、
+#                                                          # database と同じフォルダの dbip-asn-lite.mmdb
 # home = { lat = 35.68, lon = 139.76, label = "web1" }     # 線が集まる先 (サーバーの場所)。書かなければ、
 #                                                          # ファイアウォールでいちばん多い宛先アドレスから引く
 # [geoip.homes]                                            # ホストごとの場所。ここに無いホストは home に集まる
@@ -86,6 +95,16 @@ root = "/var/log/hell-mon-sources/web1"
 # [blocks]
 # webscan_hours = 24    # Web の探査の自動遮断。1 から 720
 # portscan_hours = 24   # ポートの走査の自動遮断。1 から 720
+
+# 画面から手動で遮断し、解除する。押したときだけ、サーバーに SSH で命じる。書かなければボタンは出ない。
+# サーバーに hell-audit の role hell_defense_manual を入れておく。鍵の作り方は docs/config.md
+# [manual_block]
+# key = "~/.config/hell-mon/manual-block"                       # このためだけに作った秘密鍵 (chmod 600)
+# known_hosts = "~/.config/hell-mon/manual-block.known_hosts"   # サーバーのホスト鍵。ここに無ければつながない
+# [manual_block.hosts.web1]                                     # ログのホスト名と同じにする
+# address = "100.64.0.10"
+# port = 22
+# user = "hell-block"
 
 # MCP サーバー (hell-mon mcp と serve の /mcp)。書かなければ下の既定で動く
 # [mcp]

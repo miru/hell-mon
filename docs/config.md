@@ -5,7 +5,7 @@
 - [設定ファイルの場所](#設定ファイルの場所)
 - [変えたあとの手順](#変えたあとの手順)（確かめる、起動し直す）
 - [項目の一覧](#項目の一覧)
-- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[sshd]`](#sshd) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[receive]`](#receive) / [`[audit]`](#audit) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
+- 各項目: [`database`](#database) / [`[[pipeline]]`](#pipeline) / [`[formats]`](#formats) / [`[sshd]`](#sshd) / [`[server]`](#server) / [`[server.tls]`](#servertls) / [`[receive]`](#receive) / [`[arrival]`](#arrival) / [`[audit]`](#audit) / [`[geoip]`](#geoip) / [`[mcp]`](#mcp) / [`[virustotal]`](#virustotal)
 - [設定ファイルの外にあるもの](#設定ファイルの外にあるもの)（トークン、環境変数）
 - [よくある変更](#よくある変更)
 
@@ -31,7 +31,7 @@
 
 `install.yml` は、設定ファイルが無いときだけ作る。もう一度実行しても（更新のときも）、手で書き換えた内容はそのまま残る。例外は次の 3 つで、どれも「その節が無いときに、末尾に足す」だけ。
 
-- `[geoip]` が無ければ、`database = ".../geoip/dbip-city-lite.mmdb"` を足す（`hellmon_geoip=true`、既定）
+- `[geoip]` が無ければ、`database = ".../geoip/dbip-city-lite.mmdb"` を足す（`hellmon_geoip=true`、既定）。組織を引く `dbip-asn-lite.mmdb` も同じフォルダに取ってくるが、設定は要らない
 - `[server.tls]` が無ければ、`cert` と `key` を足す（`hellmon_tls=true` のときだけ）
 - `[receive]` が無ければ、`listen` を足す（`hellmon_reports=true` のときだけ）
 
@@ -88,7 +88,7 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 ### 起動し直さなくてよいもの
 
 - 証明書と秘密鍵のファイルの中身（`[server.tls]` の `cert`、`key` が指すファイル）。`serve` は 30 秒おきに見て、新しくなっていれば読み直す
-- GeoIP のデータベースのファイルの中身（`[geoip] database` が指すファイル）。`serve` と `mcp` は 60 秒おきに見て、新しくなっていれば読み直す
+- GeoIP のデータベースのファイルの中身（`[geoip]` の `database` と `asn_database` が指すファイル）。`serve` と `mcp` は 60 秒おきに見て、新しくなっていれば読み直す
 
 どちらも「ファイルの中身が変わったとき」の話で、設定ファイルに書いたパスを変えたときは起動し直す。
 
@@ -113,13 +113,22 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | `[server.tls]` `key` | パス | （節を書くなら必須） | serve、receive |
 | [`[receive]`](#receive) `listen` | 文字列か配列 | `"127.0.0.1:8318"` | receive |
 | `[receive]` `retention_days` | 整数 | `90` | receive |
+| [`[arrival]`](#arrival) `max_silent_minutes` | 整数 | `30` | serve、mcp |
+| `[arrival]` `ignore_hosts` | 文字列の配列 | `[]` | serve、mcp |
 | [`[audit]`](#audit) `last_run` | パス | （節を書くなら必須） | serve、mcp |
 | `[audit]` `max_age_hours` | 整数 | `36` | serve、mcp |
+| `[audit]` `out` | パス | 無し（監査の結果は出ない） | serve、mcp |
 | [`[geoip]`](#geoip) `database` | パス | 無し（地図と国は出ない） | serve、mcp |
+| `[geoip]` `asn_database` | パス | `database` と同じフォルダの `dbip-asn-lite.mmdb` | serve、mcp |
 | `[geoip]` `home` | `{ lat, lon, label }` | 無し（宛先アドレスから引く） | serve |
 | `[geoip.homes]` `<ホスト名>` | `{ lat, lon, label }` | 無し（`home`、それも無ければ宛先アドレスから引く） | serve |
 | [`[blocks]`](#blocks) `webscan_hours` | 整数 | `24` | serve、mcp |
 | `[blocks]` `portscan_hours` | 整数 | `24` | serve、mcp |
+| [`[manual_block]`](#manual_block) `key` | パス | （節を書くなら必須） | serve |
+| `[manual_block]` `known_hosts` | パス | （節を書くなら必須） | serve |
+| `[manual_block.hosts.<ホスト名>]` `address` | 文字列 | （1 つは必須） | serve |
+| `[manual_block.hosts.<ホスト名>]` `port` | 整数 | `22` | serve |
+| `[manual_block.hosts.<ホスト名>]` `user` | 文字列 | `"hell-block"` | serve |
 | [`[mcp]`](#mcp) `max_output_chars` | 整数 | `50000` | serve（`/mcp`）、mcp |
 | [`[virustotal]`](#virustotal) `api_key` | 文字列 | 無し（引かない） | serve、mcp |
 | `[virustotal]` `cache_days` | 整数 | `7` | serve、mcp |
@@ -295,28 +304,58 @@ retention_days = 90
 - 変えたら `receive` を起動し直す（macOS は `com.github.miru.hell-mon.receive`、Linux は `hell-mon-receive`）。サーバーの登録とトークンの変更はすぐ効く
 - 使い方と上限は README の「監査の報告を受け取る」
 
+## `[arrival]`
+
+ログが届かなくなっていないかを見る。書かなくても、下の既定の値で見る。
+
+```toml
+[arrival]
+max_silent_minutes = 30
+ignore_hosts = ["old1"]
+```
+
+| 項目 | 意味 |
+|---|---|
+| `max_silent_minutes` | あるホストのいちばん新しいイベントがこの分数より古ければ、届いていないとみなす。0〜43200（30 日）。0 なら見張らない |
+| `ignore_hosts` | 見なくてよいホスト。やめたサーバーや、めったにログを出さない機器の名前（`/api/v1/hosts` の `host`）を書く |
+
+- 届いていないホストがあるときと、まだ 1 件も届いていないときに、画面の上（どのページでも）、`/api/v1/arrival`、MCP の `list_sources` で知らせる。届き始めれば消える
+- 見るのは、hell-mon が読めたイベントの時刻。送る側、受け口、`hell-mon ingest` のどれが止まっても分かるが、どれが止まったかは分からない
+- インターネットに直接つながるサーバーなら、ふつうは数分おきにイベントがある。外から届かないサーバーのようにログの少ないホストでは、止まっていなくても知らせることがある。そのときは `max_silent_minutes` を延ばすか、`ignore_hosts` に足す
+- サーバーの時計が上限より遅れていても、届いていないと見える
+- 変えたら `serve` を起動し直す
+- 0.3.0 までの版はこの節を知らず、書いてあると起動しない。古い版に戻すときは、この節も消す
+
 ## `[audit]`
 
-監査ツール（hell-audit）の毎日の流れが止まっていないかを見る。書かなければ見ない。
+監査ツール（hell-audit）の毎日の流れが止まっていないかを見る。`out` も書けば、監査の結果と AI の見立てを、管理者と `readers` のユーザーに見せる。節を書かなければ、どちらもしない。
 
 ```toml
 [audit]
 last_run = "~/hell-audit/last-run.json"
 max_age_hours = 36
+out = "~/hell-audit/out"
+readers = ["guest"]
 ```
 
 | 項目 | 意味 |
 |---|---|
 | `last_run` | 毎日の流れが最後まで動くたびに書くファイル（`HELL_AUDIT_HOME` の `last-run.json`）。読むのは中の時刻だけ |
 | `max_age_hours` | 最後に終わってからこの時間を過ぎたら、止まったとみなす。1〜8760。流れが 1 日 1 回なら 36 のままでよい |
+| `out` | 毎日の流れが、日ごとの結果を書くフォルダ（`HELL_AUDIT_HOME` の `out`）。書くと、監査の結果と AI の見立てを、画面の「監査」、REST API（`/api/v1/audit/findings`、`/api/v1/audit/report`）、MCP（`get_audit_findings`、`get_audit_report`）で読める。省くと見せない |
+| `readers` | 管理者のほかに、監査の結果と AI の見立てを読めるユーザーの名前。省くと管理者だけ。`out` と一緒に書く |
 
 - 止まったとき、ファイルが無いとき、読めないときに、画面の上（どのページでも）、`/api/v1/audit`、MCP の `list_sources` で知らせる。確かめられないことを「動いている」とは見せない
-- `serve` を動かすユーザーがファイルを読めること。Linux でサービスとして入れたときは `hell-mon` のユーザーで動くので、毎日の流れも同じユーザーで動かすか、フォルダとファイルを読めるようにする
+- `out` の中の、名前が日付（`2026-12-02`）のフォルダにある `summary.json` と `report-ai.md` だけを読む。シンボリックリンクはたどらず、16 MiB（`report-ai.md` は 4 MiB）より大きいファイルは読まない。使い方は README の「毎日の監査の結果」
+- `serve` を動かすユーザーがファイルを読めること。hell-audit は結果を、書いたユーザーだけが読める権限で作る。Linux でサービスとして入れたときは `hell-mon` のユーザーで動くので、毎日の流れも同じユーザーで動かすか、フォルダとファイルを読めるようにする
 - 変えたら `serve` を起動し直す
+- `readers` に書くのはユーザー名（`hell-mon user list` に出るもの）。一覧と見立ての両方に同じように効き、片方だけを見せることはできない（レポートに、同じ問題の一覧が入っているため）。管理者は書かなくても読め、外すこともできない。いないユーザーの名前があると、起動のときに記録（ログ）で知らせる
+- 名前で見るので、ユーザーを消して同じ名前で作り直すと、その人も読める。消すときは `readers` からも消す
+- 0.3.0 までの版は `out` と `readers` を知らず、書いてあると起動しない。古い版に戻すときは、この行も消す
 
 ## `[geoip]`
 
-送信元アドレスから国と都市を引くデータベース。地図、国別の集計、アドレスの横の国に使う。
+送信元アドレスから国と都市、アドレスを配っている組織を引くデータベース。地図、国別と組織別の集計、アドレスの横の国に使う。
 
 ```toml
 [geoip]
@@ -331,11 +370,12 @@ web1 = { lat = 50.11, lon = 8.68, label = "Frankfurt" }
 | 項目 | 意味 |
 |---|---|
 | `database` | MaxMind DB 形式（`.mmdb`）の City のデータベース。DB-IP City Lite（`tools/fetch-geoip.sh` が取ってくるもの）か GeoLite2 City。書かなければ地図と国は出ないが、ほかは動く |
+| `asn_database` | MaxMind DB 形式の ASN のデータベース（組織の名前と AS 番号）。DB-IP ASN Lite か GeoLite2 ASN。書かなければ、`database` と同じフォルダの `dbip-asn-lite.mmdb`（`tools/fetch-geoip.sh` が置く名前）を読む。ファイルが無ければ、起動のときに警告が 1 行出て、組織が出ないだけで動く。この項目を知らない版（0.3.0 まで）は、書いてあると起動しない |
 | `home` | 地図で線が集まる先（サーバーのある場所）。`lat` は緯度（北が正、-90〜90）、`lon` は経度（東が正、-180〜180）、`label` は地図に出す名前（省いてよい）。`homes` に書いていないホストはここに集まる。どちらにも書かなければ、そのホストのファイアウォールのログでいちばん多い宛先アドレスの場所を使う |
 | `homes` | ホストごとの場所。`[geoip.homes]` の下に `<ホスト名> = { lat, lon, label }` を並べる。ホストが複数あると、地図は送信元からそれぞれのホストの場所へ線を引き、サーバーの印にホスト名を出す |
 
-- `install.yml` が `database` の行を足し、月に 1 回（3 日の 4:20）ファイルを新しくする。ファイルが新しくなると、`serve` と `mcp` は 60 秒以内に読み直す
-- 国はイベントに保存しているのではなく、集計のときに引いている。データベースを新しくすると、過去のイベントの国も新しいデータで出る
+- `install.yml` が `database` の行を足し、月に 1 回（3 日の 4:20）2 つのファイルを新しくする。ファイルが新しくなると、`serve` と `mcp` は 60 秒以内に読み直す
+- 国と組織はイベントに保存しているのではなく、集計のときに引いている。データベースを新しくすると、過去のイベントの国と組織も新しいデータで出る
 - サーバーの場所が宛先アドレスからうまく引けない（プライベートなアドレス、NAT の内側など）ときは `home` を書く
 
 ## `[blocks]`
@@ -355,6 +395,52 @@ portscan_hours = 24
 
 - 遮断の長さはログに書かれないので、サーバーの側で変えたときは、ここにも同じ値を書く（サーバーの設定が秒なら、時間に直す）
 - ここを変えても、サーバーの遮断の長さは変わらない。過去の遮断の解除予定も、新しい長さで計算し直して出す
+
+## `[manual_block]`
+
+画面から手動で遮断し、解除するための SSH の設定。書かなければ、ボタンは出ず、サーバーにつなぐこともない。何ができるかは README の「[手動で遮断し、解除する](../README.md#手動で遮断し解除する)」にある。
+
+```toml
+[manual_block]
+key = "~/.config/hell-mon/manual-block"
+known_hosts = "~/.config/hell-mon/manual-block.known_hosts"
+
+[manual_block.hosts.web1]     # ログのホスト名
+address = "100.64.0.10"
+```
+
+| 項目 | 意味 |
+|---|---|
+| `key` | 命じるためだけに作った秘密鍵。`serve` が動くユーザーだけが読めるようにする（`chmod 600`）。人が押したときに自動で使うので、パスフレーズは付けない |
+| `known_hosts` | サーバーのホスト鍵を書いたファイル。ここに無い鍵のサーバーにはつながない。初めてのつなぎ先を自動で信じることもしない |
+| `hosts` | 命じられるサーバー。`[manual_block.hosts.<ホスト名>]` の `<ホスト名>` は、ログのホスト名（画面の上の帯や `/hosts` に出る名前）と同じにする。違う名前にすると、遮断の行に解除のボタンが出ず、前から使えていた相手かどうかも調べられない |
+| `address`、`port` | つなぐ先。閉じた経路（Tailscale など）のアドレスを勧める |
+| `user` | サーバーの側の利用者。hell-audit の role `hell_defense_manual` が作る名前のまま（`hell-block`）でよい |
+
+用意の順:
+
+1. hell-mon のマシンで、`serve` が動くユーザーのまま鍵を作る。
+
+   ```sh
+   mkdir -p -m 700 ~/.config/hell-mon
+   ssh-keygen -t ed25519 -N '' -C hell-mon-manual-block -f ~/.config/hell-mon/manual-block
+   ```
+
+2. 公開鍵（`manual-block.pub`）を、hell-audit の `helldef_manual_key` に書き、hell-mon のマシンのアドレスを `helldef_manual_from` に書いて、サーバーに role を入れる（hell-audit の[防御の手引き](https://github.com/miru/hell-audit/blob/main/docs/guide/defense_ja.md)）。
+3. サーバーのホスト鍵を `known_hosts` に書く。`ssh-keyscan` の答えはそのまま信じず、サーバーの上で見た指紋と同じことを確かめる。
+
+   ```sh
+   ssh-keyscan -t ed25519 100.64.0.10 > ~/.config/hell-mon/manual-block.known_hosts
+   ssh-keygen -lf ~/.config/hell-mon/manual-block.known_hosts   # 手元の指紋
+   # サーバーの上で: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+4. 設定に上の節を書き、`serve` を起動し直す。管理者で画面に入り直すと、「遮断」に「手動で遮断する」が出る。
+
+- ふだんの SSH の設定（`~/.ssh/config`）、`known_hosts`、ssh-agent は使わない。使うのは `/usr/bin/ssh` と、ここに書いた鍵だけ
+- 「サーバーにつながらなかった」と出たときの理由（鍵が違う、ホスト鍵が違う、鍵のファイルをほかの人も読める、など）は、`serve` のログに出る
+- パスに引用符、`\`、`%`、`$` は使えない
+- 使うのをやめるときは、この節を消して `serve` を起動し直し、鍵を消す。効いている手動の遮断は、サーバーの側で期限まで残る
 
 ## `[mcp]`
 

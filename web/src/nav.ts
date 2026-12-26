@@ -59,7 +59,7 @@ export function rangeOf(params: Record<string, string>): Record<string, string> 
 }
 
 export const RANGE_KEYS = ["range", "from", "to"];
-export const FILTER_KEYS = ["host", "kind", "action", "src_ip", "dst_port", "proto", "severity", "dst_ip", "q"];
+export const FILTER_KEYS = ["host", "kind", "action", "src_ip", "dst_port", "proto", "severity", "dst_ip", "org", "asn", "q"];
 
 export function isFilterKey(key: string): boolean {
   return FILTER_KEYS.includes(key) || key.startsWith("attr.");

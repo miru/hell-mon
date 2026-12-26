@@ -8,7 +8,7 @@ import { Dot } from "./ui";
 import { hostLabel } from "../hosts";
 
 /** 1 つの種類の中で動きごとに色を分けるときの、決まった順番 */
-const ACTION_ORDER = ["drop", "ban", "login_fail", "invalid_user", "login_ok", "sudo", "sudo_denied", "request"];
+const ACTION_ORDER = ["drop", "ban", "login_fail", "invalid_user", "login_ok", "sudo", "sudo_denied", "denied", "allowed", "request"];
 const ACTION_SLOT: Record<string, number> = {
   drop: 1,
   ban: 2,
@@ -17,6 +17,8 @@ const ACTION_SLOT: Record<string, number> = {
   login_ok: 3,
   sudo: 1,
   sudo_denied: 2,
+  denied: 1,
+  allowed: 2,
   request: 1,
 };
 

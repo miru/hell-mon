@@ -2,14 +2,16 @@ import type { AggregateResult, IpProfile } from "../api";
 import { EventTable } from "../components/EventTable";
 import { TimeSeries } from "../components/TimeSeries";
 import { TopList } from "../components/TopList";
+import { useControlHosts } from "../auth";
+import { BlockForm } from "../components/BlockControl";
 import { A, Dot, Panel, State } from "../components/ui";
 import { useApi, useScope, type Scope } from "../hooks";
 import { actionLabel, filterValue, fmt, fmtDateTime, kindLabel, kindVar } from "../labels";
 import { href } from "../nav";
-import { flag, placeName, type Place } from "../geo";
+import { flag, networkLabel, placeName, type GeoLookup } from "../geo";
 import { RepChip } from "../components/Rep";
 import { remember, type IpReputation } from "../reputation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 function List({ scope, ip, field, kind, title }: { scope: Scope; ip: string; field: string; kind?: string; title: string }) {
   const q = useApi<AggregateResult>("/aggregate", { ...scope.range, src_ip: ip, kind, group_by: field, limit: 9 });
@@ -34,8 +36,9 @@ export function IpPage({ ip }: { ip: string }) {
   const scope = useScope();
   const profile = useApi<IpProfile>(`/entities/ip/${encodeURIComponent(ip)}`, scope.range);
   const series = useApi<AggregateResult>("/aggregate", { ...scope.range, src_ip: ip, group_by: "kind", bucket: "auto" });
-  const geo = useApi<{ places: Record<string, Place | null> }>("/geo/lookup", { ips: ip });
+  const geo = useApi<GeoLookup>("/geo/lookup", { ips: ip });
   const place = geo.data?.places[ip] ?? null;
+  const network = geo.data?.networks[ip] ?? null;
   // 覚えていなければ、ここで VirusTotal に問い合わせる (一覧は覚えているものだけを出す)
   const rep = useApi<IpReputation | null>(`/entities/ip/${encodeURIComponent(ip)}/reputation`, {});
   const reputation = rep.data ?? null;
@@ -43,6 +46,9 @@ export function IpPage({ ip }: { ip: string }) {
     if (rep.data !== undefined) remember(ip, rep.data);
   }, [ip, rep.data]);
   const p = profile.data;
+  const canBlock = useControlHosts().length > 0;
+  const [blocking, setBlocking] = useState(false);
+  useEffect(() => setBlocking(false), [ip]);
 
   return (
     <main className="page">
@@ -63,6 +69,19 @@ export function IpPage({ ip }: { ip: string }) {
                   <dt>場所 (アドレスからの推定)</dt>
                   <dd>
                     {flag(place.country_code)} {placeName(place)}
+                  </dd>
+                </div>
+              )}
+              {network && (
+                <div>
+                  <dt>組織 (アドレスを配っているところ)</dt>
+                  <dd>
+                    <A
+                      to={href("/", { ...scope.range, ...(network.org ? { org: network.org } : { asn: String(network.asn) }) })}
+                      title="同じ組織のアドレスから来たものを見る"
+                    >
+                      {networkLabel(network)}
+                    </A>
                   </dd>
                 </div>
               )}
@@ -99,8 +118,27 @@ export function IpPage({ ip }: { ip: string }) {
         </State>
         <p className="detail-links">
           <A to={href("/blocks", { ...scope.range, ip, mechanism: "all" })}>この送信元の遮断を調べる</A>
+          {canBlock && !blocking && (
+            <button type="button" className="btn btn-danger" onClick={() => setBlocking(true)}>
+              この送信元を遮断する
+            </button>
+          )}
         </p>
       </header>
+
+      {canBlock && blocking && (
+        <Panel
+          title="手動で遮断する"
+          note="サーバーに入ってくる通信だけを止めます。効いたかどうかは、サーバーの答えをここに出します。"
+          action={
+            <button type="button" className="btn" onClick={() => setBlocking(false)}>
+              閉じる
+            </button>
+          }
+        >
+          <BlockForm key={ip} target={ip} />
+        </Panel>
+      )}
 
       <Panel title="この送信元の件数" note="グラフを横になぞると、その範囲に期間を絞れます。">
         <State loading={series.isPending} error={series.error} empty={(series.data?.rows.length ?? 0) === 0} height={220}>

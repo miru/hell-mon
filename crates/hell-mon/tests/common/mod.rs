@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use hell_mon::auth::Auth;
 use hell_mon::config::Pipeline;
-use hell_mon::geo::{Geo, Place};
+use hell_mon::geo::{Geo, Network, Place};
 use hell_mon::ingest::run_once;
 use hell_mon::query::Queries;
 use hell_mon::store::SqliteStore;
@@ -82,7 +82,10 @@ pub async fn state_with_geo(geo: Geo) -> (tempfile::TempDir, AppState) {
     run_once(&pipeline, &parsers, &store).await.unwrap();
     let geo = Arc::new(geo);
     let state = AppState {
+        arrival: None,
         audit: None,
+        findings: None,
+        control: None,
         queries: Queries::new(store.pool().clone()).with_geo(geo.clone()),
         parsers: Arc::new(parsers),
         allowed_hosts: Arc::new(vec!["mac.example".into()]),
@@ -136,4 +139,17 @@ pub fn geo() -> Geo {
         ],
         None,
     )
+    .with_networks([
+        (ip("203.0.113.5"), network(64500, Some("Example Hosting"))),
+        (ip("203.0.113.9"), network(64501, Some("Example Hosting"))),
+        (ip("203.0.113.77"), network(64502, None)),
+        (ip("192.0.2.10"), network(64503, Some("Example Cloud"))),
+    ])
+}
+
+fn network(asn: u32, org: Option<&str>) -> Network {
+    Network {
+        asn,
+        org: org.map(str::to_owned),
+    }
 }

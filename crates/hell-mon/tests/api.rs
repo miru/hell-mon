@@ -197,6 +197,7 @@ async fn ip_profile_and_sources() {
             "apache_access",
             "modsecurity",
             "selinux",
+            "apparmor",
             "webscan",
             "webscan_ban",
             "fortigate",
@@ -206,6 +207,7 @@ async fn ip_profile_and_sources() {
     assert_eq!(sources["pipelines"][0]["pipeline"], "helium");
     assert_eq!(sources["pipelines"][0]["files"], 4);
     assert_eq!(sources["geoip"]["kind"], "table");
+    assert_eq!(sources["asn"]["kind"], "table");
     assert_eq!(sources["hosts"][0]["host"], "helium");
 
     let hosts = get(&app, "/api/v1/hosts").await;
@@ -427,7 +429,9 @@ async fn data_needs_a_login_or_token_once_a_user_exists() {
         "/api/v1/entities/ip/203.0.113.5",
         "/api/v1/sources",
         "/api/v1/hosts",
+        "/api/v1/arrival",
         "/api/v1/audit",
+        "/api/v1/audit/findings",
         "/api/v1/stream",
         "/api/v1/account",
         "/api/v1/users",
@@ -952,6 +956,35 @@ async fn account_needs_a_user_even_without_auth() {
 }
 
 #[tokio::test]
+async fn logs_that_stopped_arriving_are_told() {
+    let (_dir, mut state) = common::state().await;
+    // 見張りを切っていれば何も言わない
+    assert!(get(&router(state.clone()), "/api/v1/arrival")
+        .await
+        .is_null());
+    // 試験のログの日付は決まっているので、実行した時刻との差が上限の内か外かで確かめる
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let age = u32::try_from((now - common::FROM).unsigned_abs() / 60).unwrap();
+    let mut told = async |max_silent_minutes| {
+        state.arrival = Some(hell_mon::arrival::ArrivalWatch {
+            max_silent_minutes,
+            ignore_hosts: vec![],
+        });
+        get(&router(state.clone()), "/api/v1/arrival").await
+    };
+    let silent = told(1).await;
+    assert_eq!(silent["state"], "silent");
+    assert_eq!(
+        silent["silent"],
+        json!([{ "host": "helium", "last_seen": "2026-12-02T01:00:02Z" }])
+    );
+    assert!(silent["message"].as_str().unwrap().contains("helium"));
+    let ok = told(age + 60).await;
+    assert_eq!(ok["state"], "ok");
+    assert!(ok["message"].is_null());
+}
+
+#[tokio::test]
 async fn audit_that_stopped_is_told() {
     let (dir, mut state) = common::state().await;
     // 設定に [audit] が無ければ見ない
@@ -992,17 +1025,24 @@ async fn openapi_describes_every_route() {
         "/api/v1/events/{id}",
         "/api/v1/entities/ip/{ip}",
         "/api/v1/sources",
+        "/api/v1/arrival",
         "/api/v1/audit",
+        "/api/v1/audit/findings",
+        "/api/v1/audit/report",
         "/api/v1/stream",
         "/api/v1/session",
         "/api/v1/account",
         "/api/v1/account/tokens",
+        "/api/v1/blocks/control",
+        "/api/v1/blocks/control/block",
+        "/api/v1/blocks/control/unblock",
+        "/api/v1/blocks/control/release",
         "/api/v1/users",
         "/api/v1/users/{name}",
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 25);
+    assert_eq!(paths.len(), 32);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"
@@ -1075,6 +1115,13 @@ async fn geo_lookup_returns_null_for_unknown_addresses() {
     let (_dir, app) = app().await;
     let body = get(&app, "/api/v1/geo/lookup?ips=203.0.113.5,10.0.0.1").await;
     assert_eq!(body["places"]["203.0.113.5"]["country_code"], "NL");
+    assert_eq!(
+        body["networks"],
+        serde_json::json!({
+            "203.0.113.5": { "asn": 64500, "org": "Example Hosting" },
+            "10.0.0.1": null,
+        })
+    );
     assert!(body["places"]["10.0.0.1"].is_null());
     let (status, _) = get_from(&app, "127.0.0.1:8317", "/api/v1/geo/lookup?ips=nope").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1183,6 +1230,106 @@ async fn country_and_city_work_as_filter_and_group() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
     }
+}
+
+#[tokio::test]
+async fn asn_and_org_work_as_filter_and_group() {
+    let (_dir, state) = common::state().await;
+    let app = router(state);
+    let keys = |body: &serde_json::Value| -> serde_json::Value {
+        body["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| serde_json::json!([r["keys"], r["value"]]))
+            .collect()
+    };
+    // 組織でまとめると、番号が違っても同じ名前は 1 つになる。名前の分からないものは null
+    let body = get(&app, &format!("/api/v1/aggregate?{RANGE}&group_by=org")).await;
+    assert_eq!(
+        keys(&body),
+        serde_json::json!([
+            [["Example Hosting"], 4],
+            [[null], 3],
+            [["Example Cloud"], 1]
+        ])
+    );
+    // 番号は数。国とも組み合わせられる
+    let body = get(
+        &app,
+        &format!("/api/v1/aggregate?{RANGE}&group_by=asn,org,country&filter=asn:AS64500"),
+    )
+    .await;
+    assert_eq!(
+        keys(&body),
+        serde_json::json!([[[64500, "Example Hosting", "NL"], 3]])
+    );
+    let body = get(
+        &app,
+        &format!("/api/v1/aggregate?{RANGE}&group_by=org&metric=unique_src_ips&limit=1"),
+    )
+    .await;
+    assert_eq!(keys(&body), serde_json::json!([[["Example Hosting"], 2]]));
+
+    for (query, count) in [
+        ("filter=asn:64500", 3),
+        ("asn=AS64501", 1),
+        ("org=Example%20Hosting", 4),
+        ("filter=org:example*", 5),
+        ("filter=org:!%22Example%20Hosting%22", 4),
+        ("filter=org:%22Example%20Hosting%22%20kind:sshd", 2),
+        ("filter=asn:64502%20country:BR", 1),
+        ("filter=asn:1", 0),
+    ] {
+        let summary = get(&app, &format!("/api/v1/summary?{RANGE}&{query}")).await;
+        assert_eq!(summary["total"], count, "{query}");
+        let events = get(&app, &format!("/api/v1/events?{RANGE}&{query}")).await;
+        assert_eq!(
+            events["events"].as_array().unwrap().len() as i64,
+            count,
+            "{query}"
+        );
+    }
+    let map = get(&app, &format!("/api/v1/geo/map?{RANGE}&asn=64502")).await;
+    assert_eq!(map["total"], 1);
+
+    let (status, _) = get_from(
+        &app,
+        "127.0.0.1:8317",
+        &format!("/api/v1/summary?{RANGE}&asn=example"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// 国のデータベースと組織のデータベースは別。片方だけのときは、無い方だけを断る
+#[tokio::test]
+async fn each_question_needs_its_own_database() {
+    let only_places = hell_mon::geo::Geo::table([], None);
+    let only_networks = hell_mon::geo::Geo::disabled().with_networks([]);
+    for (geo, ok, ng, hint) in [
+        (only_places, "country", "org", "asn_database"),
+        (only_networks, "org", "country", "GeoIP"),
+    ] {
+        let (_dir, state) = common::state_with_geo(geo).await;
+        let app = router(state);
+        for query in ["group_by=", "filter=a:"] {
+            let path = |field: &str| {
+                let query = match query {
+                    "group_by=" => format!("group_by={field}"),
+                    _ => format!("filter={field}:JP"),
+                };
+                format!("/api/v1/aggregate?{RANGE}&{query}")
+            };
+            let (status, body) = get_from(&app, "127.0.0.1:8317", &path(ok)).await;
+            assert_eq!(status, StatusCode::OK, "{ok}: {body}");
+            let (status, body) = get_from(&app, "127.0.0.1:8317", &path(ng)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{ng}: {body}");
+            assert!(body.to_string().contains(hint), "{body}");
+        }
+    }
+    let (_dir, state) = common::state_with_geo(hell_mon::geo::Geo::disabled()).await;
+    assert!(get(&router(state), "/api/v1/sources").await["asn"].is_null());
 }
 
 #[tokio::test]
