@@ -19,7 +19,7 @@ const MECHANISMS: { id: string; label: string; of: Block["mechanism"][] }[] = [
   { id: "auto", label: "自動遮断", of: ["webscan", "portscan"] },
   { id: "webscan", label: "Web の探査", of: ["webscan"] },
   { id: "portscan", label: "ポートの走査", of: ["portscan"] },
-  { id: "scanblock", label: "スキャナーの一覧", of: ["scanblock"] },
+  { id: "scanblock", label: "過去に止めた相手一覧", of: ["scanblock"] },
   { id: "geoblock", label: "国の一覧", of: ["geoblock"] },
   { id: "manual", label: "手動", of: ["manual"] },
   { id: "all", label: "すべて", of: ["webscan", "portscan", "scanblock", "geoblock", "manual"] },

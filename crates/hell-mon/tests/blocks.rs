@@ -177,6 +177,8 @@ async fn lists_have_no_end_and_count_what_they_dropped() {
     assert_eq!(targets(&page), ["192.0.2.201", "192.0.2.200"]);
     let listed = find(&page, "192.0.2.200");
     assert_eq!(listed.status, BlockStatus::Listed);
+    // 外で配られている既知のスキャナーの一覧ではない
+    assert_eq!(listed.reason.text, "過去に止めた相手一覧にある");
     assert_eq!((&listed.blocked_at, &listed.expires_at), (&None, &None));
     let drops = listed.drops.as_ref().unwrap();
     assert_eq!((drops.direction.as_str(), drops.count), ("in", 2));
