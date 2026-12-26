@@ -124,6 +124,11 @@ ansible-playbook install.yml -e hellmon_restart=true -e hellmon_build=false
 | `[geoip.homes]` `<ホスト名>` | `{ lat, lon, label }` | 無し（`home`、それも無ければ宛先アドレスから引く） | serve |
 | [`[blocks]`](#blocks) `webscan_hours` | 整数 | `24` | serve、mcp |
 | `[blocks]` `portscan_hours` | 整数 | `24` | serve、mcp |
+| [`[manual_block]`](#manual_block) `key` | パス | （節を書くなら必須） | serve |
+| `[manual_block]` `known_hosts` | パス | （節を書くなら必須） | serve |
+| `[manual_block.hosts.<ホスト名>]` `address` | 文字列 | （1 つは必須） | serve |
+| `[manual_block.hosts.<ホスト名>]` `port` | 整数 | `22` | serve |
+| `[manual_block.hosts.<ホスト名>]` `user` | 文字列 | `"hell-block"` | serve |
 | [`[mcp]`](#mcp) `max_output_chars` | 整数 | `50000` | serve（`/mcp`）、mcp |
 | [`[virustotal]`](#virustotal) `api_key` | 文字列 | 無し（引かない） | serve、mcp |
 | `[virustotal]` `cache_days` | 整数 | `7` | serve、mcp |
@@ -390,6 +395,52 @@ portscan_hours = 24
 
 - 遮断の長さはログに書かれないので、サーバーの側で変えたときは、ここにも同じ値を書く（サーバーの設定が秒なら、時間に直す）
 - ここを変えても、サーバーの遮断の長さは変わらない。過去の遮断の解除予定も、新しい長さで計算し直して出す
+
+## `[manual_block]`
+
+画面から手動で遮断し、解除するための SSH の設定。書かなければ、ボタンは出ず、サーバーにつなぐこともない。何ができるかは README の「[手動で遮断し、解除する](../README.md#手動で遮断し解除する)」にある。
+
+```toml
+[manual_block]
+key = "~/.config/hell-mon/manual-block"
+known_hosts = "~/.config/hell-mon/manual-block.known_hosts"
+
+[manual_block.hosts.web1]     # ログのホスト名
+address = "100.64.0.10"
+```
+
+| 項目 | 意味 |
+|---|---|
+| `key` | 命じるためだけに作った秘密鍵。`serve` が動くユーザーだけが読めるようにする（`chmod 600`）。人が押したときに自動で使うので、パスフレーズは付けない |
+| `known_hosts` | サーバーのホスト鍵を書いたファイル。ここに無い鍵のサーバーにはつながない。初めてのつなぎ先を自動で信じることもしない |
+| `hosts` | 命じられるサーバー。`[manual_block.hosts.<ホスト名>]` の `<ホスト名>` は、ログのホスト名（画面の上の帯や `/hosts` に出る名前）と同じにする。違う名前にすると、遮断の行に解除のボタンが出ず、前から使えていた相手かどうかも調べられない |
+| `address`、`port` | つなぐ先。閉じた経路（Tailscale など）のアドレスを勧める |
+| `user` | サーバーの側の利用者。hell-audit の role `hell_defense_manual` が作る名前のまま（`hell-block`）でよい |
+
+用意の順:
+
+1. hell-mon のマシンで、`serve` が動くユーザーのまま鍵を作る。
+
+   ```sh
+   mkdir -p -m 700 ~/.config/hell-mon
+   ssh-keygen -t ed25519 -N '' -C hell-mon-manual-block -f ~/.config/hell-mon/manual-block
+   ```
+
+2. 公開鍵（`manual-block.pub`）を、hell-audit の `helldef_manual_key` に書き、hell-mon のマシンのアドレスを `helldef_manual_from` に書いて、サーバーに role を入れる（hell-audit の[防御の手引き](https://github.com/miru/hell-audit/blob/main/docs/guide/defense_ja.md)）。
+3. サーバーのホスト鍵を `known_hosts` に書く。`ssh-keyscan` の答えはそのまま信じず、サーバーの上で見た指紋と同じことを確かめる。
+
+   ```sh
+   ssh-keyscan -t ed25519 100.64.0.10 > ~/.config/hell-mon/manual-block.known_hosts
+   ssh-keygen -lf ~/.config/hell-mon/manual-block.known_hosts   # 手元の指紋
+   # サーバーの上で: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+4. 設定に上の節を書き、`serve` を起動し直す。管理者で画面に入り直すと、「遮断」に「手動で遮断する」が出る。
+
+- ふだんの SSH の設定（`~/.ssh/config`）、`known_hosts`、ssh-agent は使わない。使うのは `/usr/bin/ssh` と、ここに書いた鍵だけ
+- 「サーバーにつながらなかった」と出たときの理由（鍵が違う、ホスト鍵が違う、鍵のファイルをほかの人も読める、など）は、`serve` のログに出る
+- パスに引用符、`\`、`%`、`$` は使えない
+- 使うのをやめるときは、この節を消して `serve` を起動し直し、鍵を消す。効いている手動の遮断は、サーバーの側で期限まで残る
 
 ## `[mcp]`
 

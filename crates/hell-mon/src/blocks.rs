@@ -1468,7 +1468,7 @@ fn reason_text(item: &Item, cause: &Cause) -> String {
             "同じ /{prefix} の送信元を{}遮断したので、/{prefix} ごと遮断した",
             cause.sources.map_or(String::new(), |n| format!(" {n} 個"))
         ),
-        "manual" => "管理者が画面から遮断した".into(),
+        "manual" => "管理者が画面から命じた遮断".into(),
         "portscan" => "短い時間に、閉じたポートをいくつも試した".into(),
         "portscan_net" => {
             format!("同じ /{prefix} から、時間をかけて閉じたポートをいくつも試した")

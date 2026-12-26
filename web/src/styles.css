@@ -888,6 +888,10 @@ button {
 .block-control > .panel-note {
   margin: 12px 0 0;
 }
+.block-control input[maxlength] {
+  width: 340px;
+  max-width: 100%;
+}
 .block-warning {
   margin-top: 12px;
   padding: 8px 12px;

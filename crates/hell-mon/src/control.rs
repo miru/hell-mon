@@ -392,7 +392,7 @@ pub(crate) fn explain(code: &str) -> &'static str {
         "failed" => "サーバーの中でうまくいかなかった。効いたか分からない。サーバーの hell-defense-manual のログを確かめる",
         "start" => "ssh を動かせなかった。hell-mon のログを確かめる",
         "unreachable" => {
-            "サーバーにつながらなかった。たぶん効いていないが、確かめられない。もう一度行ってよい"
+            "サーバーにつながらなかった。たぶん効いていないが、確かめられない。理由は hell-mon のログにある"
         }
         "timeout" => "時間内に答えが無かった。効いたか分からない。もう一度行ってよい",
         "interrupted" => "命じている途中で hell-mon が止まった。効いたか分からない。もう一度行ってよい",
@@ -490,7 +490,7 @@ impl Control {
         let answer = self.ask(host, &order).await;
         let done = now();
         tracing::info!(
-            "手動の{}: {} {} ({}) 結果 {} {}",
+            "画面からの{}: {} {} ({}) 結果 {} {}",
             match order.action {
                 Action::Block => "遮断",
                 Action::Unblock => "解除",

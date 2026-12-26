@@ -58,7 +58,7 @@ const CAUSE_LABEL: Record<string, string> = {
   net: "同じ範囲から続いた遮断",
   portscan: "ポートの走査",
   portscan_net: "同じ範囲からのポートの走査",
-  manual: "管理者が画面から遮断した",
+  manual: "管理者が画面から命じた遮断",
 };
 
 /** 「個別」「/24」「一覧」 */
