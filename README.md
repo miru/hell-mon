@@ -973,8 +973,8 @@ curl -s http://127.0.0.1:8317/mcp \
 | `modsecurity` | `block`（遮断）、`detect`（検知だけ） |
 | `selinux` | `denied` |
 | `apparmor` | `denied`（止めた）、`allowed`（complain のプロファイルなので、記録だけして通した） |
-| `webscan` | 印そのまま: `probe`（無いものを探すパス）、`trap`（そのサーバーに無い機器やアプリのパス）、`bad`（壊れた要求）、`waf`（ModSecurity が止めた）、`attack`（ModSecurity が重大な攻撃として止めた） |
-| `webscan_ban` | `ban`（送信元の登録。IPv6 は /64）、`ban_net`（/24 ごと）、`restore`（起動し直して戻した登録）、`skip`（Tailscale・許可リストなどで登録しない）、`start`、`error` |
+| `webscan` | 印そのまま: `probe`（無いものを探すパス）、`trap`（そのサーバーに無い機器やアプリのパス）、`bad`（壊れた要求）、`waf`（ModSecurity が止めた）、`attack`（ModSecurity が重大な攻撃として止めた）、`notfound`（ほかのどれにも当たらない 404。hell-audit の role だけ。クエリは入らない） |
+| `webscan_ban` | `ban`（送信元の登録。IPv6 は /64）、`ban_net`（/24 ごと）、`restore`（起動し直して戻した登録）、`skip`（Tailscale・許可リストなどで登録しない）、`watch`（遮断に使っていない規則に届いた。遮断はしていない。hell-audit の role だけ）、`start`、`error` |
 | `portscan_ban` | `ban`（ポートの走査の遮断。長さと回数を書く）、`ban_net`（/24 ごと）、`restore`（起動し直して戻した登録）、`start`、`error`。同じ遮断が `firewall` の `ban` にも出る |
 | `fortigate` | traffic は `drop`（deny）か `allow`。ほかの種類は FortiGate の action の値そのまま |
 | `arista-eos` | メッセージの名前を小文字にしたもの（`updown` など）。BGP の NOTIFICATION は `bgp_notification` |

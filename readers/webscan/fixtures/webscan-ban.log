@@ -11,3 +11,6 @@
 2026-12-05T02:00:00.000000+09:00 daemon.info hell-defense-webscan-ban[2001] [webscan ban] SRC=198.51.100.7 CLASS=trap HITS=1 SECONDS=259200 TIMES=2
 2026-12-05T02:00:01.000000+09:00 daemon.info hell-defense-webscan-ban[2001] [webscan net] SRC=198.51.100.0/24 SOURCES=2 SECONDS=86400
 2026-12-05T02:10:00.000000+09:00 daemon.info hell-defense-webscan-ban[2002] [webscan restore] SRC=198.51.100.7 REMAINING=258600 SECONDS=259200
+2026-12-26T10:00:00.000000+09:00 daemon.info hell-defense-webscan-ban[2003] [webscan ban] SRC=198.51.100.9 CLASS=probe HITS=3 RULE=probe_slow WINDOW=86400 SECONDS=86400 TIMES=1
+2026-12-26T10:00:01.000000+09:00 daemon.info hell-defense-webscan-ban[2003] [webscan watch] SRC=203.0.113.9 RULE=notfound COUNT=20 WINDOW=600 ALSO=no
+2026-12-26T10:00:02.000000+09:00 daemon.info hell-defense-webscan-ban[2003] [webscan watch] SRC=203.0.113.0/24 RULE=net_slow COUNT=4 WINDOW=86400

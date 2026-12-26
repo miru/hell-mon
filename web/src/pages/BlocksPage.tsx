@@ -55,6 +55,7 @@ const CAUSE_LABEL: Record<string, string> = {
   bad: "壊れた要求",
   waf: "ModSecurity が止めた要求",
   attack: "ModSecurity が重大な攻撃として止めた要求",
+  notfound: "存在しないパス (404) への要求",
   net: "同じ範囲から続いた遮断",
   portscan: "ポートの走査",
   portscan_net: "同じ範囲からのポートの走査",
