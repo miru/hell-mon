@@ -17,13 +17,16 @@ export interface Me {
 let state: AuthState = "checking";
 let me: Me | null = null;
 let audit = false;
+let control: string[] = [];
 const listeners = new Set<() => void>();
 
-function set(next: AuthState, user: Me | null = null, findings = false) {
-  if (state === next && me?.name === user?.name && me?.role === user?.role && audit === findings) return;
+function set(next: AuthState, user: Me | null = null, findings = false, hosts: string[] = []) {
+  const same = control.join("\n") === hosts.join("\n") && audit === findings;
+  if (state === next && me?.name === user?.name && me?.role === user?.role && same) return;
   state = next;
   me = user;
   audit = findings;
+  if (!same) control = hosts;
   listeners.forEach((fn) => fn());
 }
 
@@ -48,6 +51,11 @@ export function useAudit(): boolean {
   return useSyncExternalStore(subscribe, () => audit);
 }
 
+/** 手動で遮断し、解除できるサーバー。サーバーが決め、できない人には空なので、ボタンを出さない */
+export function useControlHosts(): string[] {
+  return useSyncExternalStore(subscribe, () => control);
+}
+
 export async function checkSession(): Promise<void> {
   try {
     const res = await fetch("/api/v1/session", { headers: { accept: "application/json" } });
@@ -56,9 +64,10 @@ export async function checkSession(): Promise<void> {
       authenticated: boolean;
       user: Me | null;
       audit_findings: boolean;
+      control_hosts: string[];
     };
-    if (!body.auth_required) set("open", null, body.audit_findings);
-    else if (body.authenticated) set("in", body.user, body.audit_findings);
+    if (!body.auth_required) set("open", null, body.audit_findings, body.control_hosts);
+    else if (body.authenticated) set("in", body.user, body.audit_findings, body.control_hosts);
     else set("out");
   } catch {
     // 確かめられないときは画面を出し、個々の読み込みの失敗として見せる

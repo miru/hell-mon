@@ -7,6 +7,7 @@
 //! - [`filter`] — 絞り込みの式 (`action:drop AND dst_port:22`)
 //! - [`geo`] — 送信元アドレスから国と都市を引く (GeoIP)
 //! - [`blocks`] — 遮断されたアドレスの検索 (個別か範囲か、解除の予定、理由)
+//! - [`control`] — 画面からの手動の遮断と解除 (押したときだけ SSH で命じる)
 //! - [`arrival`] — ログが届かなくなっていないかを見る
 //! - [`audit`] — 毎日の監査 (hell-audit) が止まっていないかを見る
 //! - [`findings`] — 毎日の監査の結果を読む (管理者だけに見せる)
@@ -24,6 +25,7 @@ pub mod audit;
 pub mod auth;
 pub mod blocks;
 pub mod config;
+pub mod control;
 pub mod filter;
 pub mod findings;
 pub mod geo;

@@ -357,7 +357,16 @@ async fn main() -> Result<()> {
                 tracing::info!("VirusTotal で送信元の評判を引く");
                 tokio::spawn(reputation.clone().run_auto(queries.clone()));
             }
+            let control = match config.manual_block {
+                Some(settings) => {
+                    let control = hell_mon::control::Control::new(store.pool().clone(), settings);
+                    control.recover().await?;
+                    Some(Arc::new(control))
+                }
+                None => None,
+            };
             let state = hell_mon::web::AppState {
+                control,
                 arrival,
                 audit,
                 findings,

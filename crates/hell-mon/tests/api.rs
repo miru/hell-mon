@@ -1033,12 +1033,16 @@ async fn openapi_describes_every_route() {
         "/api/v1/session",
         "/api/v1/account",
         "/api/v1/account/tokens",
+        "/api/v1/blocks/control",
+        "/api/v1/blocks/control/block",
+        "/api/v1/blocks/control/unblock",
+        "/api/v1/blocks/control/release",
         "/api/v1/users",
         "/api/v1/users/{name}",
     ] {
         assert!(paths.contains_key(path), "{path} が文書に無い");
     }
-    assert_eq!(paths.len(), 28);
+    assert_eq!(paths.len(), 32);
     assert_eq!(
         doc["components"]["securitySchemes"]["bearer"]["scheme"],
         "bearer"

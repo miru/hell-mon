@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { apiUrl, type Block, type BlockCause, type BlockPage } from "../api";
+import { useControlHosts } from "../auth";
+import { BlockForm, LiftForm, MECHANISM_LABEL } from "../components/BlockControl";
 import { A, Panel, State } from "../components/ui";
 import { RepMark } from "../components/Rep";
 import { useApi, useScope } from "../hooks";
@@ -19,15 +21,9 @@ const MECHANISMS: { id: string; label: string; of: Block["mechanism"][] }[] = [
   { id: "portscan", label: "ポートの走査", of: ["portscan"] },
   { id: "scanblock", label: "スキャナーの一覧", of: ["scanblock"] },
   { id: "geoblock", label: "国の一覧", of: ["geoblock"] },
-  { id: "all", label: "すべて", of: ["webscan", "portscan", "scanblock", "geoblock"] },
+  { id: "manual", label: "手動", of: ["manual"] },
+  { id: "all", label: "すべて", of: ["webscan", "portscan", "scanblock", "geoblock", "manual"] },
 ];
-
-const MECHANISM_LABEL: Record<Block["mechanism"], string> = {
-  webscan: "Web の探査",
-  portscan: "ポートの走査",
-  scanblock: "スキャナーの一覧",
-  geoblock: "国の一覧",
-};
 
 const STATUS_LABEL: Record<Block["status"], string> = {
   active: "遮断中",
@@ -35,6 +31,8 @@ const STATUS_LABEL: Record<Block["status"], string> = {
   lifted: "手動で解除",
   replaced: "登録し直し",
   listed: "一覧で遮断",
+  failed: "効いていない",
+  unknown: "未確認",
 };
 
 const SCOPES: [string, string][] = [
@@ -60,6 +58,7 @@ const CAUSE_LABEL: Record<string, string> = {
   net: "同じ範囲から続いた遮断",
   portscan: "ポートの走査",
   portscan_net: "同じ範囲からのポートの走査",
+  manual: "管理者が画面から遮断した",
 };
 
 /** 「個別」「/24」「一覧」 */
@@ -71,6 +70,7 @@ const networkOf = (b: Block) => networkLabel(b.asn === null ? null : { asn: b.as
 /** 理由のもとになった、いちばん具体的なもの 1 つ。ログの文字列なので、文字としてだけ出す */
 function evidence(b: Block): string {
   const { rules, paths, ports, addresses } = b.reason;
+  if (b.mechanism === "manual") return b.manual?.problem ?? b.manual?.note ?? "";
   if (b.drops) return `${b.drops.direction === "out" ? "このサーバーからの送信" : "受信"}を ${fmt(b.drops.count)} 件捨てた`;
   const rule = rules[0];
   if (rule) return [rule.rule_id, rule.msg, rule.uri].filter(Boolean).join(" ");
@@ -80,6 +80,7 @@ function evidence(b: Block): string {
 }
 
 function Ends({ block, now }: { block: Block; now: number }) {
+  if (block.status === "failed") return <span className="muted">なし</span>;
   if (!block.expires_at) return <span className="muted">期限なし</span>;
   const left = Math.floor(Date.parse(block.expires_at) / 1000) - now;
   return (
@@ -106,9 +107,14 @@ function Detail({ block, range }: { block: Block; range: Record<string, string> 
         ? `${fmtDateTime(block.blocked_at)}${block.blocked_at_estimated ? "（推定）" : ""}`
         : "ログからは分からない",
     ],
-    ["解除の予定", block.expires_at ? fmtDateTime(block.expires_at) : "期限なし"],
+    ["解除の予定", block.expires_at ? fmtDateTime(block.expires_at) : block.status === "failed" ? "" : "期限なし"],
     [block.status === "replaced" ? "登録し直した時刻" : "手動で解除した時刻", block.ended_at ? fmtDateTime(block.ended_at) : ""],
     ["理由", r.text],
+    ["遮断した人", block.manual?.by ?? ""],
+    ["遮断のメモ", block.manual?.note ?? ""],
+    ["サーバーの答え", block.manual?.problem ?? ""],
+    ["解除した人", block.manual?.ended_by ?? ""],
+    ["解除のメモ", block.manual?.ended_note ?? ""],
     ...block.prior_use.map((u): [string, ReactNode] => [
       "遮断の前の様子",
       `${u.text}（${fmtDateTime(u.first_seen)} から ${fmtDateTime(u.last_seen)}）`,
@@ -157,6 +163,7 @@ function Detail({ block, range }: { block: Block; range: Record<string, string> 
           <A to={href("/events", { ...range, src_ip: block.target, "attr.rule": block.mechanism })}>捨てた通信を見る</A>
         )}
       </p>
+      <LiftForm block={block} />
     </div>
   );
 }
@@ -230,6 +237,7 @@ export function BlocksPage() {
     (q.data?.counts ?? []).filter((c) => of.includes(c.mechanism)).reduce((sum, c) => sum + c.count, 0);
   const narrowed = Boolean(params.ip || params.scope || params.status || params.country || params.prior_use);
   const hours = q.data?.hours;
+  const canBlock = useControlHosts().length > 0;
 
   return (
     <main className="page">
@@ -337,6 +345,16 @@ export function BlocksPage() {
           </p>
         )}
       </Panel>
+
+      {canBlock && (
+        <Panel
+          title="手動で遮断する"
+          note="サーバーに入ってくる通信だけを止めます。効いたかどうかは、サーバーの答えをここに出します。"
+          action={mechanism !== "manual" && <A to={link({ mechanism: "manual" })}>手動の遮断を見る</A>}
+        >
+          <BlockForm />
+        </Panel>
+      )}
 
       {q.data?.causes && q.data.causes.length > 0 && <Causes causes={q.data.causes} />}
 
@@ -456,7 +474,7 @@ export function BlocksPage() {
             : hours
               ? `、Web の探査は ${hours.webscan} 時間、ポートの走査は ${hours.portscan} 時間`
               : "遮断の長さ"}
-          を足したものです。サーバーの再起動などで消えたポートの走査の登録と、sudo を通さない解除は分かりません。
+          を足したものです。サーバーの再起動などで消えたポートの走査の登録と、sudo を通さない解除は分かりません。手動の遮断は、この画面から命じた記録と、サーバーの答えです。
         </p>
       </Panel>
     </main>

@@ -42,6 +42,76 @@ pub struct Config {
     pub audit: Option<Audit>,
     #[serde(default)]
     pub arrival: Arrival,
+    /// 書いたときだけ、画面から手動で遮断し、解除できる
+    pub manual_block: Option<ManualBlock>,
+}
+
+/// 画面からの手動の遮断と解除。押したときだけ、サーバーに SSH で命じる。
+/// サーバーの側は hell-audit の `hell_defense_manual`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManualBlock {
+    /// 命じるためだけに作った秘密鍵。持ち主だけが読めるようにしておく (chmod 600)。
+    /// 先頭の `~/` はホームに置き換える
+    pub key: PathBuf,
+    /// サーバーのホスト鍵を書いたファイル。ここに無い鍵のサーバーにはつながない。
+    /// 先頭の `~/` はホームに置き換える
+    pub known_hosts: PathBuf,
+    /// 命じられるサーバー。キーはログのホスト名 (`[manual_block.hosts.web1]`)
+    pub hosts: BTreeMap<String, ControlHost>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlHost {
+    /// つなぐ先のアドレスか名前
+    pub address: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default = "default_ssh_user")]
+    pub user: String,
+}
+
+fn default_ssh_port() -> u16 {
+    22
+}
+
+fn default_ssh_user() -> String {
+    "hell-block".into()
+}
+
+impl ManualBlock {
+    /// ssh の引数にするので、別の意味に読まれるものを断る
+    fn check(&self) -> Result<()> {
+        for (name, path) in [("key", &self.key), ("known_hosts", &self.known_hosts)] {
+            let text = path.to_str().unwrap_or_default();
+            // ssh は % と $ を置き換え、引用符と \ を特別に読む
+            let special = |c: char| matches!(c, '"' | '\'' | '\\' | '%' | '$') || c.is_control();
+            if !path.is_absolute() || text.is_empty() || text.contains(special) {
+                bail!("[manual_block] {name} は / か ~/ で始まる場所にする (引用符、\\、%、$ は使えない)");
+            }
+        }
+        if self.hosts.is_empty() {
+            bail!("[manual_block.hosts] に、命じるサーバーを 1 つは書く");
+        }
+        for (name, host) in &self.hosts {
+            let plain = |text: &str, more: &str| {
+                text.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && text.len() <= 253
+                    && text
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+            };
+            let address = &host.address;
+            if address.parse::<std::net::IpAddr>().is_err() && !plain(address, ".-") {
+                bail!("[manual_block.hosts.{name}] address はアドレスか名前で書く");
+            }
+            if !plain(&host.user, "._-") || host.port == 0 {
+                bail!("[manual_block.hosts.{name}] user は英数字と . _ -、port は 1 から 65535");
+            }
+        }
+        Ok(())
+    }
 }
 
 /// ログが届かなくなっていないかを見る。書かなくても、既定の値で見る
@@ -552,6 +622,11 @@ impl Config {
         if !MINUTES_RANGE.contains(&config.arrival.max_silent_minutes) {
             bail!("[arrival] max_silent_minutes は 0 から 43200 (0 なら見張らない)");
         }
+        if let Some(manual) = &mut config.manual_block {
+            manual.key = expand_home(&manual.key);
+            manual.known_hosts = expand_home(&manual.known_hosts);
+            manual.check()?;
+        }
         for p in &mut config.pipelines {
             p.root = expand_home(&p.root);
         }
@@ -625,6 +700,46 @@ fn expand_home(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_block_refuses_what_ssh_would_read_differently() {
+        let parse = |key: &str, address: &str, more: &str| {
+            Config::parse(&format!(
+                "database = \"x.db\"\n[[pipeline]]\nname = \"a\"\nhost = \"h\"\nroot = \"/x\"\n\
+                 [manual_block]\nkey = '{key}'\nknown_hosts = \"/etc/known\"\n\
+                 [manual_block.hosts.web1]\naddress = '{address}'\n{more}"
+            ))
+        };
+        let config = parse("/Application Support/key", "100.64.0.7", "").unwrap();
+        let host = &config.manual_block.unwrap().hosts["web1"];
+        assert_eq!((host.port, host.user.as_str()), (22, "hell-block"));
+        assert!(parse("~/key", "server.example", "port = 2222").is_ok());
+        assert!(parse("/k", "2a00:1::1", "").is_ok());
+        for key in ["key", "", "/a\"b", "/%d", "/$HOME", "/a\\b"] {
+            assert!(parse(key, "server.example", "").is_err(), "{key}");
+        }
+        for address in [
+            "",
+            "-oProxyCommand=id",
+            "root@server",
+            "a b",
+            "server;id",
+            "ssh://x",
+        ] {
+            assert!(parse("/k", address, "").is_err(), "{address}");
+        }
+        for more in [
+            "user = \"-l\"",
+            "user = \"a b\"",
+            "port = 0",
+            "command = \"id\"",
+        ] {
+            assert!(parse("/k", "server.example", more).is_err(), "{more}");
+        }
+        let none = "database = \"x.db\"\n[[pipeline]]\nname = \"a\"\nhost = \"h\"\nroot = \"/x\"\n\
+                    [manual_block]\nkey = \"/k\"\nknown_hosts = \"/h\"\nhosts = {}\n";
+        assert!(Config::parse(none).is_err());
+    }
 
     #[test]
     fn locate_prefers_the_given_path() {

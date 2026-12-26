@@ -497,10 +497,12 @@ async fn migration_rebuilds_rollups_with_host() {
                 .await
                 .unwrap();
         }
-        sqlx::raw_sql("DROP INDEX events_host_ts; PRAGMA user_version = 3;")
-            .execute(store.pool())
-            .await
-            .unwrap();
+        sqlx::raw_sql(
+            "DROP TABLE block_orders; DROP INDEX events_host_ts; PRAGMA user_version = 3;",
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
         store.pool().close().await;
         before
     };

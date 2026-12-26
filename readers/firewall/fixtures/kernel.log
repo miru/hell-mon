@@ -43,3 +43,4 @@
 2026-12-03T06:42:15.450783+09:00 daemon.info kernel systemd[1]: bpf-restrict-fs: LSM BPF program attached
 2026-12-03T10:13:39.371264+09:00 kern.warning kernel [UFW BLOCK] IN=ens3 OUT= MAC=52:54:00:12:34:56:52:54:00:ab:cd:ef:86:dd SRC=2001:0db8:0000:0000:0000:0000:0000:000a DST=2001:0db8:0000:0000:0000:0000:0000:0002 LEN=100 TC=0 HOPLIMIT=241 FLOWLBL=0 PROTO=47 
 2026-12-03T10:42:09.578735+09:00 syslog.info kernel message repeated 3 times: [ systemd-journald[481]: Under memory pressure, flushing caches.]
+2026-12-03T11:00:00.000000+09:00 kern.info kernel [nft manual in] IN=ens3 OUT= MAC=52:54:00:12:34:56:52:54:00:ab:cd:ef:08:00 SRC=203.0.113.44 DST=192.0.2.3 LEN=60 TOS=0x00 PREC=0x00 TTL=52 ID=4661 DF PROTO=TCP SPT=40010 DPT=443 WINDOW=64240 RES=0x00 SYN URGP=0 

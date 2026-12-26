@@ -1,7 +1,8 @@
 //! 画面と REST API (`/api/v1`)、MCP (`/mcp`) を配る HTTP サーバー。
 //!
-//! API は [`crate::query`] の薄い入口で、データを返すものはどれも GET だけ。データベースには
-//! 書かない。ユーザーが 1 人でもいれば、データを返す入口はすべて認証を求める
+//! API は [`crate::query`] の薄い入口で、データを返すものはどれも GET だけ。データベースに書くのは、
+//! ユーザーとトークン ([`account`])、手動の遮断と解除 ([`control`]) の入口だけで、どれも画面の
+//! ログインからだけ使える。ユーザーが 1 人でもいれば、データを返す入口はすべて認証を求める
 //! ([`crate::auth`])。ユーザーとトークンを扱う入口は [`account`] にある。API の文書は utoipa で作り、`/api/v1/openapi.json` と `/api/docs` で配る。
 //! 画面のファイルは `web/dist` をバイナリに埋め込んで配る。
 
@@ -37,6 +38,7 @@ use crate::audit::{AuditStatus, AuditWatch};
 use crate::auth::{AccountError, Auth, Principal, Role, SESSION_COOKIE, SESSION_SECONDS};
 use crate::blocks::{BlockArgs, BlockPage, BlockSearch};
 use crate::config::Listen;
+use crate::control::Control;
 use crate::filter::{self, Column, Field, Filter};
 use crate::findings::{AuditFindings, AuditReport, AuditReports, DateError};
 use crate::geo::{DatabaseInfo, Geo, GeoMap, Home, Network, Place};
@@ -49,6 +51,7 @@ use crate::receive::{Limited, Slots};
 use crate::reputation::{IpReputation, Reputation};
 
 mod account;
+mod control;
 
 /// 同時につなげる数。ブラウザは 1 つの画面で 6 本まで使う
 const MAX_CONNECTIONS: usize = 128;
@@ -80,6 +83,8 @@ pub struct AppState {
     pub audit: Option<AuditWatch>,
     /// 毎日の監査の結果。設定に `[audit] out` が無ければ見せない
     pub findings: Option<AuditReports>,
+    /// 手動の遮断と解除。設定に `[manual_block]` が無ければ使えない
+    pub control: Option<Arc<Control>>,
     /// MCP の 1 つのツールの結果の長さの上限 (文字数)
     pub mcp_max_output_chars: usize,
     /// HTTPS で届いた要求に答えている。セッションのクッキーに `Secure` を付ける
@@ -94,6 +99,7 @@ pub struct AppState {
         summary, aggregate, blocks, geo_map, geo_lookup, reputations, events, event, ip_profile,
         ip_reputation, sources, hosts, arrival, audit, audit_findings, audit_report, stream,
         session, login, logout,
+        control::check, control::block, control::unblock, control::release,
         account::me, account::change_password, account::end_my_sessions,
         account::my_tokens, account::add_my_token, account::remove_my_token,
         account::users, account::add_user, account::update_user, account::remove_user,
@@ -104,6 +110,7 @@ pub struct AppState {
     tags(
         (name = "集計", description = "件数の要約と、切り口ごとの集計"),
         (name = "遮断", description = "遮断されたアドレス。個別か範囲か、解除の予定、理由"),
+        (name = "手動の遮断", description = "サーバーに命じて遮断し、解除する。管理者が画面のログインからだけ使える"),
         (name = "地図", description = "送信元アドレスの国と都市 (GeoIP)"),
         (name = "評判", description = "送信元アドレスの評判 (VirusTotal)。赤・黄・緑の 3 段"),
         (name = "イベント", description = "1 件ずつのイベント"),
@@ -120,7 +127,7 @@ struct ApiDocExtras;
 impl Modify for ApiDocExtras {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         openapi.info.description = Some(format!(
-            "ログを集計して可視化する hell-mon の REST API。データを返す入口はどれも読み取り専用。\n\n\
+            "ログを集計して可視化する hell-mon の REST API。トークンで使える入口はどれも読み取り専用。\n\n\
              ## 認証\n\n\
              トークンを `Authorization: Bearer <トークン>` で送る。トークンはユーザーごとに持ち、\
              画面の「アカウント」か `hell-mon token add <名前> --user <ユーザー>` で作る。\
@@ -173,6 +180,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/session", get(session).post(login).delete(logout))
         .merge(data)
+        .merge(control::routes().layer(middleware::from_fn_with_state(state.clone(), require_auth)))
         .merge(account::routes().layer(middleware::from_fn_with_state(state.clone(), require_auth)))
         .fallback(|| async { ApiError::not_found("そのパスは無い") });
     // MCP (Streamable HTTP)。REST API と同じトークンで認証する
@@ -766,13 +774,13 @@ struct BlocksParams {
     /// 遮断した相手。アドレス (`203.0.113.5`。それを含む /24 や /64 の遮断も当たる)、
     /// 範囲 (`203.0.113.0/24`)、先頭の部分 (`203.0.113.`) のどれか
     ip: Option<String>,
-    /// `webscan` `portscan` `scanblock` `geoblock` (カンマ区切り)。`auto` (既定) は期限のある
-    /// 自動遮断 (webscan と portscan)、`all` はすべて
+    /// `webscan` `portscan` `scanblock` `geoblock` `manual` (カンマ区切り)。`auto` (既定) は期限の
+    /// ある自動遮断 (webscan と portscan)、`all` はすべて
     mechanism: Option<String>,
     /// `address` (個別)、`net` (/24 か /64)、`list` (一覧による遮断)
     scope: Option<String>,
     /// `active` (遮断中)、`expired` (期限切れ)、`lifted` (手で解除)、`replaced` (登録し直し)、
-    /// `listed` (期限の無い一覧)
+    /// `listed` (期限の無い一覧)、`failed` と `unknown` (手動の遮断が効いていない、分からない)
     status: Option<String>,
     /// 遮断したサーバー (`/hosts` の `host`)
     host: Option<String>,
@@ -797,6 +805,8 @@ struct BlocksParams {
 /// あればそれに合わせる。sudo の `nft delete element` での解除は `lifted` になる。nftables の
 /// 読み直しや再起動で消えた portscan の登録と、sudo を通さない解除は分からない。
 ///
+/// 手動の遮断 (`manual`) は、画面から命じた記録から作り、期間のどこかで効いていたものを返す。
+///
 /// `prior_use` は、遮断した相手が、その前の 7 日に正常に使えていた記録。Web の要求が 10 件以上成功し、
 /// 失敗より多く、最初の成功が遮断の 1 時間以上前のときか、SSH のログインに成功していたときに付く。
 /// 誤検知を探すための目安で、攻撃でないという意味ではない。
@@ -812,6 +822,7 @@ struct BlocksParams {
 )]
 async fn blocks(
     State(state): State<AppState>,
+    who: Option<Extension<Principal>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<BlockPage> {
     let mut params = Params(params);
@@ -826,6 +837,7 @@ async fn blocks(
         prior_use: params.take_bool("prior_use")?,
         limit: params.take_int("limit")?,
         offset: params.take_int("offset")?,
+        show_orders: who.is_some_and(|Extension(who)| who.is_admin_on_screen()),
     })?;
     params.finish()?;
     let now = OffsetDateTime::now_utc().unix_timestamp();
@@ -1458,6 +1470,8 @@ struct SessionStatus {
     user: Option<SessionUser>,
     /// 毎日の監査の結果と AI の見立て (`/api/v1/audit/findings`、`/api/v1/audit/report`) を読めるか
     audit_findings: bool,
+    /// 手動で遮断し、解除できるサーバー。画面にログインした管理者でなければ空
+    control_hosts: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1492,6 +1506,12 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
         authenticated,
         audit_findings: authenticated
             && (state.findings.as_ref()).is_some_and(|f| f.may_read(who.as_ref())),
+        control_hosts: match (&state.control, &who) {
+            (Some(control), Some(who)) if who.is_admin_on_screen() => {
+                control.hosts().map(str::to_owned).collect()
+            }
+            _ => Vec::new(),
+        },
         user: who.map(|w| SessionUser {
             name: w.name,
             role: w.role,
