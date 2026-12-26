@@ -65,7 +65,8 @@ pub enum Mechanism {
     Webscan,
     /// 閉じたポートの走査による自動遮断
     Portscan,
-    /// 既知のスキャナーの一覧
+    /// 過去に止めた相手一覧。サーバーのファイアウォールが止めた相手と、人が決めた相手。
+    /// 外で配られている既知のスキャナーの一覧ではない
     Scanblock,
     /// 国ごとの割り当て範囲の一覧
     Geoblock,
@@ -1482,7 +1483,7 @@ fn reason_text(item: &Item, cause: &Cause) -> String {
 fn list_reason(mechanism: Mechanism) -> BlockReason {
     let (code, text) = match mechanism {
         Mechanism::Geoblock => ("geoblock", "遮断する国の範囲にある"),
-        _ => ("scanblock", "既知のスキャナーの一覧にある"),
+        _ => ("scanblock", "過去に止めた相手一覧にある"),
     };
     BlockReason {
         code: code.into(),

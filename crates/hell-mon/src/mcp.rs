@@ -190,7 +190,7 @@ pub struct SearchBlocksArgs {
     /// 範囲 (`203.0.113.0/24`)、先頭の部分 (`203.0.113.`) のどれか。省くとすべて
     pub ip: Option<String>,
     /// 遮断した仕組み。`webscan` (Web の探査と攻撃) `portscan` (ポートの走査) `scanblock`
-    /// (既知のスキャナーの一覧) `geoblock` (国の一覧) `manual` (管理者が画面から) をカンマ区切りで。`auto` (既定) は
+    /// (過去に止めた相手一覧。人が決めた相手も入る) `geoblock` (国の一覧) `manual` (管理者が画面から) をカンマ区切りで。`auto` (既定) は
     /// webscan と portscan、`all` はすべて
     pub mechanism: Option<String>,
     /// `address` (個別)、`net` (/24 か /64)、`list` (一覧による遮断)
