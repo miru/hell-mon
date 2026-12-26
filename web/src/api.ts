@@ -175,6 +175,7 @@ export interface Block {
     code: string;
     text: string;
     hits: number | null;
+    times: number | null;
     sources: number | null;
     ports: number[];
     paths: string[];

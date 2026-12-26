@@ -27,6 +27,19 @@
 //! journalctl exited (1)
 //! ```
 //!
+//! hell-audit の role (`hell_defense_webscan`) の `hell-defense-webscan-ban` は、同じ形に、遮断の長さと、
+//! 続けて何回目かを足して書く (表は `inet hell_webscan`):
+//!
+//! ```text
+//! [webscan ban] SRC=203.0.113.5 CLASS=probe HITS=3 SECONDS=604800 TIMES=2
+//! [webscan net] SRC=203.0.113.0/24 SOURCES=2 SECONDS=86400
+//! [webscan restore] SRC=203.0.113.5 REMAINING=77937 SECONDS=604800
+//! ```
+//!
+//! ポートの走査 (`hell_defense_portscan`) の遮断を延ばす `hell-defense-portscan-ban` も、同じ形で
+//! `[portscan ban] SRC=203.0.113.5 SECONDS=604800 TIMES=2` のように書く。1 回目の遮断は nftables の規則が
+//! 行い、カーネルのログ (`[nft portscan ban]`、`readers/firewall`) にも出る。
+//!
 //! `inet webscan` は登録した相手のパケットをカーネルのログに出さずに捨てるので、遮断は
 //! ファイアウォールのリーダー (`kernel.log`) には現れない。遮断の記録はここからだけ読める。
 
@@ -40,6 +53,8 @@ use regex::Regex;
 pub const KIND: &str = "webscan";
 /// webscan-ban の登録の記録
 pub const BAN_KIND: &str = "webscan_ban";
+/// hell-defense-portscan-ban の、ポートの走査の遮断を延ばした記録
+pub const PORTSCAN_BAN_KIND: &str = "portscan_ban";
 
 /// `attrs` に入れる文字列の上限 (文字数)
 const MAX_TEXT: usize = 1024;
@@ -49,7 +64,7 @@ static MARK: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static BAN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\[webscan (ban|net|restore|skip|start|error)\] ?(.*)$").unwrap()
+    Regex::new(r"^\[(webscan|portscan) (ban|net|restore|skip|start|error)\] ?(.*)$").unwrap()
 });
 
 const FIELDS: &[FieldSpec] = &[
@@ -101,6 +116,16 @@ const BAN_FIELDS: &[FieldSpec] = &[
         name: "remaining",
         ty: FieldType::Number,
         description: "起動し直して登録を戻したとき、遮断の残りの秒数",
+    },
+    FieldSpec {
+        name: "seconds",
+        ty: FieldType::Number,
+        description: "遮断の長さの秒数。書くのは hell-audit の role だけ",
+    },
+    FieldSpec {
+        name: "times",
+        ty: FieldType::Number,
+        description: "続けて何回目の遮断か。書くのは hell-audit の role だけ",
     },
     FieldSpec {
         name: "reason",
@@ -172,7 +197,7 @@ impl Parser for WebscanParser {
     }
 }
 
-/// `webscan-ban.log` (遮断の登録)
+/// `webscan-ban.log` と、hell-audit の role の `hell-defense-webscan-ban.log` (遮断の登録)
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WebscanBanParser;
 
@@ -186,83 +211,120 @@ impl Parser for WebscanBanParser {
     }
 
     fn programs(&self) -> &'static [&'static str] {
-        &["webscan-ban"]
+        &["webscan-ban", "hell-defense-webscan-ban"]
     }
 
     fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
-        let msg = rec.env.msg.trim();
-        let mut ev = LogEvent::from_record(rec, BAN_KIND);
-        let Some(caps) = BAN.captures(msg) else {
-            // `[webscan …]` の形でない行は、止まったときに Python が書いたもの (journalctl exited など)
-            ev.action = Some("error".to_owned());
-            ev.severity = Severity::Warn;
-            ev.attr("message", clip(msg));
-            return Ok(vec![ev]);
-        };
-        let (what, rest) = (&caps[1], caps.get(2).map_or("", |m| m.as_str()));
-        let kv = |key: &str| {
-            rest.split_ascii_whitespace()
-                .find_map(|t| t.strip_prefix(key)?.strip_prefix('='))
-        };
-        let number = |key: &str| kv(key).and_then(|v| v.parse::<u64>().ok());
-
-        let (action, severity) = match what {
-            "ban" => ("ban", Severity::Notice),
-            "net" => ("ban_net", Severity::Notice),
-            "restore" => ("restore", Severity::Info),
-            "skip" => ("skip", Severity::Info),
-            "start" => ("start", Severity::Info),
-            _ => ("error", Severity::Warn),
-        };
-        ev.action = Some(action.to_owned());
-        ev.severity = severity;
-
-        match what {
-            "start" | "error" => {
-                ev.attr("message", clip(rest));
-            }
-            _ => {
-                let src = kv("SRC").ok_or_else(|| ParseError::new("SRC がない"))?;
-                let (addr, prefix) = match src.split_once('/') {
-                    Some((a, p)) => (
-                        a,
-                        Some(
-                            p.parse::<u8>()
-                                .map_err(|_| ParseError::new("SRC の範囲が数でない"))?,
-                        ),
-                    ),
-                    None => (src, None),
-                };
-                ev.src_ip = Some(
-                    addr.parse()
-                        .map_err(|_| ParseError::new("SRC が IP アドレスでない"))?,
-                );
-                if let Some(p) = prefix {
-                    ev.attr("prefix", p);
-                }
-                if let Some(c) = kv("CLASS") {
-                    ev.attr("class", clip(c));
-                }
-                if let Some(n) = number("HITS") {
-                    ev.attr("hits", n);
-                }
-                if let Some(n) = number("SOURCES") {
-                    ev.attr("sources", n);
-                }
-                if let Some(n) = number("REMAINING") {
-                    ev.attr("remaining", n);
-                }
-                if let Some(r) = kv("REASON") {
-                    ev.attr("reason", clip(r));
-                }
-            }
-        }
-        Ok(vec![ev])
+        parse_ban(rec, BAN_KIND, "webscan")
     }
 
     fn fields(&self) -> &'static [FieldSpec] {
         BAN_FIELDS
     }
+}
+
+/// hell-audit の role の `hell-defense-portscan-ban.log` (ポートの走査の遮断を延ばした記録)
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PortscanBanParser;
+
+impl Parser for PortscanBanParser {
+    fn id(&self) -> &'static str {
+        PORTSCAN_BAN_KIND
+    }
+
+    fn version(&self) -> &'static str {
+        "1"
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        &["hell-defense-portscan-ban"]
+    }
+
+    fn parse(&self, rec: &Record<'_>) -> Result<Vec<LogEvent>, ParseError> {
+        parse_ban(rec, PORTSCAN_BAN_KIND, "portscan")
+    }
+
+    fn fields(&self) -> &'static [FieldSpec] {
+        BAN_FIELDS
+    }
+}
+
+/// `[<name> ban] …` の行。webscan と portscan で同じ形
+fn parse_ban(rec: &Record<'_>, kind: &str, name: &str) -> Result<Vec<LogEvent>, ParseError> {
+    let msg = rec.env.msg.trim();
+    let mut ev = LogEvent::from_record(rec, kind);
+    let Some(caps) = BAN.captures(msg).filter(|caps| &caps[1] == name) else {
+        // `[webscan …]` の形でない行は、止まったときに Python が書いたもの (journalctl exited など)
+        ev.action = Some("error".to_owned());
+        ev.severity = Severity::Warn;
+        ev.attr("message", clip(msg));
+        return Ok(vec![ev]);
+    };
+    let (what, rest) = (&caps[2], caps.get(3).map_or("", |m| m.as_str()));
+    let kv = |key: &str| {
+        rest.split_ascii_whitespace()
+            .find_map(|t| t.strip_prefix(key)?.strip_prefix('='))
+    };
+    let number = |key: &str| kv(key).and_then(|v| v.parse::<u64>().ok());
+
+    let (action, severity) = match what {
+        "ban" => ("ban", Severity::Notice),
+        "net" => ("ban_net", Severity::Notice),
+        "restore" => ("restore", Severity::Info),
+        "skip" => ("skip", Severity::Info),
+        "start" => ("start", Severity::Info),
+        _ => ("error", Severity::Warn),
+    };
+    ev.action = Some(action.to_owned());
+    ev.severity = severity;
+
+    match what {
+        "start" | "error" => {
+            ev.attr("message", clip(rest));
+        }
+        _ => {
+            let src = kv("SRC").ok_or_else(|| ParseError::new("SRC がない"))?;
+            let (addr, prefix) = match src.split_once('/') {
+                Some((a, p)) => (
+                    a,
+                    Some(
+                        p.parse::<u8>()
+                            .map_err(|_| ParseError::new("SRC の範囲が数でない"))?,
+                    ),
+                ),
+                None => (src, None),
+            };
+            ev.src_ip = Some(
+                addr.parse()
+                    .map_err(|_| ParseError::new("SRC が IP アドレスでない"))?,
+            );
+            if let Some(p) = prefix {
+                ev.attr("prefix", p);
+            }
+            if let Some(c) = kv("CLASS") {
+                ev.attr("class", clip(c));
+            }
+            if let Some(n) = number("HITS") {
+                ev.attr("hits", n);
+            }
+            if let Some(n) = number("SOURCES") {
+                ev.attr("sources", n);
+            }
+            if let Some(n) = number("REMAINING") {
+                ev.attr("remaining", n);
+            }
+            if let Some(n) = number("SECONDS") {
+                ev.attr("seconds", n);
+            }
+            if let Some(n) = number("TIMES") {
+                ev.attr("times", n);
+            }
+            if let Some(r) = kv("REASON") {
+                ev.attr("reason", clip(r));
+            }
+        }
+    }
+    Ok(vec![ev])
 }
 
 /// nginx の `escape=json` で書かれた文字列を戻す。戻せなければそのまま使う

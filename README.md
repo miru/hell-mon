@@ -97,7 +97,7 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 | `readers/modsecurity` | nginx・Apache のエラーログのうち `ModSecurity:` の行。遮断（`Access denied`）は `block`、検知だけ（`Warning.`）は `detect`。ルールの番号、メッセージ、URI、タグを `attrs` に |
 | `readers/selinux` | SELinux の拒否（`avc: denied`）。auditd の syslog プラグインかカーネルのログから。許可、プロセス、対象のパス、型を `attrs` に。permissive のときは記録だけ |
 | `readers/apparmor` | AppArmor の拒否（`apparmor="DENIED"` と、complain のプロファイルの `"ALLOWED"`）。同じく auditd の syslog プラグインかカーネルのログから。プロファイル、操作、権限、プロセス、対象を `attrs` に。D-Bus の拒否も読む |
-| `readers/webscan` | helium-audit の Web 探査の自動遮断（`server/webscan`）。nginx が印を付けた要求（`webscan.log`）と、`webscan-ban` の遮断の登録（`webscan-ban.log`）。この遮断はカーネルのログに出ないので、ここからだけ数えられる |
+| `readers/webscan` | helium-audit（`server/webscan`）と hell-audit（role `hell_defense_webscan`）の Web 探査の自動遮断。nginx が印を付けた要求（`webscan.log`）と、`webscan-ban` の遮断の登録（`webscan-ban.log`、`hell-defense-webscan-ban.log`）。この遮断はカーネルのログに出ないので、ここからだけ数えられる。hell-audit の role `hell_defense_portscan` が、ポートの走査の遮断を延ばした記録（`hell-defense-portscan-ban.log`）も読む |
 | `crates/formats`、`formats` | 定義ファイル（TOML）で書いた形式を読むリーダーと、組み込みの定義（FortiGate、Arista EOS）。書き方は [formats/README.md](formats/README.md) |
 | `crates/hell-mon` | 本体。設定、ファイルの追従、SQLite への保存、集計の問い合わせ（`query.rs`）、遮断の検索（`blocks.rs`、`prior_use.rs`）、手動の遮断と解除（`control.rs`）、毎日の監査の結果（`findings.rs`）、絞り込みの式（`filter.rs`）、トークン認証（`auth.rs`）、GeoIP（`geo.rs`）、送信元の評判（`reputation.rs`）、画面と API のサーバー（`web.rs`）、MCP サーバー（`mcp.rs`）、監査の報告の受け口（`receive.rs`）、コマンド |
 | `web` | 画面。React + Vite + ECharts。ビルドした結果を本体のバイナリに埋め込む |
@@ -121,7 +121,8 @@ hell-mon は Rust で書いた 1 つのバイナリで、起動のしかたで 4
 | `apache-access`、`httpd-access` | Apache のアクセスログ（Ubuntu の `/var/log/apache2/access.log`、RHEL 系の `/var/log/httpd/access_log`） |
 | `nginx-error`、`apache-error`、`httpd-error` | ModSecurity（エラーログの `ModSecurity:` の行だけ。ほかの行は数えない） |
 | `audispd`、`audisp-syslog` | SELinux と AppArmor（auditd の syslog プラグイン経由の拒否）。プラグインの facility を変えていれば `audispd`（`logsource_auditd: true` はこちら）、既定のままなら `audisp-syslog` になる。拒否でない記録は数えない |
-| `webscan`、`webscan-ban` | helium-audit の Web 探査の自動遮断 |
+| `webscan`、`webscan-ban`、`hell-defense-webscan-ban` | helium-audit と hell-audit の Web 探査の自動遮断 |
+| `hell-defense-portscan-ban` | hell-audit の、ポートの走査を繰り返す相手の遮断の延長（1 回目の遮断はカーネルのログから読む） |
 
 nginx は、エラーログに書くパスの改行（URL の `%0A`）を逃がさない。このため、`nginx-error` から読む ModSecurity のイベントは、URL に改行を入れて行ごと偽れる。hell-mon は行の形を確かめるが、行ごと偽ったものは見分けられない。ルールの番号や説明も、`[unique_id "…"]` まで似せた文を要求に入れられると、偽のほうを読むことがある。遮断の根拠にするときは、同じ時刻のアクセスログ（`nginx-access`。改行は逃がされる）か、ModSecurity の監査ログと突き合わせる。
 
@@ -464,7 +465,7 @@ cargo build --release        # web/dist をバイナリに埋め込む
 | 国の一覧（`geoblock`） | 一覧にある国のアドレス | 無い |
 | 手動（`manual`） | 管理者が画面から命じたもの（[手動で遮断し、解除する](#手動で遮断し解除する)） | ある（既定 24 時間、最長 7 日） |
 
-はじめは期限のある 2 つ（自動遮断）だけを出す。一覧による 2 つは登録の時刻がログに無いので、期間の中で通信を捨てた相手と、その件数、最初と最後の時刻を出す。
+はじめは期限のある 2 つ（自動遮断）だけを出す。期限のある遮断は、期間の中で始まったものを出す。設定の長さより長い遮断（繰り返す相手の延びた遮断）と手動の遮断は、前に始まったものでも、期間の中で効いていれば出す。一覧による 2 つは登録の時刻がログに無いので、期間の中で通信を捨てた相手と、その件数、最初と最後の時刻を出す。
 
 #### 誤検知かもしれない遮断を探す
 
@@ -511,9 +512,9 @@ cargo build --release        # web/dist をバイナリに埋め込む
 
 この画面は、手動の遮断を除いてログからの推定で、サーバーの nftables の今の中身は見ていない。手動の遮断は、画面から命じた記録とサーバーの答えから出す。
 
-- 遮断の長さはログに書かれない。サーバーで 24 時間から変えているなら、設定ファイルの [`[blocks]`](docs/config.md#blocks) に同じ値を書く。Web の探査は、`webscan-ban` が起動し直したときに書く残り時間があれば、それに合わせる
+- 遮断の長さは、hell-audit の role `hell_defense_webscan`（Web の探査）と `hell_defense_portscan`（ポートの走査）だけがログに書く（繰り返す相手の遮断を延ばすため）。helium-audit のものはログに無いので、サーバーで 24 時間から変えているなら、設定ファイルの [`[blocks]`](docs/config.md#blocks) に同じ値を書く。Web の探査は、`webscan-ban` が起動し直したときに書く残り時間があれば、それに合わせる
 - 手での解除は、sudo のログに残った `nft delete element`（と `nft flush set`）から読む。root のシェルの中など、sudo のログに残らない解除は分からない
-- サーバーの再起動や nftables の読み直しでポートの走査の登録が消えても、ログには出ない。「遮断中」と出ていても、もう外れていることがある
+- helium-audit のポートの走査の登録は、サーバーの再起動や nftables の読み直しで消えても、ログに出ない。「遮断中」と出ていても、もう外れていることがある。hell-audit の role は、登録を戻してログに書く
 
 ### 地図
 
@@ -974,6 +975,7 @@ curl -s http://127.0.0.1:8317/mcp \
 | `apparmor` | `denied`（止めた）、`allowed`（complain のプロファイルなので、記録だけして通した） |
 | `webscan` | 印そのまま: `probe`（無いものを探すパス）、`trap`（そのサーバーに無い機器やアプリのパス）、`bad`（壊れた要求）、`waf`（ModSecurity が止めた）、`attack`（ModSecurity が重大な攻撃として止めた） |
 | `webscan_ban` | `ban`（送信元の登録。IPv6 は /64）、`ban_net`（/24 ごと）、`restore`（起動し直して戻した登録）、`skip`（Tailscale・許可リストなどで登録しない）、`start`、`error` |
+| `portscan_ban` | `ban`（ポートの走査の遮断。長さと回数を書く）、`ban_net`（/24 ごと）、`restore`（起動し直して戻した登録）、`start`、`error`。同じ遮断が `firewall` の `ban` にも出る |
 | `fortigate` | traffic は `drop`（deny）か `allow`。ほかの種類は FortiGate の action の値そのまま |
 | `arista-eos` | メッセージの名前を小文字にしたもの（`updown` など）。BGP の NOTIFICATION は `bgp_notification` |
 
@@ -1019,7 +1021,7 @@ format = "fortigate"
 hell-mon は、作者が自分の VPS のために書いた監査のツール（helium-audit。公開していない）のログを見るために始めた。今は一般の Linux サーバー（Ubuntu 系・RHEL 系）と macOS・Linux の監視用マシンで動くようにしてあり、helium-audit は要らない。名残として、次のものは helium-audit が出すログのためにある。使っていなければ、該当するログが来ないだけで害は無い。
 
 - `readers/firewall` の nft の印（`[nft scanblock|geoblock in|out]`、`[nft portscan ban|net]`）
-- `readers/webscan`（`webscan`、`webscan-ban` のログ）
+- `readers/webscan`（`webscan`、`webscan-ban`、`hell-defense-webscan-ban`、`hell-defense-portscan-ban` のログ）
 
 ## 開発
 

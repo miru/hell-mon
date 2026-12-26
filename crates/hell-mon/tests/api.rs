@@ -200,6 +200,7 @@ async fn ip_profile_and_sources() {
             "apparmor",
             "webscan",
             "webscan_ban",
+            "portscan_ban",
             "fortigate",
             "arista-eos"
         ]

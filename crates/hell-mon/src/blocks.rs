@@ -4,13 +4,14 @@
 //! 画面からの手動の遮断と解除だけは、命じた記録 (`block_orders`、[`crate::control`]) から組み立てる。
 //!
 //! - webscan: `webscan-ban` の登録の記録 (`ban`、`net`、`restore`)
-//! - portscan: nftables の `[nft portscan ban]` と `[nft portscan net]`
+//! - portscan: nftables の `[nft portscan ban]` と `[nft portscan net]`。繰り返す相手の遮断を延ばすサーバーでは、
+//!   `hell-defense-portscan-ban` の登録の記録も (長さと回数はこちらにある)
 //! - scanblock / geoblock: 期限の無い一覧。登録の記録はログに無いので、実際に捨てた相手を出す
 //! - 手での解除: sudo の `nft delete element` と `nft flush set`、`hell-defense-manual`
 //!
 //! nftables の今の中身は見ていない。解除の予定は「登録の時刻 + 遮断の長さ」からの推定で、
-//! webscan は起動し直したときの記録 (`restore` の残り秒数) があればそれに合わせる。再起動で消えた
-//! portscan の登録や、sudo を通さない解除は、ログに残らないので分からない。
+//! ログに書かれた長さと、起動し直したときの記録 (`restore` の残り秒数) があればそれに合わせる。再起動で消えたまま
+//! 戻らない portscan の登録や、sudo を通さない解除は、ログに残らないので分からない。
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -43,6 +44,8 @@ const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 /// これより短い間に同じ相手の登録が続いたら、同じ登録が重ねて書かれたとみなす
 const SAME_BAN: i64 = MINUTE;
+/// 自動遮断の長さの上限 (hell-audit の role と同じ 30 日)。ログのこれより大きい値は使わない
+const LONGEST_BAN: i64 = 30 * 24 * HOUR;
 /// 自動遮断から外した相手がまた登録されてから、サーバーが外すまで (hell-defense-manual の見回りの間隔)
 const RELEASED_AFTER: i64 = 15 * SECOND;
 /// 理由を探すときに、登録のあとの記録をどこまで含めるか (ログの時刻は前後する)
@@ -166,6 +169,8 @@ pub struct BlockReason {
     pub text: String,
     /// 遮断までに数えた回数 (webscan)
     pub hits: Option<i64>,
+    /// 続けて何回目の遮断か (webscan と portscan)。繰り返す相手の遮断を延ばすサーバーだけが書く
+    pub times: Option<i64>,
     /// /24 ごと遮断するまでに遮断した送信元の数 (webscan)
     pub sources: Option<i64>,
     /// 遮断の前に狙われた宛先ポート。ログに残ったものだけ
@@ -439,8 +444,8 @@ impl BlockSearch {
 #[derive(Debug, Clone, PartialEq)]
 enum Change {
     Ban(Cause),
-    /// 起動し直して、残りの時間 (ミリ秒) で登録を戻した
-    Restore(i64),
+    /// 起動し直して、残りの時間で登録を戻した。もとの遮断の長さは、書いてあれば (どちらもミリ秒)
+    Restore(i64, Option<i64>),
     Lift,
     /// 画面から自動遮断を外した
     Release(Person),
@@ -457,7 +462,10 @@ struct Person {
 struct Cause {
     code: &'static str,
     hits: Option<i64>,
+    times: Option<i64>,
     sources: Option<i64>,
+    /// ログに書かれた遮断の長さ (ミリ秒)
+    length: Option<i64>,
     port: Option<i64>,
     event_id: Option<i64>,
 }
@@ -507,7 +515,8 @@ impl Timed {
     }
 }
 
-/// 同じサーバーの同じ相手の記録 (古い順) から、遮断を 1 件ずつに分ける。`ttl` は遮断の長さ
+/// 同じサーバーの同じ相手の記録 (古い順) から、遮断を 1 件ずつに分ける。`ttl` は、長さがログに
+/// 書かれていない遮断の長さ
 fn timeline(changes: impl IntoIterator<Item = (i64, Change)>, ttl: i64) -> Vec<Timed> {
     let mut out: Vec<Timed> = Vec::new();
     for (ts, change) in changes {
@@ -516,14 +525,21 @@ fn timeline(changes: impl IntoIterator<Item = (i64, Change)>, ttl: i64) -> Vec<T
             Change::Ban(cause) => {
                 if let Some(last) = last.filter(|last| last.active_at(ts)) {
                     if ts - last.blocked < SAME_BAN {
+                        // portscan は、カーネルと、遮断を延ばすサービスの 2 か所に書かれる。長さは後のほうにある
+                        if let Some(length) = cause.length {
+                            last.expires = last.blocked + length;
+                            last.cause.length = cause.length;
+                        }
+                        last.cause.times = cause.times.or(last.cause.times);
+                        last.cause.port = last.cause.port.or(cause.port);
                         continue;
                     }
                     // 遮断中の相手は捨てられるので、もう一度は登録されない。登録が途中で消えていた
                     last.end = Some(End::Replaced(ts));
                 }
-                out.push(Timed::new(ts, ts + ttl, cause));
+                out.push(Timed::new(ts, ts + cause.length.unwrap_or(ttl), cause));
             }
-            Change::Restore(remaining) => match last {
+            Change::Restore(remaining, length) => match last {
                 // 手で外したあとでも、起動し直すと戻る
                 Some(last) => {
                     last.expires = ts + remaining;
@@ -535,7 +551,7 @@ fn timeline(changes: impl IntoIterator<Item = (i64, Change)>, ttl: i64) -> Vec<T
                         code: "unknown",
                         ..Cause::default()
                     };
-                    let blocked = (ts + remaining - ttl).min(ts);
+                    let blocked = (ts + remaining - length.unwrap_or(ttl)).min(ts);
                     out.push(Timed {
                         estimated: true,
                         ..Timed::new(blocked, ts + remaining, cause)
@@ -810,13 +826,15 @@ impl Queries {
         let mut items: Vec<Item> = Vec::new();
         for ((host, mechanism, net), blocks) in &timed {
             for block in blocks {
-                // 手動の遮断は長く続くことがあるので、期間のどこかで効いていれば出す
+                // 手動の遮断と、繰り返す相手の延びた遮断は長く続くので、期間のどこかで効いていれば出す
                 let ended = match block.end {
                     Some(End::Lifted(ts) | End::Replaced(ts)) => ts,
                     None if matches!(block.trouble, Some(Trouble::Failed(_))) => block.blocked,
                     None => block.expires,
                 };
-                let lasting = *mechanism == Mechanism::Manual && block.blocked < to && ended > from;
+                let long = *mechanism == Mechanism::Manual
+                    || block.expires - block.blocked > self.ttl(*mechanism);
+                let lasting = long && block.blocked < to && ended > from;
                 if lasting || (from..to).contains(&block.blocked) {
                     items.push(Item {
                         host: host.clone(),
@@ -1047,6 +1065,20 @@ impl Queries {
         i64::from(hours) * HOUR
     }
 
+    /// 期間より前に始まった、`ttl` より長い遮断のうち、いちばん古い記録の時刻。無ければ、
+    /// 前の記録を長くさかのぼって読まなくてよい
+    async fn first_long_ban(&self, from: i64, ttl: i64) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT MIN(ts) FROM events WHERE kind IN ('webscan_ban', 'portscan_ban') AND action IN ('ban', 'restore') \
+             AND ts >= ? AND ts < ? AND attrs ->> '$.seconds' > ?",
+        )
+        .bind(from - LONGEST_BAN)
+        .bind(from - ttl)
+        .bind(ttl / SECOND)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// 期限のある遮断 (webscan、portscan、手動)。期間より前の登録や、あとの復元と解除も読む
     async fn timed_blocks(&self, from: i64, to: i64) -> Result<BTreeMap<Key, Vec<Timed>>> {
         let ttl = Mechanism::AUTO.map(|m| self.ttl(m)).into_iter().max();
@@ -1064,12 +1096,14 @@ impl Queries {
         } else {
             from - longest.max(ttl)
         };
+        let start = self.first_long_ban(from, ttl).await?.unwrap_or(from - ttl);
+        let lifts_from = lifts_from.min(start);
         let (from, to) = (from - ttl, to.saturating_add(ttl));
         let mut qb = QueryBuilder::<Sqlite>::new("");
         for (i, (condition, from)) in [
             (
-                "kind = 'webscan_ban' AND action IN ('ban', 'ban_net', 'restore')",
-                from,
+                "kind IN ('webscan_ban', 'portscan_ban') AND action IN ('ban', 'ban_net', 'restore')",
+                start,
             ),
             ("kind = 'firewall' AND action = 'ban'", from),
             (
@@ -1150,15 +1184,24 @@ impl Queries {
                 event_id: Some(row.try_get("id")?),
                 ..Cause::default()
             };
-            let (mechanism, net, change) = if kind == "webscan_ban" {
+            let (mechanism, net, change) = if kind == "webscan_ban" || kind == "portscan_ban" {
+                let portscan = kind == "portscan_ban";
                 let prefix = attrs["prefix"].as_u64().and_then(|p| u8::try_from(p).ok());
                 let net = prefix.map_or_else(|| src.into(), |p| net_of(src, p));
+                let length = attrs["seconds"]
+                    .as_i64()
+                    .and_then(|s| s.checked_mul(SECOND))
+                    .filter(|ms| (1..=LONGEST_BAN).contains(ms));
                 let change = if action == "restore" {
-                    Change::Restore(attrs["remaining"].as_i64().unwrap_or(0) * SECOND)
+                    Change::Restore(attrs["remaining"].as_i64().unwrap_or(0) * SECOND, length)
                 } else {
+                    cause.length = length;
                     cause.hits = attrs["hits"].as_i64();
+                    cause.times = attrs["times"].as_i64();
                     cause.sources = attrs["sources"].as_i64();
                     cause.code = match (action.as_str(), attrs["class"].as_str()) {
+                        ("ban_net", _) if portscan => "portscan_net",
+                        _ if portscan => "portscan",
                         ("ban_net", _) => "net",
                         (_, Some("probe")) => "probe",
                         (_, Some("trap")) => "trap",
@@ -1169,7 +1212,12 @@ impl Queries {
                     };
                     Change::Ban(cause)
                 };
-                (Mechanism::Webscan, net, change)
+                let mechanism = if portscan {
+                    Mechanism::Portscan
+                } else {
+                    Mechanism::Webscan
+                };
+                (mechanism, net, change)
             } else {
                 // IPv6 は 1 段目から /64 で登録する
                 let (code, prefix) = match (attrs["rule"].as_str(), src.is_ipv4()) {
@@ -1251,6 +1299,7 @@ impl Queries {
             code: cause.code.to_owned(),
             text: reason_text(item, cause),
             hits: cause.hits,
+            times: cause.times,
             sources: cause.sources,
             ..BlockReason::default()
         };
@@ -1385,7 +1434,7 @@ fn release(changes: &mut BTreeMap<Key, Vec<(i64, Change)>>, order: &OrderRow, al
             .iter()
             .filter(|(ts, change)| {
                 (order.ts..until).contains(ts)
-                    && matches!(change, Change::Ban(_) | Change::Restore(_))
+                    && matches!(change, Change::Ban(_) | Change::Restore(..))
             })
             .map(|(ts, _)| *ts)
             .collect();
@@ -1459,6 +1508,10 @@ fn push_new<T: PartialEq>(list: &mut Vec<T>, value: Option<T>, max: usize) {
 fn reason_text(item: &Item, cause: &Cause) -> String {
     let times = cause.hits.map_or(String::new(), |n| format!(" {n} 回"));
     let prefix = item.net.prefix_len();
+    let again = match cause.times {
+        Some(n) if n > 1 => format!(" (続けて {n} 回目の遮断)"),
+        _ => String::new(),
+    };
     match cause.code {
         "probe" => format!("無いものを探す要求が{times}"),
         "trap" => format!("このサーバーに無い機器やアプリのパスへの要求が{times}"),
@@ -1478,6 +1531,7 @@ fn reason_text(item: &Item, cause: &Cause) -> String {
     }
     .trim_end_matches('が')
     .to_owned()
+        + &again
 }
 
 fn list_reason(mechanism: Mechanism) -> BlockReason {
@@ -1527,8 +1581,8 @@ mod tests {
         let blocks = timeline(
             [
                 (0, ban("probe")),
-                (HOUR, Change::Restore(71 * HOUR)),
-                (2 * HOUR, Change::Restore(70 * HOUR)),
+                (HOUR, Change::Restore(71 * HOUR, None)),
+                (2 * HOUR, Change::Restore(70 * HOUR, None)),
             ],
             DAY,
         );
@@ -1539,7 +1593,7 @@ mod tests {
 
     #[test]
     fn a_restore_without_a_ban_is_an_estimate() {
-        let blocks = timeline([(DAY, Change::Restore(20 * HOUR))], DAY);
+        let blocks = timeline([(DAY, Change::Restore(20 * HOUR, None))], DAY);
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].estimated);
         assert_eq!(blocks[0].blocked, 20 * HOUR);
@@ -1557,7 +1611,7 @@ mod tests {
         let back = timeline(
             lifted
                 .into_iter()
-                .chain([(2 * HOUR, Change::Restore(22 * HOUR))]),
+                .chain([(2 * HOUR, Change::Restore(22 * HOUR, None))]),
             DAY,
         );
         assert_eq!((back.len(), back[0].end), (1, None));
