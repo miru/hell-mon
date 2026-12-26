@@ -46,6 +46,8 @@ const HOUR: i64 = 60 * MINUTE;
 const SAME_BAN: i64 = MINUTE;
 /// 自動遮断の長さの上限 (hell-audit の role と同じ 30 日)。ログのこれより大きい値は使わない
 const LONGEST_BAN: i64 = 30 * 24 * HOUR;
+/// webscan が数える時間の上限 (hell-audit の role の設定の上限)
+const LONGEST_WINDOW: i64 = 7 * 24 * HOUR;
 /// 自動遮断から外した相手がまた登録されてから、サーバーが外すまで (hell-defense-manual の見回りの間隔)
 const RELEASED_AFTER: i64 = 15 * SECOND;
 /// 理由を探すときに、登録のあとの記録をどこまで含めるか (ログの時刻は前後する)
@@ -162,12 +164,12 @@ pub struct RuleHit {
 /// `paths` と `rules` はログの文字列 (外から来たもの)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct BlockReason {
-    /// `probe` `trap` `bad` `waf` `attack` (webscan の印)、`net` (同じ /24 から続いた)、
+    /// `probe` `trap` `bad` `waf` `attack` `notfound` (webscan の印)、`net` (同じ /24 から続いた)、
     /// `portscan` `portscan_net` `scanblock` `geoblock` `manual`、分からなければ `unknown`
     pub code: String,
     /// 日本語の説明
     pub text: String,
-    /// 遮断までに数えた回数 (webscan)
+    /// 遮断までに数えた回数 (webscan)。`text` に「違うパスで」とあるときは、違うパスの数
     pub hits: Option<i64>,
     /// 続けて何回目の遮断か (webscan と portscan)。繰り返す相手の遮断を延ばすサーバーだけが書く
     pub times: Option<i64>,
@@ -464,6 +466,10 @@ struct Cause {
     hits: Option<i64>,
     times: Option<i64>,
     sources: Option<i64>,
+    /// 数えた時間 (ミリ秒)。書かれていなければ、印ごとの短い時間の規則
+    window: Option<i64>,
+    /// `hits` が、要求の数でなく、違うパスの数
+    distinct: bool,
     /// ログに書かれた遮断の長さ (ミリ秒)
     length: Option<i64>,
     port: Option<i64>,
@@ -1197,6 +1203,14 @@ impl Queries {
                 } else {
                     cause.length = length;
                     cause.hits = attrs["hits"].as_i64();
+                    cause.window = attrs["window"]
+                        .as_i64()
+                        .and_then(|s| s.checked_mul(SECOND))
+                        .filter(|ms| (1..=LONGEST_WINDOW).contains(ms));
+                    cause.distinct = matches!(
+                        attrs["rule"].as_str(),
+                        Some("probe_slow" | "notfound" | "notfound_slow")
+                    );
                     cause.times = attrs["times"].as_i64();
                     cause.sources = attrs["sources"].as_i64();
                     cause.code = match (action.as_str(), attrs["class"].as_str()) {
@@ -1208,6 +1222,7 @@ impl Queries {
                         (_, Some("bad")) => "bad",
                         (_, Some("waf")) => "waf",
                         (_, Some("attack")) => "attack",
+                        (_, Some("notfound")) => "notfound",
                         _ => "unknown",
                     };
                     Change::Ban(cause)
@@ -1312,7 +1327,7 @@ impl Queries {
         let single = item.scope() == BlockScope::Address;
         let before = match (webscan, cause.code) {
             (true, "net") => self.ttl(item.mechanism),
-            (true, _) => 10 * MINUTE, // webscan-ban が数える窓
+            (true, _) => cause.window.unwrap_or(10 * MINUTE), // webscan-ban が数える窓
             (false, "portscan_net") => HOUR,
             (false, _) => 2 * MINUTE,
         };
@@ -1506,7 +1521,17 @@ fn push_new<T: PartialEq>(list: &mut Vec<T>, value: Option<T>, max: usize) {
 }
 
 fn reason_text(item: &Item, cause: &Cause) -> String {
-    let times = cause.hits.map_or(String::new(), |n| format!(" {n} 回"));
+    let span = match cause.window {
+        Some(ms) if ms % HOUR == 0 => format!(" {} 時間に", ms / HOUR),
+        Some(ms) if ms % MINUTE == 0 => format!(" {} 分に", ms / MINUTE),
+        Some(ms) => format!(" {} 秒に", ms / SECOND),
+        None => String::new(),
+    };
+    let times = match cause.hits {
+        Some(n) if cause.distinct => format!("{span}違うパスで {n} 個"),
+        Some(n) => format!("{span} {n} 回"),
+        None => String::new(),
+    };
     let prefix = item.net.prefix_len();
     let again = match cause.times {
         Some(n) if n > 1 => format!(" (続けて {n} 回目の遮断)"),
@@ -1516,6 +1541,7 @@ fn reason_text(item: &Item, cause: &Cause) -> String {
         "probe" => format!("無いものを探す要求が{times}"),
         "trap" => format!("このサーバーに無い機器やアプリのパスへの要求が{times}"),
         "bad" => format!("壊れた要求が{times}"),
+        "notfound" => format!("存在しないパス (404) への要求が{times}"),
         "waf" => format!("ModSecurity が止めた要求が{times}"),
         "attack" => format!("ModSecurity が重大な攻撃として止めた要求が{times}"),
         "net" => format!(

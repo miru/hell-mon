@@ -54,9 +54,11 @@ const ACTION_LABEL: Record<string, string> = {
   bad: "壊れた要求",
   waf: "WAF が止めた",
   attack: "攻撃",
+  notfound: "存在しないパス",
   ban_net: "/24 ごと登録",
   restore: "登録の復元",
   skip: "登録しない",
+  watch: "登録せず記録だけ",
   start: "起動",
   error: "エラー",
 };

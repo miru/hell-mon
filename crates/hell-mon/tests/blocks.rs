@@ -292,6 +292,60 @@ async fn the_length_in_the_log_wins_over_the_configured_one() {
     assert_eq!(find(&page, "192.0.2.61").status, BlockStatus::Active);
 }
 
+/// hell-audit の webscan の、長い時間で数えた遮断と、404 での遮断。記録だけの行は遮断にしない
+#[tokio::test]
+async fn slow_and_404_bans_say_what_was_counted() {
+    let (dir, state) = state().await;
+    let mark = |at: &str, src: &str, mark: &str, path: &str| {
+        format!("2026-12-02T{at}+09:00 local7.info webscan {src} {mark} 404 443 \"GET {path}\"")
+    };
+    let ban = |at: &str, rest: &str| {
+        format!("2026-12-02T{at}+09:00 daemon.info hell-defense-webscan-ban[10] [webscan {rest}")
+    };
+    ingest(
+        &dir,
+        "slow",
+        &[
+            (
+                "webscan",
+                vec![
+                    mark("01:00:00", "192.0.2.71", "probe", "/.env"),
+                    mark("05:00:00", "192.0.2.71", "probe", "/.git/config"),
+                    mark("09:00:00", "192.0.2.71", "probe", "/a.sql"),
+                    mark("09:00:00", "192.0.2.72", "notfound", "/wp-login-old"),
+                ],
+            ),
+            (
+                "webscan-ban",
+                vec![
+                    ban("09:00:01", "ban] SRC=192.0.2.71 CLASS=probe HITS=3 RULE=probe_slow WINDOW=86400 SECONDS=86400 TIMES=1"),
+                    ban("09:00:01", "ban] SRC=192.0.2.72 CLASS=notfound HITS=20 RULE=notfound WINDOW=600 SECONDS=86400 TIMES=1"),
+                    ban("09:00:01", "ban] SRC=192.0.2.73 CLASS=bad HITS=30 RULE=bad_slow WINDOW=86400 SECONDS=86400 TIMES=1"),
+                    ban("09:00:01", "watch] SRC=192.0.2.74 RULE=notfound COUNT=20 WINDOW=600 ALSO=no"),
+                ],
+            ),
+        ],
+    )
+    .await;
+    let page = search(&state.queries, BlockArgs::default()).await;
+    let slow = &find(&page, "192.0.2.71").reason;
+    assert_eq!((slow.code.as_str(), slow.hits), ("probe", Some(3)));
+    assert_eq!(slow.text, "無いものを探す要求が 24 時間に違うパスで 3 個");
+    assert_eq!(slow.paths, ["/a.sql", "/.git/config", "/.env"]);
+    let missing = &find(&page, "192.0.2.72").reason;
+    assert_eq!(missing.code, "notfound");
+    assert_eq!(
+        missing.text,
+        "存在しないパス (404) への要求が 10 分に違うパスで 20 個"
+    );
+    assert_eq!(missing.paths, ["/wp-login-old"]);
+    assert_eq!(
+        find(&page, "192.0.2.73").reason.text,
+        "壊れた要求が 24 時間に 30 回"
+    );
+    assert!(!targets(&page).contains(&"192.0.2.74"));
+}
+
 /// portscan の 1 回目は nftables の規則が、2 回目からの長さは hell-defense-portscan-ban が決める
 #[tokio::test]
 async fn a_longer_portscan_ban_is_read_from_the_service_that_extends_it() {

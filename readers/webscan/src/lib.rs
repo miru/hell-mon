@@ -13,6 +13,7 @@
 //! 並びは「送信元 印 応答コード 受けたポート "方式 パス"」。印は `probe` (無いものを探すパス)、
 //! `trap` (そのサーバーに無い機器やアプリだけが持つパス。2026-12-14 から)、`bad` (壊れた要求)、
 //! `waf` (ModSecurity が止めた、406)、`attack` (ModSecurity が重大な攻撃として止めた、444)。
+//! hell-audit の role は、どれにも当たらない 404 に、弱い印 `notfound` を付ける (パスのクエリは書かない)。
 //! 引用符の中は JSON の文字列としてエスケープされている。
 //!
 //! `webscan-ban.log`: 常駐の `webscan-ban` が数えて nft の `inet webscan` に登録した記録:
@@ -34,6 +35,14 @@
 //! [webscan ban] SRC=203.0.113.5 CLASS=probe HITS=3 SECONDS=604800 TIMES=2
 //! [webscan net] SRC=203.0.113.0/24 SOURCES=2 SECONDS=86400
 //! [webscan restore] SRC=203.0.113.5 REMAINING=77937 SECONDS=604800
+//! ```
+//!
+//! 長い時間や、404 の違うパスで数えた遮断には、規則と、数えた秒数が付く。遮断に使っていない規則に
+//! 届いたことは `watch` に書く (遮断はしていない。`ALSO` は、ほかの印も付いているか):
+//!
+//! ```text
+//! [webscan ban] SRC=203.0.113.5 CLASS=probe HITS=3 RULE=probe_slow WINDOW=86400 SECONDS=86400 TIMES=1
+//! [webscan watch] SRC=203.0.113.9 RULE=notfound COUNT=20 WINDOW=600 ALSO=no
 //! ```
 //!
 //! ポートの走査 (`hell_defense_portscan`) の遮断を延ばす `hell-defense-portscan-ban` も、同じ形で
@@ -60,18 +69,18 @@ pub const PORTSCAN_BAN_KIND: &str = "portscan_ban";
 const MAX_TEXT: usize = 1024;
 
 static MARK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^(\S+) (probe|trap|bad|waf|attack) (\d{3}) (\d+) "(.*)"$"#).unwrap()
+    Regex::new(r#"^(\S+) (probe|trap|bad|waf|attack|notfound) (\d{3}) (\d+) "(.*)"$"#).unwrap()
 });
 
 static BAN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\[(webscan|portscan) (ban|net|restore|skip|start|error)\] ?(.*)$").unwrap()
+    Regex::new(r"^\[(webscan|portscan) (ban|net|restore|skip|watch|start|error)\] ?(.*)$").unwrap()
 });
 
 const FIELDS: &[FieldSpec] = &[
     FieldSpec {
         name: "class",
         ty: FieldType::String,
-        description: "印: probe (無いものを探すパス) / trap (そのサーバーに無い機器やアプリのパス) / bad (壊れた要求) / waf (ModSecurity が止めた) / attack (ModSecurity が重大な攻撃として止めた)",
+        description: "印: probe (無いものを探すパス) / trap (そのサーバーに無い機器やアプリのパス) / bad (壊れた要求) / waf (ModSecurity が止めた) / attack (ModSecurity が重大な攻撃として止めた) / notfound (ほかのどれにも当たらない 404)",
     },
     FieldSpec {
         name: "status",
@@ -86,7 +95,7 @@ const FIELDS: &[FieldSpec] = &[
     FieldSpec {
         name: "path",
         ty: FieldType::String,
-        description: "要求されたパス (クエリ文字列を含む)",
+        description: "要求されたパス (クエリ文字列を含む。notfound には無い)",
     },
 ];
 
@@ -94,12 +103,27 @@ const BAN_FIELDS: &[FieldSpec] = &[
     FieldSpec {
         name: "class",
         ty: FieldType::String,
-        description: "登録のきっかけになった印 (probe / trap / bad / waf / attack)",
+        description: "登録のきっかけになった印 (probe / trap / bad / waf / attack / notfound)",
     },
     FieldSpec {
         name: "hits",
         ty: FieldType::Number,
-        description: "登録までに数えた回数",
+        description: "登録か watch までに数えた回数。rule が probe_slow、notfound、notfound_slow、net_slow なら、違うパスの数",
+    },
+    FieldSpec {
+        name: "rule",
+        ty: FieldType::String,
+        description: "数えた規則 (probe_slow / bad_slow / notfound / notfound_slow / net_slow)。印ごとの短い時間の規則なら無し。書くのは hell-audit の role だけ",
+    },
+    FieldSpec {
+        name: "window",
+        ty: FieldType::Number,
+        description: "rule が数えた時間の秒数",
+    },
+    FieldSpec {
+        name: "also",
+        ty: FieldType::String,
+        description: "watch の送信元に、ほかの印も付いているか (yes / no)",
     },
     FieldSpec {
         name: "prefix",
@@ -272,6 +296,7 @@ fn parse_ban(rec: &Record<'_>, kind: &str, name: &str) -> Result<Vec<LogEvent>, 
         "net" => ("ban_net", Severity::Notice),
         "restore" => ("restore", Severity::Info),
         "skip" => ("skip", Severity::Info),
+        "watch" => ("watch", Severity::Info),
         "start" => ("start", Severity::Info),
         _ => ("error", Severity::Warn),
     };
@@ -304,8 +329,17 @@ fn parse_ban(rec: &Record<'_>, kind: &str, name: &str) -> Result<Vec<LogEvent>, 
             if let Some(c) = kv("CLASS") {
                 ev.attr("class", clip(c));
             }
-            if let Some(n) = number("HITS") {
+            if let Some(n) = number("HITS").or_else(|| number("COUNT")) {
                 ev.attr("hits", n);
+            }
+            if let Some(r) = kv("RULE") {
+                ev.attr("rule", clip(r));
+            }
+            if let Some(n) = number("WINDOW") {
+                ev.attr("window", n);
+            }
+            if let Some(a) = kv("ALSO") {
+                ev.attr("also", clip(a));
             }
             if let Some(n) = number("SOURCES") {
                 ev.attr("sources", n);

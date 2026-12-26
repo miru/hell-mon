@@ -214,5 +214,24 @@
   },
   {
     "error": "webscan: webscan の形でない"
+  },
+  {
+    "events": [
+      {
+        "action": "notfound",
+        "attrs": {
+          "class": "notfound",
+          "method": "GET",
+          "path": "/wp-login-old",
+          "status": 404
+        },
+        "dst_port": 443,
+        "kind": "webscan",
+        "proto": "tcp",
+        "severity": "info",
+        "src_ip": "203.0.113.9",
+        "ts": "2026-12-26T01:00:00Z"
+      }
+    ]
   }
 ]
