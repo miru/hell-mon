@@ -2,9 +2,9 @@
 
 import type { Key } from "./api";
 
-export const KINDS = ["firewall", "sshd", "sudo", "nginx_access", "webscan", "webscan_ban", "modsecurity", "selinux", "apparmor", "apache_access"];
+export const KINDS = ["firewall", "sshd", "sudo", "nginx_access", "webscan", "webscan_ban", "portscan_ban", "modsecurity", "selinux", "apparmor", "apache_access"];
 
-/** 種類ごとの色の枠。枠が 8 つしかないので、nginx と Apache のアクセスログ、SELinux と AppArmor は同じ色にする */
+/** 種類ごとの色の枠。枠が 8 つしかないので、nginx と Apache のアクセスログ、SELinux と AppArmor、2 つの遮断は同じ色にする */
 const KIND_SLOT: Record<string, number> = {
   firewall: 1,
   sshd: 2,
@@ -13,6 +13,7 @@ const KIND_SLOT: Record<string, number> = {
   apache_access: 4,
   webscan: 5,
   webscan_ban: 6,
+  portscan_ban: 6,
   modsecurity: 7,
   selinux: 8,
   apparmor: 8,
@@ -29,6 +30,7 @@ const KIND_LABEL: Record<string, string> = {
   apparmor: "AppArmor",
   webscan: "Web 探査の印",
   webscan_ban: "Web 探査の遮断",
+  portscan_ban: "ポート走査の遮断",
 };
 
 const ACTION_LABEL: Record<string, string> = {

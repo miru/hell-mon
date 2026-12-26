@@ -4,13 +4,14 @@
 //! 画面からの手動の遮断と解除だけは、命じた記録 (`block_orders`、[`crate::control`]) から組み立てる。
 //!
 //! - webscan: `webscan-ban` の登録の記録 (`ban`、`net`、`restore`)
-//! - portscan: nftables の `[nft portscan ban]` と `[nft portscan net]`
+//! - portscan: nftables の `[nft portscan ban]` と `[nft portscan net]`。繰り返す相手の遮断を延ばすサーバーでは、
+//!   `hell-defense-portscan-ban` の登録の記録も (長さと回数はこちらにある)
 //! - scanblock / geoblock: 期限の無い一覧。登録の記録はログに無いので、実際に捨てた相手を出す
 //! - 手での解除: sudo の `nft delete element` と `nft flush set`、`hell-defense-manual`
 //!
 //! nftables の今の中身は見ていない。解除の予定は「登録の時刻 + 遮断の長さ」からの推定で、
-//! webscan は、ログに書かれた長さと、起動し直したときの記録 (`restore` の残り秒数) があればそれに合わせる。再起動で消えた
-//! portscan の登録や、sudo を通さない解除は、ログに残らないので分からない。
+//! ログに書かれた長さと、起動し直したときの記録 (`restore` の残り秒数) があればそれに合わせる。再起動で消えたまま
+//! 戻らない portscan の登録や、sudo を通さない解除は、ログに残らないので分からない。
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -43,7 +44,7 @@ const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 /// これより短い間に同じ相手の登録が続いたら、同じ登録が重ねて書かれたとみなす
 const SAME_BAN: i64 = MINUTE;
-/// webscan の遮断の長さの上限 (hell-audit の role と同じ 30 日)。ログのこれより大きい値は使わない
+/// 自動遮断の長さの上限 (hell-audit の role と同じ 30 日)。ログのこれより大きい値は使わない
 const LONGEST_BAN: i64 = 30 * 24 * HOUR;
 /// 自動遮断から外した相手がまた登録されてから、サーバーが外すまで (hell-defense-manual の見回りの間隔)
 const RELEASED_AFTER: i64 = 15 * SECOND;
@@ -168,7 +169,7 @@ pub struct BlockReason {
     pub text: String,
     /// 遮断までに数えた回数 (webscan)
     pub hits: Option<i64>,
-    /// 続けて何回目の遮断か (webscan)。繰り返す相手の遮断を延ばすサーバーだけが書く
+    /// 続けて何回目の遮断か (webscan と portscan)。繰り返す相手の遮断を延ばすサーバーだけが書く
     pub times: Option<i64>,
     /// /24 ごと遮断するまでに遮断した送信元の数 (webscan)
     pub sources: Option<i64>,
@@ -524,6 +525,13 @@ fn timeline(changes: impl IntoIterator<Item = (i64, Change)>, ttl: i64) -> Vec<T
             Change::Ban(cause) => {
                 if let Some(last) = last.filter(|last| last.active_at(ts)) {
                     if ts - last.blocked < SAME_BAN {
+                        // portscan は、カーネルと、遮断を延ばすサービスの 2 か所に書かれる。長さは後のほうにある
+                        if let Some(length) = cause.length {
+                            last.expires = last.blocked + length;
+                            last.cause.length = cause.length;
+                        }
+                        last.cause.times = cause.times.or(last.cause.times);
+                        last.cause.port = last.cause.port.or(cause.port);
                         continue;
                     }
                     // 遮断中の相手は捨てられるので、もう一度は登録されない。登録が途中で消えていた
@@ -1061,7 +1069,7 @@ impl Queries {
     /// 前の記録を長くさかのぼって読まなくてよい
     async fn first_long_ban(&self, from: i64, ttl: i64) -> Result<Option<i64>> {
         Ok(sqlx::query_scalar(
-            "SELECT MIN(ts) FROM events WHERE kind = 'webscan_ban' AND action IN ('ban', 'restore') \
+            "SELECT MIN(ts) FROM events WHERE kind IN ('webscan_ban', 'portscan_ban') AND action IN ('ban', 'restore') \
              AND ts >= ? AND ts < ? AND attrs ->> '$.seconds' > ?",
         )
         .bind(from - LONGEST_BAN)
@@ -1094,7 +1102,7 @@ impl Queries {
         let mut qb = QueryBuilder::<Sqlite>::new("");
         for (i, (condition, from)) in [
             (
-                "kind = 'webscan_ban' AND action IN ('ban', 'ban_net', 'restore')",
+                "kind IN ('webscan_ban', 'portscan_ban') AND action IN ('ban', 'ban_net', 'restore')",
                 start,
             ),
             ("kind = 'firewall' AND action = 'ban'", from),
@@ -1176,7 +1184,8 @@ impl Queries {
                 event_id: Some(row.try_get("id")?),
                 ..Cause::default()
             };
-            let (mechanism, net, change) = if kind == "webscan_ban" {
+            let (mechanism, net, change) = if kind == "webscan_ban" || kind == "portscan_ban" {
+                let portscan = kind == "portscan_ban";
                 let prefix = attrs["prefix"].as_u64().and_then(|p| u8::try_from(p).ok());
                 let net = prefix.map_or_else(|| src.into(), |p| net_of(src, p));
                 let length = attrs["seconds"]
@@ -1191,6 +1200,8 @@ impl Queries {
                     cause.times = attrs["times"].as_i64();
                     cause.sources = attrs["sources"].as_i64();
                     cause.code = match (action.as_str(), attrs["class"].as_str()) {
+                        ("ban_net", _) if portscan => "portscan_net",
+                        _ if portscan => "portscan",
                         ("ban_net", _) => "net",
                         (_, Some("probe")) => "probe",
                         (_, Some("trap")) => "trap",
@@ -1201,7 +1212,12 @@ impl Queries {
                     };
                     Change::Ban(cause)
                 };
-                (Mechanism::Webscan, net, change)
+                let mechanism = if portscan {
+                    Mechanism::Portscan
+                } else {
+                    Mechanism::Webscan
+                };
+                (mechanism, net, change)
             } else {
                 // IPv6 は 1 段目から /64 で登録する
                 let (code, prefix) = match (attrs["rule"].as_str(), src.is_ipv4()) {
