@@ -12,3 +12,7 @@
 # 自分の環境の Ansible inventory (アドレスやユーザー名)。例 (example-*) だけを git に入れる
 /ansible/inventories/*
 !/ansible/inventories/example-*/
+
+# AI エージェントへの指示。手元にだけ置き、リポジトリには入れない
+/AGENTS.md
+/AGENTS-miru.md
