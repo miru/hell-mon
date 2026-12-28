@@ -31,9 +31,10 @@ function gist(e: LogEvent): string {
     case "webscan":
       return `${a.class ?? ""} ${a.method ?? ""} ${a.path ?? ""} ${a.status ?? ""}`.trim();
     case "webscan_ban":
+    case "portscan_ban":
       return a.message !== undefined
         ? String(a.message)
-        : [a.prefix !== undefined ? `/${a.prefix}` : "", a.class, a.hits !== undefined ? `${a.hits} 回` : "", a.reason]
+        : [a.prefix !== undefined ? `/${a.prefix}` : "", a.class ?? a.rule, a.hits !== undefined ? `${a.hits} 回` : "", a.reason]
             .filter(Boolean)
             .join(" ");
     default:

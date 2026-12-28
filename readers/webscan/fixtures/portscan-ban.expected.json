@@ -1,0 +1,89 @@
+[
+  {
+    "events": [
+      {
+        "action": "start",
+        "attrs": {
+          "message": "allow=3 ban=86400,604800,2592000"
+        },
+        "kind": "portscan_ban",
+        "severity": "info",
+        "ts": "2026-12-04T18:00:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "restore",
+        "attrs": {
+          "remaining": 258600,
+          "seconds": 604800
+        },
+        "kind": "portscan_ban",
+        "severity": "info",
+        "src_ip": "198.51.100.7",
+        "ts": "2026-12-04T18:00:01Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban",
+        "attrs": {
+          "seconds": 604800,
+          "times": 2
+        },
+        "kind": "portscan_ban",
+        "severity": "notice",
+        "src_ip": "198.51.100.9",
+        "ts": "2026-12-04T18:10:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban",
+        "attrs": {
+          "prefix": 64,
+          "seconds": 86400,
+          "times": 1
+        },
+        "kind": "portscan_ban",
+        "severity": "notice",
+        "src_ip": "2001:db8:1:2::",
+        "ts": "2026-12-04T18:11:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "ban_net",
+        "attrs": {
+          "prefix": 24,
+          "seconds": 86400
+        },
+        "kind": "portscan_ban",
+        "severity": "notice",
+        "src_ip": "198.51.100.0",
+        "ts": "2026-12-04T18:12:00Z"
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "action": "error",
+        "attrs": {
+          "message": "journalctl exited (1)"
+        },
+        "kind": "portscan_ban",
+        "severity": "warn",
+        "ts": "2026-12-04T18:13:00Z"
+      }
+    ]
+  }
+]

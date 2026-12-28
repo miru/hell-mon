@@ -14,7 +14,7 @@ import { Feedback, Field, useAction } from "./form";
 export const MECHANISM_LABEL: Record<Mechanism, string> = {
   webscan: "Web の探査",
   portscan: "ポートの走査",
-  scanblock: "スキャナーの一覧",
+  scanblock: "過去に止めた相手一覧",
   geoblock: "国の一覧",
   manual: "手動",
 };

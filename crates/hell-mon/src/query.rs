@@ -1029,7 +1029,7 @@ impl Queries {
 const EVENT_COLUMNS: &str = "SELECT id, ts, source, kind, action, severity, host, src_ip, \
                              src_port, dst_ip, dst_port, proto, attrs, raw";
 
-fn push_dim(qb: &mut QueryBuilder<'_, Sqlite>, dim: &Dim) {
+fn push_dim(qb: &mut QueryBuilder<Sqlite>, dim: &Dim) {
     match dim {
         Dim::Host => qb.push("host"),
         Dim::Kind => qb.push("kind"),
@@ -1102,7 +1102,7 @@ fn rollup_pieces(level: usize, from: i64, to: i64, out: &mut Vec<(&'static str, 
     rollup_pieces(level - 1, last, to, out);
 }
 
-fn push_from_where(qb: &mut QueryBuilder<'_, Sqlite>, table: Table, range: TimeRange, f: &Filter) {
+fn push_from_where(qb: &mut QueryBuilder<Sqlite>, table: Table, range: TimeRange, f: &Filter) {
     match table {
         Table::Rollup { .. } => {
             // 粗い表は、期間にまるごと入る区間だけを読む。端の半端は細かい表から足すので、

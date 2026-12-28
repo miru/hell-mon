@@ -92,7 +92,8 @@ fn with_definitions(
         .with(hell_mon_reader_selinux::SelinuxParser)
         .with(hell_mon_reader_apparmor::AppArmorParser)
         .with(hell_mon_reader_webscan::WebscanParser)
-        .with(hell_mon_reader_webscan::WebscanBanParser);
+        .with(hell_mon_reader_webscan::WebscanBanParser)
+        .with(hell_mon_reader_webscan::PortscanBanParser);
     // 自分で書いた定義を先に。同じ id の組み込みの定義は入れない
     for p in user.into_iter().chain(hell_mon_formats::builtin()) {
         if !set.has(p.id()) {

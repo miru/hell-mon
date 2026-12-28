@@ -1,0 +1,6 @@
+2026-12-05T03:00:00.000000+09:00 daemon.info hell-defense-portscan-ban[2101] [portscan start] allow=3 ban=86400,604800,2592000
+2026-12-05T03:00:01.000000+09:00 daemon.info hell-defense-portscan-ban[2101] [portscan restore] SRC=198.51.100.7 REMAINING=258600 SECONDS=604800
+2026-12-05T03:10:00.000000+09:00 daemon.info hell-defense-portscan-ban[2101] [portscan ban] SRC=198.51.100.9 SECONDS=604800 TIMES=2
+2026-12-05T03:11:00.000000+09:00 daemon.info hell-defense-portscan-ban[2101] [portscan ban] SRC=2001:db8:1:2::/64 SECONDS=86400 TIMES=1
+2026-12-05T03:12:00.000000+09:00 daemon.info hell-defense-portscan-ban[2101] [portscan net] SRC=198.51.100.0/24 SECONDS=86400
+2026-12-05T03:13:00.000000+09:00 daemon.info hell-defense-portscan-ban[2101] [portscan error] journalctl exited (1)
