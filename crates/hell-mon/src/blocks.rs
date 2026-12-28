@@ -1199,7 +1199,16 @@ impl Queries {
                     .and_then(|s| s.checked_mul(SECOND))
                     .filter(|ms| (1..=LONGEST_BAN).contains(ms));
                 let change = if action == "restore" {
-                    Change::Restore(attrs["remaining"].as_i64().unwrap_or(0) * SECOND, length)
+                    let remaining = match attrs.get("remaining") {
+                        Some(seconds) => seconds.as_i64().and_then(|s| s.checked_mul(SECOND)),
+                        None => Some(0),
+                    };
+                    // ありえない残り時間の行は、期限を決めるのに使わない
+                    let Some(remaining) = remaining.filter(|ms| (0..=LONGEST_BAN).contains(ms))
+                    else {
+                        continue;
+                    };
+                    Change::Restore(remaining, length)
                 } else {
                     cause.length = length;
                     cause.hits = attrs["hits"].as_i64();
