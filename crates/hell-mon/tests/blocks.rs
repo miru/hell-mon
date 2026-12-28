@@ -292,6 +292,49 @@ async fn the_length_in_the_log_wins_over_the_configured_one() {
     assert_eq!(find(&page, "192.0.2.61").status, BlockStatus::Active);
 }
 
+/// 残りの時間がありえない `restore` の行は、遮断の一覧を壊さず、もとの遮断の期限も変えない
+#[tokio::test]
+async fn a_restore_with_an_impossible_remaining_time_is_ignored() {
+    let (dir, state) = state().await;
+    let line = |at: &str, rest: &str| {
+        format!("2026-12-02T{at}+09:00 daemon.info hell-defense-webscan-ban[10] [webscan {rest}")
+    };
+    let lines = [
+        line(
+            "01:00:00",
+            "ban] SRC=192.0.2.81 CLASS=trap HITS=1 SECONDS=86400 TIMES=1",
+        ),
+        // ミリ秒にすると i64 に入らない
+        line(
+            "02:00:00",
+            "restore] SRC=192.0.2.81 REMAINING=9000000000000000000 SECONDS=86400",
+        ),
+        // i64 にも入らない
+        line(
+            "02:00:00",
+            "restore] SRC=192.0.2.81 REMAINING=18446744073709551615 SECONDS=86400",
+        ),
+        // 入るが、遮断の長さの上限 (30 日) を超える
+        line(
+            "02:00:00",
+            "restore] SRC=192.0.2.82 REMAINING=999999999999 SECONDS=86400",
+        ),
+        // 上限ちょうどは使う
+        line(
+            "02:00:00",
+            "restore] SRC=192.0.2.83 REMAINING=2592000 SECONDS=2592000",
+        ),
+    ];
+    ingest(&dir, "odd", &[("webscan-ban", lines.to_vec())]).await;
+    let page = search(&state.queries, BlockArgs::default()).await;
+    let mut odd = targets(&page);
+    odd.retain(|target| target.starts_with("192.0.2.8"));
+    assert_eq!(odd, ["192.0.2.83", "192.0.2.81"]);
+    let end = |target: &str| find(&page, target).expires_at.clone().unwrap();
+    assert_eq!(end("192.0.2.81"), "2026-12-02T16:00:00Z");
+    assert_eq!(end("192.0.2.83"), "2026-12-31T17:00:00Z");
+}
+
 /// hell-audit の webscan の、長い時間で数えた遮断と、404 での遮断。記録だけの行は遮断にしない
 #[tokio::test]
 async fn slow_and_404_bans_say_what_was_counted() {
