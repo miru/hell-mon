@@ -314,7 +314,7 @@ hell-mon の受け口が使う名前は、ほかと重ならないものにし�
 
 ## 監査の報告を受け取る
 
-`hell-mon receive` は、監査されるサーバーで動く agent が、サーバーの状態を集めて送る報告（JSON）を受け取る。既定では動かない。画面と API の `serve` とは別のプロセスで、データベースも別（`receive/receive.db`）。hell-mon は預かるだけで、中身の判定は、書き出したものを読む別の監査ツールがする。画面にはまだ出ない。
+`hell-mon receive` は、監査されるサーバーで動く [hell-audit](https://github.com/miru/hell-audit) の agent が、サーバーの状態を集めて送る報告（JSON）を受け取る。既定では動かない。画面と API の `serve` とは別のプロセスで、データベースも別（`receive/receive.db`）。hell-mon は預かるだけで、中身の判定は、書き出したものを読む hell-audit がする。画面にはまだ出ない。
 
 ```
 cd ansible
@@ -355,7 +355,7 @@ hell-mon receive export <フォルダ>    # 監査ツールが読む形で書き
 
 ### 毎日の監査が止まったら知らせる
 
-監査ツール（hell-audit）の毎日の流れは、動かなければ通知も出ない。設定に [`[audit]`](docs/config.md#audit) を書くと、監査が最後に終わった時刻を hell-mon が見て、36 時間（変えられる）を過ぎたら、画面の上と `/api/v1/audit`、MCP の `list_sources` で知らせる。報告の受け口（`hellmon_reports`）を使わなくても書ける。
+監査ツール（[hell-audit](https://github.com/miru/hell-audit)）の毎日の流れは、動かなければ通知も出ない。設定に [`[audit]`](docs/config.md#audit) を書くと、監査が最後に終わった時刻を hell-mon が見て、36 時間（変えられる）を過ぎたら、画面の上と `/api/v1/audit`、MCP の `list_sources` で知らせる。報告の受け口（`hellmon_reports`）を使わなくても書ける。
 
 hell-mon は同じマシンで動くので、マシンごと止まったときは知らせられない。Slack などへは送らない。
 
