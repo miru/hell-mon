@@ -328,7 +328,7 @@ ignore_hosts = ["old1"]
 
 ## `[audit]`
 
-監査ツール（hell-audit）の毎日の流れが止まっていないかを見る。`out` も書けば、監査の結果と AI の見立てを、管理者と `readers` のユーザーに見せる。節を書かなければ、どちらもしない。
+監査ツール（[hell-audit](https://github.com/miru/hell-audit)）の毎日の流れが止まっていないかを見る。`out` も書けば、監査の結果と AI の見立てを、管理者と `readers` のユーザーに見せる。節を書かなければ、どちらもしない。
 
 ```toml
 [audit]
