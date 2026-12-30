@@ -298,7 +298,7 @@ retention_days = 90
 | 項目 | 意味 |
 |---|---|
 | `listen` | 待ち受けるアドレスとポート。書き方は [`[server]` の `listen`](#listen) と同じ。このマシンの外から届くアドレスは `https://` だけで、平文を書くと設定の誤りになる。証明書は `[server.tls]` のものを使う |
-| `retention_days` | 報告を残す日数（受け取った時刻から）。1〜3650。過ぎたものは 1 時間おきに消す |
+| `retention_days` | 報告を残す日数（受け取った時刻から）。パッケージだけの報告は最新の 1 件だけを残し、新しいものが届かないままこの日数を過ぎれば消す。1〜3650。過ぎたものは 1 時間おきに消す |
 
 - 報告は、`database` と同じフォルダの `receive/receive.db` に入る。ログのデータベースとは別のファイル
 - 変えたら `receive` を起動し直す（macOS は `com.github.miru.hell-mon.receive`、Linux は `hell-mon-receive`）。サーバーの登録とトークンの変更はすぐ効く

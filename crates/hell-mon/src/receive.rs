@@ -8,6 +8,10 @@
 //! - トークンを確かめるまで本文を読まない。大きさ、値の数、回数、残す量に上限がある
 //! - 上限を超えたり、ディスクの空きが少なくなったりしたら、新しいものを断る。大量に送って古い記録を押し出すことはできない
 //! - 中身は解釈しない。判定するのは監査ツールで、[`ReceiveStore::export`] で渡す
+//!
+//! 毎日の報告 (`/ingest/v1/inventory`) のほかに、監査ツールが CVE を 1 日に何度も照らすための、
+//! パッケージだけの報告 (`/ingest/v1/packages`) も受ける。別の表に最新の 1 件だけを置き、毎日の報告の
+//! 書き出しにも、量や回数の制限にも影響しない。
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -52,6 +56,9 @@ const MAX_VALUES: usize = 100_000;
 /// 1 台が 24 時間に送れる量と、残しておける量 (バイト)
 const MAX_DAY: i64 = 4 * MAX_BODY as i64;
 const MAX_HOST: i64 = 200 * 1024 * 1024;
+/// 1 台が 24 時間に送れる、パッケージだけの報告の量。2 時間ごとなら、上限の大きさでも足りる。
+/// 残すのは最新の 1 件だけなので、残す量の上限は要らない
+const MAX_DAY_PACKAGES: i64 = 12 * MAX_BODY as i64;
 /// ディスクの空きがこれより少なければ受け取らない。同じディスクのログの取り込みを止めないため
 const MIN_FREE: u64 = 1024 * 1024 * 1024;
 /// 1 台が 1 分に送れる回数。断ったものも数える
@@ -102,6 +109,32 @@ CREATE TABLE inventory (
 CREATE INDEX inventory_received ON inventory (host_id, received_at);
 "];
 
+/// パッケージだけの報告。1 台に 1 行。[`MIGRATIONS`] に足すとデータベースの版が上がり、前の版の hell-mon に
+/// 戻したときに開けなくなる。前の版はこの表に触れないので、版を上げずに、無ければ作る
+const PACKAGES: &str = "
+CREATE TABLE IF NOT EXISTS packages (
+    host_id       INTEGER PRIMARY KEY REFERENCES hosts (id) ON DELETE CASCADE,
+    -- 受け取ったものが無く、断っただけなら NULL
+    received_at   INTEGER,
+    sha256        BLOB,
+    body          TEXT,
+    -- この 24 時間の始まりと、そこから受け取った量 (バイト)
+    window_at     INTEGER NOT NULL DEFAULT 0,
+    window_size   INTEGER NOT NULL DEFAULT 0,
+    last_error    TEXT,
+    last_error_at INTEGER
+);
+";
+
+/// 報告の種類。送る先のパスで決まる
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// 1 日 1 回の、全部のモジュールの報告
+    Inventory,
+    /// 1 日に何度も送る、パッケージの版だけの報告
+    Packages,
+}
+
 fn now_ms() -> i64 {
     to_ms(OffsetDateTime::now_utc())
 }
@@ -115,13 +148,30 @@ fn to_ms(at: OffsetDateTime) -> i64 {
 pub struct HostStatus {
     pub name: String,
     pub reports: i64,
-    /// UNIX 時刻のミリ秒
+    /// 毎日の報告
+    pub inventory: Arrival,
+    /// パッケージだけの報告。送っていなければ、どれも `None`
+    pub packages: Arrival,
+}
+
+impl HostStatus {
+    pub fn arrival(&self, kind: Kind) -> &Arrival {
+        match kind {
+            Kind::Inventory => &self.inventory,
+            Kind::Packages => &self.packages,
+        }
+    }
+}
+
+/// 最後に受け取った時刻と、最後に断った理由。時刻は UNIX 時刻のミリ秒
+#[derive(Debug)]
+pub struct Arrival {
     pub received_at: Option<i64>,
     pub last_error: Option<String>,
     pub last_error_at: Option<i64>,
 }
 
-impl HostStatus {
+impl Arrival {
     /// 最後に受け取ったあとで断った理由
     pub fn rejected(&self) -> Option<(i64, &str)> {
         let at = self.last_error_at?;
@@ -156,8 +206,10 @@ impl ReceiveStore {
         let dir = path.parent().context("データベースのフォルダが無い")?;
         private_dir(dir)?;
         private_file(path, None)?;
+        let pool = crate::store::open_pool(path, MIGRATIONS, true).await?;
+        sqlx::raw_sql(PACKAGES).execute(&pool).await?;
         Ok(ReceiveStore {
-            pool: crate::store::open_pool(path, MIGRATIONS, true).await?,
+            pool,
             dir: dir.to_owned(),
         })
     }
@@ -206,20 +258,37 @@ impl ReceiveStore {
     }
 
     pub async fn hosts(&self) -> Result<Vec<HostStatus>> {
-        type Row = (String, i64, Option<i64>, Option<String>, Option<i64>);
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT h.name, COUNT(i.id) AS reports, MAX(i.received_at) AS received_at, \
-                    h.last_error, h.last_error_at \
-             FROM hosts h LEFT JOIN inventory i ON i.host_id = h.id GROUP BY h.id ORDER BY h.name",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let status = |(name, reports, received_at, last_error, last_error_at)| HostStatus {
-            name,
-            reports,
+        type Times = (Option<i64>, Option<String>, Option<i64>);
+        let arrival = |(received_at, last_error, last_error_at): Times| Arrival {
             received_at,
             last_error,
             last_error_at,
+        };
+        type Row = (
+            String,
+            i64,
+            Option<i64>,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+            Option<String>,
+            Option<i64>,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT h.name, COUNT(i.id) AS reports, MAX(i.received_at) AS received_at, \
+                    h.last_error, h.last_error_at, \
+                    p.received_at, p.last_error, p.last_error_at \
+             FROM hosts h LEFT JOIN inventory i ON i.host_id = h.id \
+                 LEFT JOIN packages p ON p.host_id = h.id \
+             GROUP BY h.id ORDER BY h.name",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let status = |row: Row| HostStatus {
+            name: row.0,
+            reports: row.1,
+            inventory: arrival((row.2, row.3, row.4)),
+            packages: arrival((row.5, row.6, row.7)),
         };
         Ok(rows.into_iter().map(status).collect())
     }
@@ -237,14 +306,31 @@ impl ReceiveStore {
         Ok(id.map(|id| Host { id, token }))
     }
 
-    async fn has(&self, host: i64, hash: &Hash) -> Result<bool> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM inventory WHERE host_id = ? AND sha256 = ?)",
-        )
+    async fn has(&self, kind: Kind, host: i64, hash: &Hash) -> Result<bool> {
+        Ok(sqlx::query_scalar(match kind {
+            Kind::Inventory => {
+                "SELECT EXISTS (SELECT 1 FROM inventory WHERE host_id = ? AND sha256 = ?)"
+            }
+            Kind::Packages => {
+                "SELECT EXISTS (SELECT 1 FROM packages WHERE host_id = ? AND sha256 = ?)"
+            }
+        })
         .bind(host)
         .bind(&hash[..])
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// この 24 時間に受け取った、パッケージだけの報告の量 (バイト)
+    async fn packages_used(&self, host: i64) -> Result<i64> {
+        let size: Option<i64> = sqlx::query_scalar(
+            "SELECT window_size FROM packages WHERE host_id = ? AND window_at > ?",
+        )
+        .bind(host)
+        .bind(now_ms() - DAY_MS)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(size.unwrap_or(0))
     }
 
     /// 残っている量と、この 24 時間に受け取った量 (バイト)
@@ -281,15 +367,55 @@ impl ReceiveStore {
         Ok(done.rows_affected() == 1)
     }
 
-    /// 断った理由を残す。同じ理由が続くあいだは、1 分に 1 度だけ書く
-    async fn reject(&self, host: Host, reason: &str) -> Result<()> {
+    /// パッケージだけの報告を、前のものと置き換える。トークンがもう使えなければ `false`
+    async fn save_packages(
+        &self,
+        host: Host,
+        hash: &Hash,
+        size: usize,
+        report: &Report,
+    ) -> Result<bool> {
         let now = now_ms();
-        sqlx::query(
-            "UPDATE hosts SET last_error = ?1, last_error_at = ?2 \
-             WHERE id = ?3 AND token_hash = ?4 AND (last_error IS NOT ?1 \
-                 OR last_error_at < ?2 - 60000 \
-                 OR last_error_at <= (SELECT MAX(received_at) FROM inventory WHERE host_id = ?3))",
+        let done = sqlx::query(
+            "INSERT INTO packages (host_id, received_at, sha256, body, window_at, window_size) \
+             SELECT id, ?1, ?2, ?3, ?1, ?4 FROM hosts WHERE id = ?5 AND token_hash = ?6 \
+             ON CONFLICT (host_id) DO UPDATE SET \
+                 received_at = excluded.received_at, sha256 = excluded.sha256, body = excluded.body, \
+                 window_size = excluded.window_size \
+                     + CASE WHEN window_at > ?7 THEN window_size ELSE 0 END, \
+                 window_at = CASE WHEN window_at > ?7 THEN window_at ELSE excluded.window_at END",
         )
+        .bind(now)
+        .bind(&hash[..])
+        .bind(&report.body)
+        .bind(size as i64)
+        .bind(host.id)
+        .bind(&host.token[..])
+        .bind(now - DAY_MS)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// 断った理由を残す。同じ理由が続くあいだは、1 分に 1 度だけ書く
+    async fn reject(&self, kind: Kind, host: Host, reason: &str) -> Result<()> {
+        let now = now_ms();
+        sqlx::query(match kind {
+            Kind::Inventory => {
+                "UPDATE hosts SET last_error = ?1, last_error_at = ?2 \
+                 WHERE id = ?3 AND token_hash = ?4 AND (last_error IS NOT ?1 \
+                     OR last_error_at < ?2 - 60000 \
+                     OR last_error_at <= (SELECT MAX(received_at) FROM inventory WHERE host_id = ?3))"
+            }
+            Kind::Packages => {
+                "INSERT INTO packages (host_id, last_error, last_error_at) \
+                 SELECT id, ?1, ?2 FROM hosts WHERE id = ?3 AND token_hash = ?4 \
+                 ON CONFLICT (host_id) DO UPDATE SET \
+                     last_error = excluded.last_error, last_error_at = excluded.last_error_at \
+                 WHERE last_error IS NOT ?1 OR last_error_at < ?2 - 60000 \
+                     OR last_error_at <= received_at"
+            }
+        })
         .bind(reason)
         .bind(now)
         .bind(host.id)
@@ -301,20 +427,25 @@ impl ReceiveStore {
 
     /// 期限を過ぎた報告を消す
     pub async fn purge(&self, retention_days: u32) -> Result<u64> {
-        let done = sqlx::query("DELETE FROM inventory WHERE received_at < ?")
-            .bind(now_ms() - i64::from(retention_days) * DAY_MS)
-            .execute(&self.pool)
-            .await?;
-        if done.rows_affected() > 0 {
+        let limit = now_ms() - i64::from(retention_days) * DAY_MS;
+        let mut count = 0;
+        for sql in [
+            "DELETE FROM inventory WHERE received_at < ?",
+            "DELETE FROM packages WHERE MAX(COALESCE(received_at, 0), COALESCE(last_error_at, 0)) < ?",
+        ] {
+            let done = sqlx::query(sql).bind(limit).execute(&self.pool).await?;
+            count += done.rows_affected();
+        }
+        if count > 0 {
             crate::store::shrink(&self.pool).await?;
         }
-        Ok(done.rows_affected())
+        Ok(count)
     }
 
     /// 監査ツールが読む形 (`<dir>/<ホスト>/<受け取った時刻>.json`) で書き出す。`dir` は、無いか
     /// 空のフォルダだけ。1 度も届いていないホストも、空のフォルダを作って知らせる。
-    /// 書き出したホストの様子を返す
-    pub async fn export(&self, dir: &Path) -> Result<Vec<HostStatus>> {
+    /// 毎日の報告は日ごとの最後のもの、パッケージだけの報告は最新の 1 件を出す。書き出したホストの様子を返す
+    pub async fn export(&self, dir: &Path, kind: Kind) -> Result<Vec<HostStatus>> {
         private_dir(dir)?;
         ensure!(
             std::fs::read_dir(dir)?.next().is_none(),
@@ -325,6 +456,19 @@ impl ReceiveStore {
         for host in &hosts {
             let dir = dir.join(&host.name);
             private_dir(&dir)?;
+            if kind == Kind::Packages {
+                let latest: Option<(i64, String)> = sqlx::query_as(
+                    "SELECT p.received_at, p.body FROM packages p JOIN hosts h ON h.id = p.host_id \
+                     WHERE h.name = ? AND p.received_at IS NOT NULL AND p.body IS NOT NULL",
+                )
+                .bind(&host.name)
+                .fetch_optional(&self.pool)
+                .await?;
+                if let Some((at, body)) = latest {
+                    private_file(&dir.join(file_name(at)?), Some(body.as_bytes()))?;
+                }
+                continue;
+            }
             let all: Vec<(i64, i64)> = sqlx::query_as(
                 "SELECT i.id, i.received_at FROM inventory i JOIN hosts h ON h.id = i.host_id \
                  WHERE h.name = ? ORDER BY i.received_at DESC, i.id DESC",
@@ -342,20 +486,19 @@ impl ReceiveStore {
                     .bind(id)
                     .fetch_one(&self.pool)
                     .await?;
-                let name = time_of(at)?.format(format_description!(
-                    "[year][month][day]T[hour][minute][second][subsecond digits:3]Z.json"
-                ))?;
-                private_file(&dir.join(name), Some(body.as_bytes()))?;
+                private_file(&dir.join(file_name(at)?), Some(body.as_bytes()))?;
             }
         }
         Ok(hosts)
     }
 }
 
-fn time_of(ms: i64) -> Result<OffsetDateTime> {
-    Ok(OffsetDateTime::from_unix_timestamp_nanos(
-        i128::from(ms) * 1_000_000,
-    )?)
+/// 書き出すファイルの名前。受け取った時刻
+fn file_name(ms: i64) -> Result<String> {
+    let at = OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)?;
+    Ok(at.format(format_description!(
+        "[year][month][day]T[hour][minute][second][subsecond digits:3]Z.json"
+    ))?)
 }
 
 /// inventory の名前。書き出すときにフォルダの名前になる
@@ -413,10 +556,13 @@ pub(crate) fn private_file(path: &Path, body: Option<&[u8]>) -> Result<()> {
 struct Receiver {
     store: ReceiveStore,
     parsing: Arc<Semaphore>,
-    hosts: Arc<Mutex<HashMap<i64, Turn>>>,
+    turns: Turns,
 }
 
-/// 1 台ごとの、処理中かどうかと、この 1 分の回数
+/// 1 台の 1 種類ごとに数える。パッケージだけの報告が、毎日の報告を待たせないようにする
+type Turns = Arc<Mutex<HashMap<(i64, Kind), Turn>>>;
+
+/// 処理中かどうかと、この 1 分の回数
 #[derive(Debug)]
 struct Turn {
     busy: bool,
@@ -425,12 +571,12 @@ struct Turn {
 }
 
 /// そのホストの処理中の印。捨てると、次の要求を受けられるようになる
-struct Busy(Arc<Mutex<HashMap<i64, Turn>>>, i64);
+struct Busy(Turns, (i64, Kind));
 
 impl Busy {
-    fn start(hosts: &Arc<Mutex<HashMap<i64, Turn>>>, host: i64) -> Option<Self> {
-        let mut all = hosts.lock().unwrap_or_else(PoisonError::into_inner);
-        let turn = all.entry(host).or_insert_with(|| Turn {
+    fn start(turns: &Turns, who: (i64, Kind)) -> Option<Self> {
+        let mut all = turns.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = all.entry(who).or_insert_with(|| Turn {
             busy: false,
             since: Instant::now(),
             count: 0,
@@ -443,7 +589,7 @@ impl Busy {
             return None;
         }
         turn.busy = true;
-        Some(Busy(hosts.clone(), host))
+        Some(Busy(turns.clone(), who))
     }
 }
 
@@ -460,16 +606,18 @@ pub fn router(store: ReceiveStore) -> Router {
     let receiver = Receiver {
         store,
         parsing: Arc::new(Semaphore::new(MAX_PARSING)),
-        hosts: Arc::default(),
+        turns: Arc::default(),
     };
+    let at = |kind| post(move |state, request| ingest(state, request, kind));
     Router::new()
-        .route("/ingest/v1/inventory", post(inventory))
+        .route("/ingest/v1/inventory", at(Kind::Inventory))
+        .route("/ingest/v1/packages", at(Kind::Packages))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(Arc::new(receiver))
 }
 
-async fn inventory(State(receiver): State<Arc<Receiver>>, request: Request) -> Response {
-    let failed = match receiver.receive(request).await {
+async fn ingest(State(receiver): State<Arc<Receiver>>, request: Request, kind: Kind) -> Response {
+    let failed = match receiver.receive(request, kind).await {
         Ok(true) => {
             return (StatusCode::CREATED, Json(json!({"result": "stored"}))).into_response()
         }
@@ -495,7 +643,7 @@ fn refuse(status: StatusCode, reason: &str) -> ApiError {
 }
 
 impl Receiver {
-    async fn receive(&self, request: Request) -> Result<bool, ApiError> {
+    async fn receive(&self, request: Request, kind: Kind) -> Result<bool, ApiError> {
         let token = request
             .headers()
             .get(header::AUTHORIZATION)
@@ -508,24 +656,31 @@ impl Receiver {
             .await?
             .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "トークンが無いか、違う"))?;
         // 断ったことを書くのにも手間がかかるので、回数の制限を先に見る
-        let busy = Busy::start(&self.hosts, host.id).ok_or_else(|| {
+        let busy = Busy::start(&self.turns, (host.id, kind)).ok_or_else(|| {
             refuse(
                 StatusCode::TOO_MANY_REQUESTS,
                 "前の報告を処理しているか、回数が多すぎる",
             )
         })?;
-        let result = self.accept(host, busy, request).await;
+        let result = self.accept(kind, host, busy, request).await;
         if let Err(ApiError(status, reason)) = &result {
             if status.is_client_error() || *status == StatusCode::INSUFFICIENT_STORAGE {
-                self.store.reject(host, reason).await?;
+                self.store.reject(kind, host, reason).await?;
             }
         }
         result
     }
 
-    async fn check_amount(&self, host: Host, size: usize) -> Result<(), ApiError> {
-        let (kept, today) = self.store.used(host.id).await?;
-        if today + size as i64 > MAX_DAY || kept + size as i64 > MAX_HOST {
+    async fn check_amount(&self, kind: Kind, host: Host, size: usize) -> Result<(), ApiError> {
+        let size = size as i64;
+        let over = match kind {
+            Kind::Inventory => {
+                let (kept, today) = self.store.used(host.id).await?;
+                today + size > MAX_DAY || kept + size > MAX_HOST
+            }
+            Kind::Packages => self.store.packages_used(host.id).await? + size > MAX_DAY_PACKAGES,
+        };
+        if over {
             return Err(refuse(
                 StatusCode::TOO_MANY_REQUESTS,
                 "このサーバーの報告の量が上限を超えた",
@@ -534,7 +689,13 @@ impl Receiver {
         Ok(())
     }
 
-    async fn accept(&self, host: Host, busy: Busy, request: Request) -> Result<bool, ApiError> {
+    async fn accept(
+        &self,
+        kind: Kind,
+        host: Host,
+        busy: Busy,
+        request: Request,
+    ) -> Result<bool, ApiError> {
         check_headers(request.headers())?;
         let body = tokio::time::timeout(BODY_TIMEOUT, Bytes::from_request(request, &()))
             .await
@@ -546,11 +707,11 @@ impl Receiver {
                 _ => refuse(StatusCode::BAD_REQUEST, "本文を読めない"),
             })?;
         let hash = sha256(&body);
-        if self.store.has(host.id, &hash).await? {
+        if self.store.has(kind, host.id, &hash).await? {
             return Ok(false);
         }
         let size = body.len();
-        self.check_amount(host, size).await?;
+        self.check_amount(kind, host, size).await?;
         let space = rustix::fs::statvfs(&self.store.dir).map_err(anyhow::Error::from)?;
         if space.f_bavail.saturating_mul(space.f_frsize) < MIN_FREE {
             tracing::error!("ディスクの空きが少ないので、報告を断った");
@@ -563,16 +724,19 @@ impl Receiver {
         // 始めた処理は、相手が接続を切っても終わりまで動く。印と枠も、そのあいだは返さない
         let (report, _busy) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            (read_report(&body), busy)
+            (read_report(&body, kind), busy)
         })
         .await
         .map_err(anyhow::Error::from)?;
         // 1e15 のような短い書き方の数は、書き直すと伸びる。残す量は長いほうで数える
         let report = report?;
         let size = size.max(report.body.len());
-        self.check_amount(host, size).await?;
-        let saved = self.store.save(host, &hash, size, &report).await?;
-        if !saved && !self.store.has(host.id, &hash).await? {
+        self.check_amount(kind, host, size).await?;
+        let saved = match kind {
+            Kind::Inventory => self.store.save(host, &hash, size, &report).await?,
+            Kind::Packages => self.store.save_packages(host, &hash, size, &report).await?,
+        };
+        if !saved && !self.store.has(kind, host.id, &hash).await? {
             return Err(refuse(StatusCode::UNAUTHORIZED, "トークンが使えなくなった"));
         }
         Ok(saved)
@@ -610,8 +774,8 @@ fn count_values(body: &[u8]) -> usize {
     count
 }
 
-/// 版と時刻だけを確かめ、秘密らしい文字列を隠す。中身の形は確かめない
-fn read_report(body: &[u8]) -> Result<Report, ApiError> {
+/// 版、時刻、種類だけを確かめ、秘密らしい文字列を隠す。中身の形は確かめない
+fn read_report(body: &[u8], kind: Kind) -> Result<Report, ApiError> {
     let bad = |reason| refuse(StatusCode::BAD_REQUEST, reason);
     // 小さな値を並べた本文は、読むと何十倍にも膨らむ
     if count_values(body) > MAX_VALUES {
@@ -639,6 +803,18 @@ fn read_report(body: &[u8]) -> Result<Report, ApiError> {
             "agent_version、generated_at、modules のどれかが正しくない",
         ));
     };
+    // 取り違えると、毎日の報告からほかのモジュールが消えたように見えるか、置いてあった一覧が無くなる
+    let partial = report["partial"] == true;
+    let mixed = match kind {
+        Kind::Inventory => {
+            partial.then_some("一部のモジュールだけの報告は、毎日の報告として受け取らない")
+        }
+        Kind::Packages => (!partial || !report["modules"]["packages"].is_object())
+            .then_some("パッケージだけの報告でない"),
+    };
+    if let Some(reason) = mixed {
+        return Err(refuse(StatusCode::UNPROCESSABLE_ENTITY, reason));
+    }
     if generated_at > OffsetDateTime::now_utc() + MAX_FUTURE {
         return Err(refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -959,7 +1135,7 @@ mod tests {
         put(&store, today + 1, "today").await;
         put(&store, today + 2, "newest").await;
         let out = dir.path().join("out");
-        store.export(&out).await.unwrap();
+        store.export(&out, Kind::Inventory).await.unwrap();
         let mut files: Vec<_> = std::fs::read_dir(out.join("web1"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -983,7 +1159,9 @@ mod tests {
                 "day7"
             ]
         );
-        assert!(store.export(&out).await.is_err(), "空でないフォルダ");
+        for kind in [Kind::Inventory, Kind::Packages] {
+            assert!(store.export(&out, kind).await.is_err(), "空でないフォルダ");
+        }
 
         assert_eq!(store.purge(5).await.unwrap(), 6);
     }
@@ -1005,12 +1183,19 @@ mod tests {
         let new = store.rotate("web1").await.unwrap();
         for host in [removed, rotated] {
             assert!(!store.save(host, &[0; 32], 2, &report).await.unwrap());
-            store.reject(host, "x").await.unwrap();
+            assert!(!store
+                .save_packages(host, &[0; 32], 2, &report)
+                .await
+                .unwrap());
+            for kind in [Kind::Inventory, Kind::Packages] {
+                store.reject(kind, host, "x").await.unwrap();
+            }
         }
         let now = store.host_of(&new).await.unwrap().unwrap();
         assert!(store.save(now, &[0; 32], 2, &report).await.unwrap());
         let status = &store.hosts().await.unwrap()[0];
-        assert_eq!((status.reports, status.last_error_at), (1, None));
+        assert_eq!((status.reports, status.inventory.last_error_at), (1, None));
+        assert_eq!(status.packages.last_error_at, None);
     }
 
     #[tokio::test]
@@ -1018,26 +1203,111 @@ mod tests {
         let (_dir, store) = store().await;
         let token = store.add("web1").await.unwrap();
         let host = store.host_of(&token).await.unwrap().unwrap();
-        store.reject(host, "x").await.unwrap();
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        put(&store, now_ms(), "{}").await;
-        assert!(store.hosts().await.unwrap()[0].rejected().is_none());
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        store.reject(host, "x").await.unwrap();
-        assert!(store.hosts().await.unwrap()[0].rejected().is_some());
+        let report = Report {
+            generated_at: 0,
+            agent_version: String::new(),
+            body: "{}".to_owned(),
+        };
+        for kind in [Kind::Inventory, Kind::Packages] {
+            let rejected = async || {
+                let host = store.hosts().await.unwrap().remove(0);
+                host.arrival(kind).rejected().is_some()
+            };
+            store.reject(kind, host, "x").await.unwrap();
+            assert!(rejected().await);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            match kind {
+                Kind::Inventory => put(&store, now_ms(), "{}").await,
+                Kind::Packages => {
+                    let saved = store.save_packages(host, &[0; 32], 2, &report).await;
+                    assert!(saved.unwrap());
+                }
+            }
+            assert!(!rejected().await);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            store.reject(kind, host, "x").await.unwrap();
+            assert!(rejected().await);
+        }
+    }
+
+    /// 前の版 (0.5.0) に戻しても開け、また新しくしても読める
+    #[tokio::test]
+    async fn the_packages_table_does_not_raise_the_version() {
+        let (dir, store) = store().await;
+        let token = store.add("web1").await.unwrap();
+        let host = store.host_of(&token).await.unwrap().unwrap();
+        store.reject(Kind::Packages, host, "x").await.unwrap();
+        let path = dir.path().join("receive/receive.db");
+        drop(store);
+        let old = crate::store::open_pool(&path, &MIGRATIONS[..1], true)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM hosts")
+            .execute(&old)
+            .await
+            .unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM packages")
+            .fetch_one(&old)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "前の版で登録を消しても、報告は残らない");
+        old.close().await;
+        ReceiveStore::open(&path).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_daily_amount_of_packages_starts_over() {
+        let (_dir, store) = store().await;
+        let token = store.add("web1").await.unwrap();
+        let host = store.host_of(&token).await.unwrap().unwrap();
+        let report = Report {
+            generated_at: 0,
+            agent_version: String::new(),
+            body: "{}".to_owned(),
+        };
+        for n in 0..3 {
+            store
+                .save_packages(host, &[n; 32], 100, &report)
+                .await
+                .unwrap();
+        }
+        assert_eq!(store.packages_used(host.id).await.unwrap(), 300);
+        sqlx::query("UPDATE packages SET window_at = window_at - ?")
+            .bind(DAY_MS)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(store.packages_used(host.id).await.unwrap(), 0);
+        store
+            .save_packages(host, &[9; 32], 100, &report)
+            .await
+            .unwrap();
+        assert_eq!(store.packages_used(host.id).await.unwrap(), 100);
+
+        // 期限を過ぎたら消える
+        assert_eq!(store.purge(1).await.unwrap(), 0);
+        sqlx::query("UPDATE packages SET received_at = received_at - ?")
+            .bind(2 * DAY_MS)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(store.purge(1).await.unwrap(), 1);
     }
 
     #[tokio::test]
     async fn one_report_at_a_time_and_a_limit_per_minute() {
         let hosts = Arc::default();
-        let first = Busy::start(&hosts, 1).unwrap();
-        assert!(Busy::start(&hosts, 1).is_none());
-        assert!(Busy::start(&hosts, 2).is_some(), "ほかのホストは待たせない");
+        let daily = (1, Kind::Inventory);
+        let first = Busy::start(&hosts, daily).unwrap();
+        assert!(Busy::start(&hosts, daily).is_none());
+        for other in [(2, Kind::Inventory), (1, Kind::Packages)] {
+            assert!(Busy::start(&hosts, other).is_some(), "ほかは待たせない");
+        }
         drop(first);
         for _ in 2..MAX_PER_MINUTE {
-            drop(Busy::start(&hosts, 1).unwrap());
+            drop(Busy::start(&hosts, daily).unwrap());
         }
-        assert!(Busy::start(&hosts, 1).is_none());
+        assert!(Busy::start(&hosts, daily).is_none());
     }
 
     async fn serve(slots: &Arc<Slots>, header: Duration, time: Duration) -> std::net::SocketAddr {
