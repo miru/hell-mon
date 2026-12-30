@@ -8,7 +8,7 @@ use clap::{Parser as _, Subcommand};
 use hell_mon::auth::{Auth, Role};
 use hell_mon::config::{Config, Listen};
 use hell_mon::ingest::{run_once, Stats};
-use hell_mon::receive::ReceiveStore;
+use hell_mon::receive::{Kind, ReceiveStore};
 use hell_mon::store::SqliteStore;
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
@@ -193,6 +193,9 @@ enum ReceiveAction {
     /// 監査ツールが読む形で、フォルダに書き出す。最後の受信のあとで断った報告があれば、
     /// 書き出したうえで、理由を出して 0 以外で終わる
     Export {
+        /// 毎日の報告でなく、パッケージだけの報告の、サーバーごとに最新の 1 件を書き出す
+        #[arg(long)]
+        packages: bool,
         /// 書き出す先。無いか、空のフォルダ
         dir: PathBuf,
     },
@@ -563,11 +566,16 @@ async fn receive_command(store: &ReceiveStore, action: ReceiveAction) -> Result<
         ReceiveAction::Add { host } => println!("{}", store.add(&host).await?),
         ReceiveAction::Rotate { host } => println!("{}", store.rotate(&host).await?),
         ReceiveAction::Remove { host, yes: _ } => store.remove(&host).await?,
-        ReceiveAction::Export { dir } => {
+        ReceiveAction::Export { packages, dir } => {
+            let kind = if packages {
+                Kind::Packages
+            } else {
+                Kind::Inventory
+            };
             // 書き出しは全部のホストで終えてから、断った報告があることを知らせる
             let mut rejected = 0;
-            for h in store.export(&dir).await? {
-                if let Some((at, reason)) = h.rejected() {
+            for h in store.export(&dir, kind).await? {
+                if let Some((at, reason)) = h.arrival(kind).rejected() {
                     eprintln!("{}: {} に断った: {reason}", h.name, when(Some(at / 1000)));
                     rejected += 1;
                 }
@@ -579,15 +587,20 @@ async fn receive_command(store: &ReceiveStore, action: ReceiveAction) -> Result<
         }
         ReceiveAction::List => {
             for h in store.hosts().await? {
-                let rejected = h.rejected().map_or(String::new(), |(at, reason)| {
-                    format!("  {} に断った: {reason}", when(Some(at / 1000)))
-                });
-                println!(
-                    "{:<20}  報告 {:>4}  最後の受信 {}{rejected}",
-                    h.name,
-                    h.reports,
-                    when(h.received_at.map(|ms| ms / 1000)),
-                );
+                let last = |kind| {
+                    let arrival = h.arrival(kind);
+                    let rejected = arrival.rejected().map_or(String::new(), |(at, reason)| {
+                        format!("  {} に断った: {reason}", when(Some(at / 1000)))
+                    });
+                    let at = when(arrival.received_at.map(|ms| ms / 1000));
+                    format!("最後の受信 {at}{rejected}")
+                };
+                let daily = last(Kind::Inventory);
+                println!("{:<20}  報告 {:>4}  {daily}", h.name, h.reports);
+                // 送っていないサーバーには出さない
+                if h.packages.received_at.is_some() || h.packages.rejected().is_some() {
+                    println!("{:<20}  パッケージだけ  {}", "", last(Kind::Packages));
+                }
             }
         }
     }

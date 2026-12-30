@@ -4,7 +4,7 @@ use std::path::Path;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use hell_mon::receive::{router, ReceiveStore};
+use hell_mon::receive::{router, Kind, ReceiveStore};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -35,8 +35,17 @@ async fn send_as(
     headers: &[(&str, &str)],
     body: impl Into<Body>,
 ) -> (StatusCode, String) {
-    let mut request =
-        Request::post("/ingest/v1/inventory").header("authorization", format!("Bearer {token}"));
+    send_to(app, "/ingest/v1/inventory", token, headers, body).await
+}
+
+async fn send_to(
+    app: &axum::Router,
+    path: &str,
+    token: &str,
+    headers: &[(&str, &str)],
+    body: impl Into<Body>,
+) -> (StatusCode, String) {
+    let mut request = Request::post(path).header("authorization", format!("Bearer {token}"));
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
@@ -77,7 +86,7 @@ async fn stores_once_masks_and_exports() {
     );
 
     let out = dir.path().join("out");
-    store.export(&out).await.unwrap();
+    store.export(&out, Kind::Inventory).await.unwrap();
     assert_eq!(files(&out), ["silent1", "web1"]);
     assert!(files(&out.join("silent1")).is_empty());
     let names = files(&out.join("web1"));
@@ -189,11 +198,11 @@ async fn refuses_what_it_cannot_keep_and_says_so() {
     assert!(
         hosts
             .iter()
-            .all(|h| h.reports == 0 && h.rejected().is_some()),
+            .all(|h| h.reports == 0 && h.inventory.rejected().is_some()),
         "{hosts:?}"
     );
 
-    let (_, reason) = hosts[4].rejected().unwrap();
+    let (_, reason) = hosts[4].inventory.rejected().unwrap();
     assert!(reason.contains("報告の時刻が先になっている"), "{reason}");
 
     // 次の報告を受け取れば、断ったことは知らせない。文字列の中のコンマは、値の数に入れない
@@ -205,6 +214,7 @@ async fn refuses_what_it_cannot_keep_and_says_so() {
         .iter()
         .find(|h| h.name == "h")
         .unwrap()
+        .inventory
         .rejected()
         .is_none());
 }
@@ -243,5 +253,128 @@ async fn one_host_cannot_fill_the_disk_or_push_out_the_past() {
         send(&app, &token, wide(4)).await.0,
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert!(hosts[1].rejected().is_some());
+    assert!(hosts[1].inventory.rejected().is_some());
+}
+
+/// パッケージだけの報告。`version` を変えると別の報告になる
+fn packages(version: &str) -> Value {
+    let mut report = report("x");
+    report["partial"] = json!(true);
+    report["modules"] = json!({"packages": {"version": 2, "duration_ms": 1, "status": "ok",
+        "facts": {"data": {"packages": [{"source": "curl", "version": version}]}}}});
+    report
+}
+
+#[tokio::test]
+async fn packages_are_kept_apart_from_the_daily_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path()).await;
+    let app = router(store.clone());
+    let token = store.add("web1").await.unwrap();
+    store.add("silent1").await.unwrap();
+    let json = [("content-type", "application/json")];
+    let send_packages = async |token: &str, body: &Value| {
+        send_to(&app, "/ingest/v1/packages", token, &json, body.to_string())
+            .await
+            .0
+    };
+    let daily = report("daily");
+    assert_eq!(
+        send(&app, &token, daily.to_string()).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send_packages("wrong", &packages("1")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    for version in ["1", "2 --password hunter2"] {
+        assert_eq!(
+            send_packages(&token, &packages(version)).await,
+            StatusCode::CREATED
+        );
+    }
+    assert_eq!(
+        send_packages(&token, &packages("2 --password hunter2")).await,
+        StatusCode::OK
+    );
+
+    // 取り違えたものは、どちらも断る
+    assert_eq!(
+        send(&app, &token, packages("3").to_string()).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let mut empty = packages("3");
+    empty["modules"] = json!({"host": {}});
+    for body in [&daily, &empty] {
+        assert_eq!(
+            send_packages(&token, body).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    let read = |dir: &Path| -> Value {
+        let names = files(dir);
+        assert_eq!(names.len(), 1, "{names:?}");
+        serde_json::from_slice(&std::fs::read(dir.join(&names[0])).unwrap()).unwrap()
+    };
+    // 毎日の書き出しは変わらない
+    let out = dir.path().join("daily");
+    store.export(&out, Kind::Inventory).await.unwrap();
+    assert_eq!(read(&out.join("web1")), daily);
+    // こちらは最新の 1 件だけ
+    let out = dir.path().join("packages");
+    store.export(&out, Kind::Packages).await.unwrap();
+    assert_eq!(files(&out), ["silent1", "web1"]);
+    assert!(files(&out.join("silent1")).is_empty());
+    assert_eq!(read(&out.join("web1")), packages("2 --password ***"));
+
+    let hosts = store.hosts().await.unwrap();
+    assert_eq!((hosts[1].name.as_str(), hosts[1].reports), ("web1", 1));
+    assert!(hosts[1].packages.received_at.is_some());
+    assert!(hosts[1].packages.rejected().is_some());
+    assert_eq!(hosts[0].packages.received_at, None);
+}
+
+/// 一方の断った理由は、もう一方の書き出しを失敗にしない
+#[tokio::test]
+async fn a_refused_package_report_does_not_mark_the_daily_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path()).await;
+    let app = router(store.clone());
+    let token = store.add("web1").await.unwrap();
+    let json = [("content-type", "application/json")];
+    let (status, _) = send_to(&app, "/ingest/v1/packages", &token, &json, "{").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let host = store.hosts().await.unwrap().remove(0);
+    assert!(host.inventory.rejected().is_none());
+    assert!(host.packages.rejected().is_some());
+}
+
+/// パッケージだけの報告の量の上限に達しても、毎日の報告は届く
+#[tokio::test]
+async fn packages_have_their_own_daily_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path()).await;
+    let token = store.add("web1").await.unwrap();
+    let json = [("content-type", "application/json")];
+    let mut refused = 0;
+    for n in 0..15 {
+        // 1 分の回数の上限に当たらないように、数え直す
+        let app = router(store.clone());
+        let body = packages(&format!("{n}{}", " ".repeat(1_900_000))).to_string();
+        match send_to(&app, "/ingest/v1/packages", &token, &json, body)
+            .await
+            .0
+        {
+            StatusCode::CREATED => assert_eq!(refused, 0),
+            status => {
+                assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!(refused, 2);
+    let app = router(store.clone());
+    let (status, _) = send(&app, &token, report("daily").to_string()).await;
+    assert_eq!(status, StatusCode::CREATED);
 }

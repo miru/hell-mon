@@ -15,10 +15,10 @@ ansible-playbook install.yml "${vars[@]}" -e hellmon_build=false | tee "$work/ag
 grep -Eq 'changed=0 .*failed=0' "$work/again"
 
 as() { sudo -u hell-mon hell-mon receive "$@"; }
-send() { # <トークン> <本文のファイル>。状態の番号を出す
+send() { # <トークン> <本文のファイル> [送り先]。状態の番号を出す
   printf 'header = "Authorization: Bearer %s"\n' "$1" |
     curl -sS -K - --cacert "$work/cert.pem" -H 'Content-Type: application/json' \
-      --data-binary @"$2" -o /dev/null -w '%{http_code}' https://127.0.0.1:8318/ingest/v1/inventory
+      --data-binary @"$2" -o /dev/null -w '%{http_code}' "https://127.0.0.1:8318/ingest/v1/${3:-inventory}"
 }
 expect() { [[ "$2" == "$1" ]] || { echo "$3: $1 のはずが $2" >&2; exit 1; }; }
 
@@ -29,13 +29,22 @@ printf '{"schema":1,"agent_version":"0.1.0","generated_at":"%s","modules":{}}' "
 expect 201 "$(send "$token" "$work/report.json")" 新しい報告
 expect 200 "$(send "$token" "$work/report.json")" 同じ報告
 expect 401 "$(send wrong "$work/report.json")" 違うトークン
+expect 422 "$(send "$token" "$work/report.json" packages)" 毎日の報告をパッケージの側に
+sed 's/"modules":{}/"partial":true,"modules":{"packages":{}}/' "$work/report.json" >"$work/packages.json"
+expect 422 "$(send "$token" "$work/packages.json")" パッケージだけの報告を毎日の側に
+expect 201 "$(send "$token" "$work/packages.json" packages)" パッケージだけの報告
 as list
 
 out="$(sudo -u hell-mon mktemp -d)"
-as export "$out"
+# 上で毎日の側に断った報告があるので、書き出したうえで 0 以外で終わる
+if as export "$out"; then echo "断った報告があるのに成功した" >&2; exit 1; fi
 expect 2 "$(sudo find "$out" -mindepth 1 -type d | wc -l)" 書き出したサーバーの数
 expect 1 "$(sudo find "$out/web1" -name '*.json' | wc -l)" web1の報告
 expect 0 "$(sudo find "$out/web2" -type f | wc -l)" web2の報告
+out="$(sudo -u hell-mon mktemp -d)"
+as export --packages "$out"
+expect 1 "$(sudo find "$out/web1" -name '*.json' | wc -l)" web1のパッケージだけの報告
+expect 1 "$(sudo cat "$out"/web1/*.json | grep -c '"partial":true')" 書き出した報告の印
 
 # 受け口のプロセスからは、ログのデータベースが見えない。同じユーザーの serve の /proc を通しても届かない
 pid="$(systemctl show -p MainPID --value hell-mon-receive)"
